@@ -361,4 +361,9 @@ class LightGBMScorer(TrainedScorer):
         booster = lgb.Booster(model_file=str(directory / LIGHTGBM_FILE))
         if booster.num_feature() != len(columns):
             raise ValueError(f"{LIGHTGBM_FILE} doesn't match the feature list")
+        names = list(booster.feature_name())
+        # Models fitted on a plain matrix (all of them so far, the shipped lightgbm-v1
+        # included) carry LightGBM's placeholder names, so only the count can be checked.
+        if names != [f"Column_{i}" for i in range(len(names))] and names != list(columns):
+            raise ValueError(f"{LIGHTGBM_FILE}'s feature names don't match {FEATURES_FILE}")
         self._booster = booster

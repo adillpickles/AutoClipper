@@ -20,8 +20,12 @@ analyze`` writes and the API will return (#45):
    subscriber-only: `vod_unavailable`); nothing to rank fails with `no_usable_signals`, or
    `upstream_unavailable` when an input the ranking needs failed transiently.
 3. **Features**: the VOD's windows, then its chat and audio features per window.
-4. **Scoring**: a baseline by name (`baseline`, default ``chat_loudness``) or a saved model
-   run (`model_dir`, `load_scorer`). The composite default degrades to whatever families
+4. **Scoring**: the default ranking uses the app's trained model (`app_model`, #47: the 5-seed
+   LightGBM bundle, `autoclipper.models.app_model`) when it can be had and both chat and audio
+   arrived; otherwise, or when it can't score, it runs ``chat_loudness`` as below and logs one
+   ``scorer fallback`` WARNING line with the reason. A baseline by name (`baseline`) or a saved
+   model run (`model_dir`, `load_scorer`) is used strictly as named. The composite default
+   degrades to whatever families
    arrived — ``loudness`` without chat, ``chat_spike`` without audio — and with neither,
    only viewer-clip moments rank, recorded as the ``no_signals`` scorer. A named
    single-signal baseline or a trained model that can't run fails with the § 3.5 codes
@@ -29,11 +33,13 @@ analyze`` writes and the API will return (#45):
    `no_usable_signals`).
    With neither family and no viewer-clip moment, no scorer — ``random`` included — has
    anything to rank, and the § 3.5 precedence decides the code.
-5. **Ranking rules** (`apply_ranking_rules`, #192), for the default ``chat_loudness`` ranking
-   only (and what it degrades to): windows at the stream's start and end, with silent audio or
+5. **Ranking rules** (`apply_ranking_rules`, #192), for the default ranking only: on
+   ``chat_loudness`` (and what it degrades to) always, and on the app's model when its bundle
+   says so (``lightgbm-v1`` doesn't: they lowered its top-clip recall in exp-008). Windows at
+   the stream's start and end, with silent audio or
    greeting/farewell waves (and, once enabled, answer spam) are down-weighted, never dropped.
    Each lowered candidate's reason says why, and a VOD with a long silent stretch gets the
-   ``audio_partly_silent`` warning (whatever the scorer). Named baselines and trained models
+   ``audio_partly_silent`` warning (whatever the scorer). Named baselines and ``--model`` runs
    rank unchanged.
 6. **Candidates** (`generate_candidates`): ranked, merged with the snapshot's moments, each as
    long as the user's clip length allows (`clip_length`, `candidate_params_for`).
@@ -110,6 +116,7 @@ from autoclipper.ingest.vod import (
 )
 from autoclipper.labels.moments import merge_clips_into_moments
 from autoclipper.labels.windows import make_windows
+from autoclipper.models.app_model import AppModel, AppModelError, within_vod_scale
 from autoclipper.models.base import Scorer, ScorerError, load_scorer, make_scorer
 from autoclipper.models.baselines import ChatLoudness, ChatSpike, Loudness
 from autoclipper.models.candidates import (
@@ -229,6 +236,7 @@ def analyze_vod(
     video_file: Path | None = None,
     baseline: str = DEFAULT_SCORER,
     model_dir: Path | None = None,
+    app_model: Callable[[], AppModel] | None = None,
     out_path: Path | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
     on_stage: Callable[[str], None] | None = None,
@@ -260,6 +268,13 @@ def analyze_vod(
         baseline: A scorer name from `BASELINES`. The default degrades to the families that
             arrived; a named single-signal baseline fails when its signal is missing.
         model_dir: A saved model run (``artifacts/models/<run_id>``); overrides `baseline`.
+            Strict: a model that can't load or run fails the analysis.
+        app_model: The app's model for the default ranking (#47, `AppModelResolver`): used
+            when `baseline` is the default and no `model_dir` is given, and both chat and audio
+            arrived. When it can't be had (it raises `AppModelError`), lacks a signal or can't
+            score, the default ``chat_loudness`` ranking runs instead and one WARNING line says
+            why. Its bundle decides whether the ranking rules apply on top and how the 0-100
+            ``display_score`` is made. None ranks with ``chat_loudness`` as before.
         out_path: Where to write the result JSON instead of the default under `artifacts_dir`.
         clock: Returns the current time as an aware UTC datetime (``generated_at``).
         on_stage: Called with each of the six analysis stage names of api-contract.md § 3.4
@@ -594,7 +609,18 @@ def analyze_vod(
     if chat_features is None and audio_features is None and not moments:
         raise _nothing_to_rank(catalog, video_id)
     rules = ranking_rules if ranking_rules is not None else RankingRules()
-    use_rules = rules.enabled and model_dir is None and baseline == DEFAULT_SCORER
+    default_ranking = model_dir is None and baseline == DEFAULT_SCORER
+    # The app's model, on the default ranking only (#47); scored here so whether the ranking
+    # rules apply is known before the silent-audio warning is worded. Any problem falls back.
+    app: AppModel | None = None
+    model_scores: pl.DataFrame | None = None
+    fallback: tuple[str, str] | None = None
+    if default_ranking and app_model is not None:
+        app, model_scores, fallback = _timed(
+            "model_scoring",
+            lambda: _try_app_model(app_model, ranked_windows, chat_features, audio_features),
+        )
+    use_rules = rules.enabled and default_ranking and (app is None or app.ranking_rules)
     if audio_features is not None:
         silent_s = silent_seconds(
             audio_features.join(
@@ -609,15 +635,19 @@ def analyze_vod(
             )
     stage("ranking")
     try:
-        scored = _timed(
-            "scoring",
-            lambda: _score_windows(
-                ranked_windows,
-                chat_features,
-                audio_features,
-                baseline=baseline,
-                model_dir=model_dir,
-            ),
+        scored = (
+            (model_scores, app.scorer, app.model_id)
+            if app is not None and model_scores is not None
+            else _timed(
+                "scoring",
+                lambda: _score_windows(
+                    ranked_windows,
+                    chat_features,
+                    audio_features,
+                    baseline=baseline,
+                    model_dir=model_dir,
+                ),
+            )
         )
     except _ScorerUnavailable as exc:
         # A chosen scorer's inputs are missing; the code still follows § 3.5 (a transient
@@ -626,6 +656,7 @@ def analyze_vod(
         raise _nothing_to_rank(catalog, video_id, exc.reason, exc.needed) from None
     features: pl.DataFrame | None = None
     audio_wav: Path | None = None
+    display_scale = None
     ruled: RuledScores | None = None
     flags: dict[str, tuple[str, ...]] = {}
     window_scores: WindowScores | None = None
@@ -639,7 +670,9 @@ def analyze_vod(
     else:
         scores, scorer, run_id = scored
         base_scores = scores
-        scorer_info = ScorerInfo(kind=scorer.kind, name=scorer.name, run_id=run_id)
+        scorer_info = ScorerInfo(
+            kind=scorer.kind, name=app.name if app is not None else scorer.name, run_id=run_id
+        )
         features = _feature_frame(chat_features, audio_features)
         if use_rules:
             ruled = apply_ranking_rules(
@@ -648,6 +681,11 @@ def analyze_vod(
             scores = ruled.scores
         audio_wav = normalized_audio_path(data_dir, video_id) if audio_ok else None
         ranked_scores = scores
+        if app is not None and app.display_low_quantile is not None:
+            # The card's 0-100 number follows the model's final ranking score (#47).
+            display_scale = within_vod_scale(
+                ranked_scores["score"].to_numpy(), app.display_low_quantile
+            )
         candidates, window_scores = _timed(
             "candidates",
             lambda: generate_candidates_with_trace(
@@ -723,8 +761,18 @@ def analyze_vod(
             # never downloaded, and its warning has no reason.
             chat_download_failed=_warning_reason(warnings, "chat_missing") == "download_failed",
             audio_download_failed=_warning_reason(warnings, "audio_missing") == "download_failed",
+            display_scale=display_scale,
         ),
     )
+    if fallback is not None:
+        reason, detail = fallback
+        log.warning(
+            "scorer fallback video_id=%s reason=%s using=%s detail=%s",
+            video_id,
+            reason,
+            scorer_info.name,
+            detail,
+        )
     if title_polisher is not None:
         stats = candidate_stats(candidates, windows=windows, features=features)
         explained = candidates
@@ -759,6 +807,7 @@ def analyze_vod(
         analysis_range=None if span is None else AnalysisRange(start_s=span[0], end_s=span[1]),
         window_scores=window_scores,
         viewer_moments=viewer_moments,
+        display_score_is_model_rating=True if display_scale is not None else None,
     )
     path = result_path(artifacts_dir, video_id, out_path)
     _write_result(path, result)
@@ -1238,6 +1287,62 @@ def _with_walkthrough(
     if signals:
         update["signals"] = WindowSignals.model_validate(signals)
     return trace.model_copy(update=update) if update else trace
+
+
+def _try_app_model(
+    app_model: Callable[[], AppModel],
+    windows: pl.DataFrame,
+    chat_features: pl.DataFrame | None,
+    audio_features: pl.DataFrame | None,
+) -> tuple[AppModel | None, pl.DataFrame | None, tuple[str, str] | None]:
+    """The app model and its window scores, or why the default ranking runs instead.
+
+    Never raises: a missing signal, a model that can't be had or can't score, and even a bug
+    in it, all fall back (#47); the third value is ``(reason, detail)`` for the log line.
+    """
+    if chat_features is None or audio_features is None:
+        missing = "chat_missing" if chat_features is None else "audio_missing"
+        return None, None, (missing, "the model needs both chat and audio")
+    try:
+        model = app_model()
+        mismatch = _feature_mismatch(model, chat=chat_features, audio=audio_features)
+        if mismatch is not None:
+            return None, None, ("feature_mismatch", mismatch)
+        features = _feature_frame(chat_features, audio_features)
+        assert features is not None
+        scores = model.scorer.score(features)
+    except AppModelError as exc:
+        return None, None, (exc.reason, exc.detail)
+    except ScorerError as exc:
+        return None, None, ("score_failed", str(exc))
+    except Exception as exc:  # a bug in the model path must not fail the analysis
+        log.exception("app model failed unexpectedly")
+        return None, None, ("unexpected_error", repr(exc))
+    return model, _with_window_bounds(scores, windows), None
+
+
+def _feature_mismatch(model: AppModel, **families: pl.DataFrame) -> str | None:
+    """Why the run's features aren't the ones `model` was trained on, or None when they are.
+
+    Each family's ``feature_version`` (e.g. ``chat-v2+lexicon-v2``: a different chat lexicon
+    changes it) must equal the model's. A model without known versions isn't checked (the
+    resolver logged that once).
+    """
+    if model.feature_versions is None:
+        return None
+    for family, frame in families.items():
+        expected = model.feature_versions.get(family)
+        if expected is None:
+            continue
+        found = (
+            sorted(frame.get_column("feature_version").drop_nulls().unique().to_list())
+            if "feature_version" in frame.columns
+            else []
+        )
+        if found != [expected]:
+            shown = ", ".join(found) or "unknown"
+            return f"the model was trained on {family} features {expected}, this run has {shown}"
+    return None
 
 
 def _with_window_bounds(scores: pl.DataFrame, windows: pl.DataFrame) -> pl.DataFrame:

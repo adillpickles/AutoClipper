@@ -472,6 +472,10 @@ class AnalysisResult(_Model):
     viewer_moments: tuple[ViewerMoment, ...] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    # True when every candidate's `display_score` is the trained model's rating within the VOD
+    # (#47, docs/ml/scores-and-grades.md § 3a), which follows the rank. Omitted otherwise: the
+    # grade-based score of § 3b (the chat_loudness fallback, a flat VOD, older files).
+    display_score_is_model_rating: bool | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def without_walkthrough_fields(self) -> Self:
         """Return a copy omitting the #354 walkthrough fields for pre-#354 Python ``1.1`` readers.

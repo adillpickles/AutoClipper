@@ -12,7 +12,20 @@ each rotation the same candidate generator and evaluation as exp-004 score:
   pause snapping. Live analysis adds both (viewer-clip moments join the candidates, and edges
   snap to pauses), so this row measures the shipped scoring and ranking, not the full app;
 - each configured model, trained per rotation with every training seed and averaged per VOD over
-  the seeds.
+  the seeds (``average: metrics``, exp-007), or scored as one model whose window score is the
+  seeds' mean log-odds (``average: scores``, the app's `EnsembleScorer`, exp-008). With
+  ``ranking_rules: true`` the #192 rules are applied on top of the model's scores, one VOD at a
+  time as analysis does (after the seed average). Models with the same settings share their
+  trained runs.
+
+With ``rules_check`` the report also decides whether the ranking rules stay on the model
+(``decision.ranking_rules``): kept unless the row with them has a lower pooled headline mean
+than the row without. With ``record_checks`` it adds ``checks`` (the leakage checks: every
+feature is a chat or audio column and none is a label, moment or clip column; each rotation's
+training and validation streamers are disjoint and exclude the test streamer) and ``display``
+(per validation VOD, without IDs: each averaged model's top-10 candidate scores in rank order
+with whether each matched a moment and a top-clip moment, and quantiles of its window scores),
+which describe the score scale; they decide nothing.
 
 The report gives, per rotation and pooled over every validation VOD: hit rate@10, top-clip
 recall@10 and NDCG@10 with 95% VOD-bootstrap intervals; paired per-VOD differences of every
@@ -59,12 +72,22 @@ from autoclipper.eval.harness import (
     evaluate,
     evaluate_mean,
 )
-from autoclipper.eval.metrics import TOL_S, TOP_CLIPS, TOP_K
+from autoclipper.eval.metrics import (
+    TOL_S,
+    TOP_CLIPS,
+    TOP_K,
+    Moment,
+    match_candidates,
+    rank_candidates,
+    top_clip_moments,
+)
+from autoclipper.eval.metrics import Candidate as EvalCandidate
 from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.labels.splits import validate_version
-from autoclipper.models.base import load_scorer, make_scorer
+from autoclipper.models.base import Scorer, load_scorer, make_scorer
 from autoclipper.models.baselines import BASELINES, RANDOM_SEEDS, random_scorers
 from autoclipper.models.candidates import CandidateParams, candidates_frame, generate_candidates
+from autoclipper.models.ensemble import EnsembleScorer
 from autoclipper.models.ranking_rules import RankingRules, apply_ranking_rules
 from autoclipper.models.train import TrainConfig, train
 
@@ -86,15 +109,39 @@ TABLES: Final = (
 """The dataset tables the runner reads, each checked against the build's SHA-256."""
 MIN_STREAMERS: Final = 3
 """Streamers a model must be better (or worse) on for a verdict (evaluation.md § 3a)."""
+WINDOW_QUANTILES: Final = (0.0, 0.25, 0.5, 0.75, 0.9, 0.99, 1.0)
+"""The window-score quantiles ``display`` records per VOD."""
 
 
 class ModelSpec(BaseModel):
-    """A trained model and its fixed settings."""
+    """A trained model and its fixed settings.
+
+    Attributes:
+        average: ``metrics``: each seed's model is evaluated and the metrics are averaged per
+            VOD (exp-007). ``scores``: one model whose window score is the seeds' mean log-odds
+            (`EnsembleScorer`, the app's scorer).
+        ranking_rules: Apply the config's #192 ranking rules on top of the model's scores.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     model: Literal["logreg", "lightgbm"]
     params: dict[str, object] = Field(default_factory=dict)
+    average: Literal["metrics", "scores"] = "metrics"
+    ranking_rules: bool = False
+
+    def training_key(self) -> str:
+        """Models with the same key share their trained runs."""
+        return json.dumps({"model": self.model, "params": self.params}, sort_keys=True)
+
+
+class RulesCheck(BaseModel):
+    """Two model rows that differ only in the ranking rules, for ``decision.ranking_rules``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    with_rules: str
+    without_rules: str
 
 
 class RotationConfig(BaseModel):
@@ -117,6 +164,8 @@ class RotationConfig(BaseModel):
     candidate_params: CandidateParams
     ranking_rules: RankingRules
     models: dict[str, ModelSpec] = Field(min_length=1)
+    rules_check: RulesCheck | None = None
+    record_checks: bool = False
 
     @model_validator(mode="after")
     def _check_model_names(self) -> Self:
@@ -124,6 +173,21 @@ class RotationConfig(BaseModel):
         for name in self.models:
             if name in taken or re.search(r"_seed\d+$", name):
                 raise ValueError(f"model name {name!r} is taken by a scorer in the report")
+        return self
+
+    @model_validator(mode="after")
+    def _check_rules_check(self) -> Self:
+        check = self.rules_check
+        if check is None:
+            return self
+        mine = self.models.get(check.with_rules)
+        theirs = self.models.get(check.without_rules)
+        if mine is None or theirs is None:
+            raise ValueError("rules_check must name two configured models")
+        if not mine.ranking_rules or theirs.ranking_rules:
+            raise ValueError("rules_check's with_rules row must use the rules, the other not")
+        if mine.model_copy(update={"ranking_rules": False}) != theirs:
+            raise ValueError("rules_check's rows must differ only in ranking_rules")
         return self
 
 
@@ -345,12 +409,17 @@ def run_experiment(
     def scan(name: str) -> pl.LazyFrame:
         return read_allowed(directory / f"{name}.parquet", allowed).lazy()
 
-    # Train first. Each run reads only its rotation's training and validation streamers.
+    # Train first. Each run reads only its rotation's training and validation streamers. Models
+    # with the same settings share runs, named after the first of them.
     runs: dict[int, dict[str, dict[int, Path]]] = {}
     for rotation, (_, validation) in enumerate(rotations):
         runs[rotation] = {}
+        trained: dict[str, dict[int, Path]] = {}
         for name, spec in config.models.items():
-            runs[rotation][name] = {}
+            if spec.training_key() in trained:
+                runs[rotation][name] = trained[spec.training_key()]
+                continue
+            runs[rotation][name] = trained[spec.training_key()] = {}
             for training_seed in config.training_seeds:
                 run_id = f"{config.experiment_id}-r{rotation}-{name}-seed{training_seed}"
                 runs[rotation][name][training_seed] = train(
@@ -398,6 +467,7 @@ def run_experiment(
     rotation_reports: list[dict[str, object]] = []
     results: dict[str, list[EvalResult]] = {}
     seed_results: dict[str, list[EvalResult]] = {}
+    display: dict[str, list[dict[str, object]]] = {}
     for rotation, (saved_fold, validation) in enumerate(rotations):
         vods = vods_all.filter(pl.col("broadcaster_id") == validation)
         video_ids = vods["video_id"].to_list()
@@ -420,13 +490,35 @@ def run_experiment(
                 window_scores["chat_loudness"][0], windows, vods, config.ranking_rules
             )
         ]
-        for name in config.models:
-            window_scores[name] = [
-                load_scorer(runs[rotation][name][training_seed]).score(windows)
-                for training_seed in config.training_seeds
+        # Each model's per-seed scores (`single`, rules applied when the row uses them) and the
+        # scores its row is evaluated on: the same list, or one seed-averaged score.
+        single: dict[str, list[pl.DataFrame]] = {}
+        for name, spec in config.models.items():
+            loaded: list[Scorer] = [
+                load_scorer(runs[rotation][name][s]) for s in config.training_seeds
             ]
+            per_seed = [scorer.score(windows) for scorer in loaded]
+            if spec.average == "scores":
+                members = [f"seed{s}" for s in config.training_seeds]
+                averaged = [EnsembleScorer.of(loaded, members).score(windows)]
+            else:
+                averaged = per_seed
+            if spec.ranking_rules:
+                rules = config.ranking_rules
+                per_seed = [_with_ranking_rules(s, windows, vods, rules) for s in per_seed]
+                averaged = [_with_ranking_rules(s, windows, vods, rules) for s in averaged]
+            single[name] = per_seed
+            window_scores[name] = averaged
         for name, by_seed in window_scores.items():
             found[name] = [_candidates(scores, windows, vods, params) for scores in by_seed]
+        single_found = {
+            name: (
+                found[name]
+                if config.models[name].average == "metrics"
+                else [_candidates(scores, windows, vods, params) for scores in by_seed]
+            )
+            for name, by_seed in single.items()
+        }
 
         # Clip information is used only after every scorer's candidates have been selected.
         if not set(video_ids) <= set(coverage):
@@ -452,8 +544,24 @@ def run_experiment(
             else evaluate_mean(runs_found, moments, clips, **common)
             for name, runs_found in found.items()
         }
+        if config.record_checks:
+            for name, spec in config.models.items():
+                if spec.average == "scores":
+                    display.setdefault(name, []).extend(
+                        _display_rows(
+                            found[name][0],
+                            window_scores[name][0],
+                            windows,
+                            moments,
+                            clips,
+                            video_ids,
+                            flagged=set(flagged),
+                        )
+                    )
         for name in config.models:
-            for training_seed, seed_found in zip(config.training_seeds, found[name], strict=True):
+            for training_seed, seed_found in zip(
+                config.training_seeds, single_found[name], strict=True
+            ):
                 key = f"{name}_seed{training_seed}"
                 seed_results.setdefault(key, []).append(
                     evaluate(seed_found, moments, clips, **common)
@@ -556,9 +664,28 @@ def run_experiment(
             "utf-8"
         )
     )
+    decision_report: dict[str, object] = {
+        "metric": config.headline_metric,
+        "reference": APP_SCORER,
+        "min_streamers": MIN_STREAMERS,
+        "models": decision,
+    }
+    if config.rules_check is not None:
+        decision_report["ranking_rules"] = _rules_decision(
+            config.rules_check, pooled, results, config
+        )
+    extra: dict[str, object] = {}
+    if config.record_checks:
+        extra["checks"] = _leakage_checks(columns, directory, runs, test)
+        extra["display"] = {
+            "note": "describes the score scale; decides nothing",
+            "window_quantiles": list(WINDOW_QUANTILES),
+            "models": display,
+        }
     return {
+        **extra,
         "schema_version": 1,
-        "config": config.model_dump(mode="json"),
+        "config": _config_echo(config),
         "split_file": split_path.as_posix(),
         "dataset_manifest_sha256": hashlib.sha256(split_bytes).hexdigest(),
         "label_rules_version": manifest["label_rules_version"],
@@ -591,13 +718,186 @@ def run_experiment(
                 for name in config.models
             },
         },
-        "decision": {
-            "metric": config.headline_metric,
-            "reference": APP_SCORER,
-            "min_streamers": MIN_STREAMERS,
-            "models": decision,
-        },
+        "decision": decision_report,
     }
+
+
+def _config_echo(config: RotationConfig) -> dict[str, object]:
+    """The config as the report records it; options left at their defaults are omitted.
+
+    Leaving out the exp-008 options a config doesn't use keeps an earlier experiment's report
+    (exp-007) byte-identical when it is run again.
+    """
+    echo = config.model_dump(mode="json")
+    if config.rules_check is None:
+        echo.pop("rules_check")
+    if not config.record_checks:
+        echo.pop("record_checks")
+    models = echo["models"]
+    assert isinstance(models, dict)
+    for name, spec in config.models.items():
+        if spec.average == "metrics":
+            models[name].pop("average")
+        if not spec.ranking_rules:
+            models[name].pop("ranking_rules")
+    return echo
+
+
+def _rules_decision(
+    check: RulesCheck,
+    pooled: Mapping[str, EvalResult],
+    results: Mapping[str, Sequence[EvalResult]],
+    config: RotationConfig,
+) -> dict[str, object]:
+    """Keep the ranking rules on the model unless they lower the pooled headline mean."""
+    metric = config.headline_metric
+    with_mean = _headline_mean(pooled[check.with_rules], metric)
+    without_mean = _headline_mean(pooled[check.without_rules], metric)
+    _, paired = paired_difference(
+        pooled[check.with_rules].per_vod,
+        pooled[check.without_rules].per_vod,
+        metric,
+        seed=config.seed,
+    )
+    means = [
+        float(np.mean(diffs))
+        for diffs, _ in (
+            paired_difference(mine.per_vod, theirs.per_vod, metric, seed=config.seed)
+            for mine, theirs in zip(
+                results[check.with_rules], results[check.without_rules], strict=True
+            )
+        )
+        if diffs
+    ]
+    keep = with_mean is not None and without_mean is not None and with_mean >= without_mean
+    return {
+        "rule": "keep the rules unless the pooled mean with them is lower than without",
+        "with_rules": check.with_rules,
+        "without_rules": check.without_rules,
+        "with_rules_mean": with_mean,
+        "without_rules_mean": without_mean,
+        "paired": None
+        if paired is None
+        else {
+            **paired,
+            "streamers_better": sum(m > 0 for m in means),
+            "streamers_worse": sum(m < 0 for m in means),
+        },
+        "keep": keep,
+    }
+
+
+FORBIDDEN_TABLES: Final = ("window_labels", "moments", "clips")
+"""Tables whose columns (other than the keys) a feature must never be: labels and clips."""
+
+
+def _leakage_checks(
+    columns: Sequence[str],
+    directory: Path,
+    runs: Mapping[int, Mapping[str, Mapping[int, Path]]],
+    test: Sequence[str],
+) -> dict[str, object]:
+    """What the models saw: only chat/audio features, and streamer-disjoint rotations.
+
+    The forbidden columns come from the tables' Parquet schemas (file metadata, no rows).
+    """
+    keys = {"window_id", "video_id"}
+    forbidden = {
+        column
+        for table in FORBIDDEN_TABLES
+        for column in pl.read_parquet_schema(directory / f"{table}.parquet")
+        if column not in keys
+    }
+    rotations: list[dict[str, object]] = []
+    for rotation in sorted(runs):
+        paths = {path for by_seed in runs[rotation].values() for path in by_seed.values()}
+        splits = [
+            json.loads((path / "run.json").read_text("utf-8"))["streamers"]
+            for path in sorted(paths)
+        ]
+        train_sets = {frozenset(s["train"]) for s in splits}
+        val_sets = {frozenset(s["val"]) for s in splits}
+        trained, validated = set().union(*train_sets), set().union(*val_sets)
+        rotations.append(
+            {
+                "runs": len(splits),
+                "same_split_for_every_run": len(train_sets) == 1 and len(val_sets) == 1,
+                "training_streamers": len(trained),
+                "validation_streamers": len(validated),
+                "training_and_validation_overlap": len(trained & validated),
+                "test_streamer_used": bool(set(test) & (trained | validated)),
+            }
+        )
+    return {
+        "features": len(columns),
+        "features_not_chat_or_audio": sorted(
+            c for c in columns if not c.startswith(("chat_", "audio_"))
+        ),
+        "features_from_labels_moments_or_clips": sorted(set(columns) & forbidden),
+        "rotations": rotations,
+    }
+
+
+def _display_rows(
+    candidates: pl.DataFrame,
+    scores: pl.DataFrame,
+    windows: pl.DataFrame,
+    moments: pl.DataFrame,
+    clips: pl.DataFrame,
+    video_ids: Sequence[str],
+    *,
+    flagged: set[str],
+) -> list[dict[str, object]]:
+    """Per VOD, in `video_ids` order and without IDs: the top-10 scores and their outcomes.
+
+    ``top10`` is ``[score, matched a moment, matched a top-clip moment]`` per candidate in rank
+    order (the last is None for a VOD whose snapshot is flagged or has no clip views), matched
+    one to one as evaluation.md § 3 does.
+    """
+    scored = scores.join(windows.select("window_id", "video_id"), on="window_id", validate="1:1")
+    views: dict[str, dict[str, int]] = {}
+    for video_id, clip_id, count in (
+        clips.filter(pl.col("video_id").is_not_null())
+        .group_by("video_id", "clip_id")
+        .agg(pl.col("view_count").max())
+        .iter_rows()
+    ):
+        views.setdefault(video_id, {})[clip_id] = count
+    rows: list[dict[str, object]] = []
+    for video_id in video_ids:
+        vod_moments = moments.filter(pl.col("video_id") == video_id)
+        moment_list = [
+            Moment(r["moment_id"], r["start_s"], r["end_s"])
+            for r in vod_moments.iter_rows(named=True)
+        ]
+        top = rank_candidates(
+            [
+                EvalCandidate(r["candidate_id"], r["start_s"], r["end_s"], r["score"])
+                for r in candidates.filter(pl.col("video_id") == video_id).iter_rows(named=True)
+            ]
+        )[:TOP_K]
+        matched = match_candidates(top, moment_list, tol_s=TOL_S)
+        top_moments: set[str] | None = None
+        if video_id not in flagged and views.get(video_id):
+            clip_ids = {r["moment_id"]: r["clip_ids"] for r in vod_moments.iter_rows(named=True)}
+            top_moments = top_clip_moments(clip_ids, views[video_id], n_clips=TOP_CLIPS)
+        values = scored.filter(pl.col("video_id") == video_id)["score"].to_numpy()
+        rows.append(
+            {
+                "top10": [
+                    [
+                        round(c.score, 12),
+                        c.candidate_id in matched,
+                        None if top_moments is None else matched.get(c.candidate_id) in top_moments,
+                    ]
+                    for c in top
+                ],
+                "window_quantiles": [
+                    round(float(v), 12) for v in np.quantile(values, WINDOW_QUANTILES)
+                ],
+            }
+        )
+    return rows
 
 
 def _headline_mean(result: EvalResult, metric: str) -> float | None:

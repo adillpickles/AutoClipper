@@ -9,9 +9,11 @@ attach these fields to each `Candidate` (#65, #265, #303):
   signal's own strength against the stream's usual level, with one plain line saying why. A
   signal that wasn't available (no chat replay or a gap in it, audio muted, silent or ended in
   every window, no viewer clips for the VOD) has no letter and its line says why.
-- ``display_score``: 0-100 on a fixed scale, the weighted mean of the available signals' points
-  (the same points the letters are bands of), so a score never disagrees with its grades.
-  Not relative to the other candidates of the result.
+- ``display_score``: 0-100. By default on a fixed scale, the weighted mean of the available
+  signals' points (the same points the letters are bands of), so a score never disagrees with
+  its grades; not relative to the other candidates of the result. When a trained model ranked
+  the result (#47), the caller passes a ``display_scale`` instead and the number is the model's
+  overall rating, which follows the rank; the grades keep describing the signals.
 - ``title``: short 2-5 word human title. It names only signals graded A or B ("Small chat
   bump" style titles name Cs as small), and "Loud"/"Big" only when the loudness itself is.
 - ``reason``: one short plain sentence about the signals graded A or B (and the chat and audio
@@ -34,7 +36,7 @@ down-weighted moment that still ranks is never presented as plain hype.
 import logging
 import math
 import wave
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import EllipsisType
@@ -391,6 +393,7 @@ def explain_candidates(
     silence_frac_min: float = SILENT_AUDIO_FRAC,
     chat_download_failed: bool = False,
     audio_download_failed: bool = False,
+    display_scale: Callable[[float], int] | None = None,
 ) -> list[Candidate]:
     """Attach the explanation fields, the grades and the display score to each candidate.
 
@@ -431,6 +434,10 @@ def explain_candidates(
             ``chat_missing`` warning's ``download_failed`` reason), not because the VOD has
             none: the Chat grade's note says so. Only read when no chat arrived.
         audio_download_failed: The same for the audio and the Audio grade's note.
+        display_scale: Maps a candidate's ``score`` to its ``display_score`` instead of the
+            grades' points: the trained model's overall rating (#47,
+            `autoclipper.models.app_model.within_vod_scale`), which follows the rank. The
+            grades still describe the signals. None keeps the grade-based number.
 
     Returns:
         New list of `Candidate` objects in the exact input order with the fields populated.
@@ -506,7 +513,9 @@ def explain_candidates(
                             "audio": assessment.audio.points,
                             "viewer_clips": assessment.clips.points,
                         }
-                    ),
+                    )
+                    if display_scale is None
+                    else display_scale(candidate.score),
                 }
             )
         )

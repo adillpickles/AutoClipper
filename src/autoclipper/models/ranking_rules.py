@@ -52,9 +52,11 @@ With a part, the statistics behind the rules are the part's: the median a window
 measured from and the ``answer_rate_quantile`` "busy for its VOD" chat rate are computed over the
 windows being ranked (`scores`), not the whole VOD.
 
-The rules apply to the app's default ranking only (``chat_loudness`` and what it degrades to,
-`autoclipper.analyze`). The evaluation's baselines stay the plain sums of evaluation.md § 2, and a
-trained model learns from the chat-v2 participation features itself.
+The rules apply to the app's ``chat_loudness`` ranking only (and what it degrades to,
+`autoclipper.analyze`): the fallback when the app's trained model can't be used, or the ranking
+when ``AUTOCLIPPER_SCORER=chat_loudness``. The app's model ranks without them unless its bundle
+asks for them (exp-008 found they lowered it, #47). The evaluation's baselines stay the plain sums
+of evaluation.md § 2, and a trained model learns from the chat-v2 participation features itself.
 """
 
 import logging

@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| **Status** | Current (#303). The constants live in `autoclipper.models.explain`; this page explains them. |
-| **Last updated** | 2026-11-30 |
+| **Status** | Current (#303; the trained model's number, #47). The constants live in `autoclipper.models.explain` and `autoclipper.models.app_model`; this page explains them. |
+| **Last updated** | 2026-12-08 |
 | **Related** | [Features](features.md) · [Modeling plan](modeling-plan.md) · [API contract § 4.2](../architecture/api-contract.md#42-candidate) |
 
-Every ranked candidate carries a **display score** (0–100) and three **grades**: Chat, Audio and Viewer clips. Each grade is a letter A–D, or none when the signal wasn't available, with one plain line saying why. They describe how strong the moment's own signals were, on a fixed scale. They are not the ranking: the rank comes from the scorer's `score` ([API contract § 4.3](../architecture/api-contract.md#43-score-rank-and-ties)), and the display score never reorders anything.
+Every ranked candidate carries a **display score** (0–100) and three **grades**: Chat, Audio and Viewer clips. Each grade is a letter A–D, or none when the signal wasn't available, with one plain line saying why. The grades describe how strong the moment's own signals were, on a fixed scale. The rank comes from the scorer's `score` ([API contract § 4.3](../architecture/api-contract.md#43-score-rank-and-ties)), and the display score never reorders anything. What the display score measures depends on the scorer (§ 3): with the app's trained model it is the model's **overall rating** of the moment within its stream, so it follows the rank; with the `chat_loudness` fallback it is the grades' weighted points.
 
 ## 1. Each signal's strength
 
@@ -39,6 +39,40 @@ Why these numbers: a z-score of 1, 2 or 3 means the moment rose 1, 2 or 3 standa
 
 ## 3. The display score
 
+The result's `scorer` decides which of two numbers a candidate carries. The grades (§ 1–2) are the same either way.
+
+### 3a. With the trained model: the model's rating within the stream
+
+When the app ranks with its trained model (`scorer.kind` `trained_model`, the default since #47), the number is the model's own score put on a 0–100 scale **for that VOD**, and the result says so with `display_score_is_model_rating: true` ([API contract § 4.1](../architecture/api-contract.md#41-analysisresult)). Clients key the number's wording on that field, not on the scorer:
+
+```text
+low  = the VOD's 90th-percentile window score      (display_low_quantile in the bundle's app.json)
+high = the VOD's highest window score
+display_score = round( clamp( 100 × (score − low) / (high − low), 0, 100 ) )
+```
+
+`score` is the candidate's model score (the 5 seeds' mean log-odds, [modeling plan](modeling-plan.md)). The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b, and the result leaves `display_score_is_model_rating` out.
+
+**Why this mapping.** Measured on `lightgbm_5seed`'s 200 top-10 picks from the 20 validation VODs, and on the demo VOD ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md#the-0100-number-display-decided-after-the-run-nothing-above-depends-on-it)):
+
+| Mapping | Validation top 10s | Demo VOD top 10 (#1 … #10) |
+|---|---|---|
+| Raw sigmoid of the score (× 100) | Bunched: every pick reads 94–99, 6 distinct values, #1 minus #10 median 1.5 | 96, 95, 95, 94, 93, 92, 92, 92, 92, 92 |
+| Calibrated probability | Flat: the share of picks matching a moment doesn't rise with the score | — |
+| One fixed scale across streams | Spreads, but the level shifts by streamer: the median #1 reads 23 on one streamer, 81–98 on the others | — |
+| **Within the VOD, p90 → 0, max → 100 (chosen)** | Median per rank 100, 94, 88, 84, 79, 74, 69, 65, 64, 62; #10 ranges 39–77; #1 minus #10 median 38 | **100, 83, 83, 67, 65, 53, 53, 51, 50, 50** |
+
+Lower anchors bunch more: with the median or the 75th percentile as 0, the validation #10 medians are 81 and 74. The demo VOD (2941757172, 787 windows) has p90 1.61 and max 3.23, so its #2 (score 2.96) reads 83.
+
+What the number can't say:
+
+- **It isn't comparable across streams.** A 70 on one VOD and a 70 on another are each relative to their own stream's best moment.
+- **It isn't a chance.** The model's log-odds come from class-balanced, view-weighted training, so a probability read from them wouldn't mean much (above).
+- **The letters don't add up to it.** A moment can rate 100 with an Audio D: the model weighs 39 chat and audio features, while the letters grade three signals on fixed scales. The web app says so under the score in the clip's pop-up, and screen readers hear "Model rating" instead of "Score".
+- **Its colour uses the grade bands** (80 and up lime, 60–79 yellow, below 60 orange). On the model's scale that means "near the stream's best", "clearly above its usual good moments" and "in its top windows, but well behind the best". A top-10 pick in orange is still a top-10 pick.
+
+### 3b. With `chat_loudness` (the fallback): the grades' weighted points
+
 ```text
 display_score = round( Σ weight × points / Σ weight )   over the available signals
 weights: chat 0.45, audio 0.30, viewer clips 0.25
@@ -53,7 +87,7 @@ So the score is roughly the "grade point average" of the letters, and the tests 
 - only Cs and Ds keep it below 60;
 - the same moment scores the same whatever else is in the result, so a result may have no moment above 80, and that is fine.
 
-The score and the rank can disagree. The default scorer (`chat_loudness` with the ranking rules) ignores viewer clips, so a heavily clipped moment can score higher than one ranked above it.
+The score and the rank can disagree. `chat_loudness` with the ranking rules ignores viewer clips, so a heavily clipped moment can score higher than one ranked above it. This is the number when the app falls back to `chat_loudness`, when `AUTOCLIPPER_SCORER=chat_loudness`, and for any `--scorer` or `--model` run.
 
 ## 4. A signal that isn't available
 
@@ -71,7 +105,7 @@ A candidate **partly** inside a chat gap is graded on its windows outside the ga
 
 `explain_candidates` learns about the VOD's clips from its `n_viewer_clips_total` argument (the result's field: null when the fetch failed, 0 when there are none). It learns about gaps in the chat replay from `chat_missing_spans`, the `(start_s, end_s)` stretches the replay lost: a window counts as lost when its start lies in one, as on the timeline. Without `n_viewer_clips_total`, a VOD counts as having clips when any of its candidates has one, the note for the other case reads "No viewer clips were found for this VOD", and clips are graded on counts alone. Without `chat_missing_spans`, every window's chat is trusted.
 
-When no signal at all is available, the candidate has no `display_score` (omitted), all three grades still carry their notes, and the title is "Unmeasured moment".
+When no signal at all is available, the candidate has no `display_score` (omitted; with the trained model it still gets its rating, since the model needs chat and audio to run at all), all three grades still carry their notes, and the title is "Unmeasured moment".
 
 ## 5. Title, sentence and details agree
 
