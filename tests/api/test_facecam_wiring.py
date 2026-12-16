@@ -1187,3 +1187,117 @@ def test_a_saved_framing_keeps_its_facecam_source() -> None:
     assert RenderFraming.from_json(saved.to_json()) == saved
     old = '{"fingerprint":"f","note_kind":null,"parts":null,"remembered":null,"layout":null}'
     assert RenderFraming.from_json(old) == RenderFraming(fingerprint="f")
+
+
+# --- The editor's framing reuses a finished render's (#356) -------------------------------------
+
+
+class _FramedRenderer(_Renderer):
+    """A fake render of the short c001 (0.5-1.5 s) that frames it on `CAM`, as a real one would."""
+
+    def __init__(self) -> None:
+        part = EnginePart(0.5, 1.5, "facecam", CAM)
+        super().__init__(ClipFraming(parts=(part,), facecam=CAM, facecam_source="detected"))
+
+    def __call__(
+        self,
+        spec: ClipSpec,
+        /,
+        *,
+        on_warning: Callable[[LayoutWarning], None] | None = None,
+        on_framing: Callable[[ClipFraming], None] | None = None,
+        **_: object,
+    ) -> object:
+        super().__call__(spec, on_warning=on_warning, on_framing=on_framing)
+        return _Rendered(CAM)
+
+
+@pytest.fixture
+def rendered(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+) -> tuple[Callable[..., TestClient], Path, _Detector]:
+    """Clients whose renders frame c001 on `CAM`, and whose framing requests detect elsewhere."""
+    del short_preview_scenario
+    media = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    detector = _Detector(_detection("found", OTHER_BOX, FACE))
+
+    def build(**kwargs: object) -> TestClient:
+        return make(render=_FramedRenderer(), facecam_detector=detector, **kwargs)
+
+    return build, media, detector
+
+
+def _region(box: tuple[float, float, float, float]) -> dict[str, float]:
+    x, y, w, h = box
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def test_the_editor_opens_with_the_facecam_of_an_already_rendered_clip(
+    rendered: tuple[Callable[..., TestClient], Path, _Detector],
+) -> None:
+    """After a restart the clip's finished render frames it: ready at once, no detection."""
+    build, media, detector = rendered
+    client = build()
+    job_id = _job(client, media)
+    _post(client, _export(job_id))  # the clip's automatic-style render, with its saved framing
+
+    restarted = build(synchronous=False)  # its worker would answer `preparing` first
+    framing = restarted.get(f"{API}/jobs/{job_id}/candidates/c001/framing").json()
+
+    assert framing["status"] == "ready", framing
+    assert (framing["source_width"], framing["source_height"]) == (320, 180)
+    assert framing["facecam"] == pytest.approx(_region(TOP_RIGHT))  # the render's box
+    assert framing["face"] == pytest.approx(_region(FACE))
+    assert framing["facecam_source"] == "detected"
+    assert framing["default_layout"] == "stacked"
+    assert framing["parts"] == [{"start_s": 0.5, "end_s": 1.5, "kind": "facecam"}]
+    assert detector.calls == 0  # nothing was detected
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"start_s": 0.6},  # a trimmed render frames another interval
+        {"facecam_crop": {"x": 0.7, "y": 0.0, "w": 0.3, "h": 0.3}},  # the user's own box
+        {"layout": "center_crop"},
+    ],
+)
+def test_framing_detects_when_no_render_frames_the_untrimmed_candidate(
+    rendered: tuple[Callable[..., TestClient], Path, _Detector], changes: dict[str, object]
+) -> None:
+    build, media, detector = rendered
+    client = build()
+    job_id = _job(client, media)
+    _post(client, _export(job_id, **changes))
+
+    framing = build().get(f"{API}/jobs/{job_id}/candidates/c001/framing").json()
+
+    assert framing["status"] == "ready", framing
+    assert framing["facecam"] == pytest.approx(_region(OTHER_BOX))  # detected
+    assert detector.calls == 1
+
+
+def test_a_render_s_facecam_is_read_from_its_first_stacked_part() -> None:
+    from autoclipper.api.service import _stacked_facecam  # pyright: ignore[reportPrivateUsage]
+    from autoclipper.export.clip import layout_signature
+    from autoclipper.export.reframe import LayoutPart, TimedLayout
+
+    other = stacked_layout_from_region(OTHER_BOX)
+    timed = TimedLayout(
+        (
+            LayoutPart(0.0, 4.0, CenterCrop()),
+            LayoutPart(4.0, 9.0, CAM),
+            LayoutPart(9.0, 12.0, other),
+        )
+    )
+
+    assert _stacked_facecam(layout_signature(CAM)) == (
+        pytest.approx(TOP_RIGHT),
+        pytest.approx(FACE),
+    )
+    assert _stacked_facecam(layout_signature(timed)) == _stacked_facecam(layout_signature(CAM))
+    assert _stacked_facecam(layout_signature(other)) == (pytest.approx(OTHER_BOX), None)
+    assert _stacked_facecam(layout_signature(CenterCrop())) is None
+    assert _stacked_facecam(None) is None

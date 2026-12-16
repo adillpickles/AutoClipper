@@ -682,6 +682,11 @@ def test_serve_pipeline_starts_without_generating_sample_media(
     assert app_kwargs[0]["allowed_hosts"] == ["127.0.0.1:8124", " localhost:8124"]
     assert app_kwargs[0]["instance_id"] == "launch-1"
     assert str(app_kwargs[0]["desktop_session_token"]) == "**********"
+    # Facecam detections outlive a restart, where `autoclipper export` keeps them (#356).
+    from autoclipper.export import facecam as facecam_mod
+
+    cache_dir = facecam_mod._DEFAULT_CACHE.directory  # pyright: ignore[reportPrivateUsage]
+    assert cache_dir == get_settings().artifacts_dir / "cache" / "facecam"
 
 
 def test_serve_refuses_desktop_authentication_on_a_non_loopback_host(
