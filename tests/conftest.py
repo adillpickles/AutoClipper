@@ -129,6 +129,11 @@ def _isolate_from_local_setup(
 
         monkeypatch.setattr(chat_module, "_wait", no_wait)
         monkeypatch.setattr(media_module, "_wait", no_wait)
+    # `autoclipper serve` keeps the process-wide facecam detections on disk (#356): undone after
+    # each test, so a test that runs it doesn't leave later tests writing into its folder.
+    from autoclipper.export import facecam as facecam_module
+
+    monkeypatch.setattr(facecam_module._DEFAULT_CACHE, "directory", None)  # pyright: ignore[reportPrivateUsage]
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

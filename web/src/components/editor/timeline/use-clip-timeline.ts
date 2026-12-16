@@ -1,7 +1,7 @@
 "use client";
 
 // The clip timeline's data (#272, contract § 6.8): waveform, chat and filmstrip over a span,
-// polled every 2 s while the filmstrip is `preparing` and retried with backoff on network errors.
+// polled while the filmstrip is `preparing` (after 0.5 s, 1 s, then every 2 s, #356) and retried with backoff on network errors.
 
 import { useEffect, useState } from "react";
 
@@ -11,7 +11,7 @@ import {
   POLL_INTERVAL_MS,
 } from "@/lib/api/client";
 import type { ClipTimeline } from "@/lib/api/types";
-import { schedulePoll } from "@/lib/poll";
+import { preparingPollDelay, schedulePoll } from "@/lib/poll";
 
 import type { Span } from "./geometry";
 
@@ -56,6 +56,7 @@ export function useClipTimeline(
     let timer: (() => void) | undefined;
     let failingSince: number | null = null;
     let backoff = FIRST_BACKOFF_MS;
+    let preparingPolls = 0;
     const client = getApiClient();
     const params =
       asked === "default"
@@ -76,7 +77,10 @@ export function useClipTimeline(
         backoff = FIRST_BACKOFF_MS;
         setAnswer({ key: asked, data: { status: "ready", timeline } });
         if (timeline.filmstrip.status === "preparing") {
-          timer = schedulePoll(poll, POLL_INTERVAL_MS);
+          timer = schedulePoll(
+            poll,
+            preparingPollDelay(preparingPolls++, POLL_INTERVAL_MS),
+          );
         }
       } catch (error) {
         if (cancelled) return;
