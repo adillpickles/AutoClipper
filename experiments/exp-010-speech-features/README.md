@@ -21,7 +21,17 @@ and must reproduce exp-008's `lightgbm_5seed` numbers exactly.
 **Speech features.** `autoclipper.features.speech.extract_speech_features`, the code
 `autoclipper analyze --speech-features` runs, with the app's defaults: Whisper `base` (int8,
 CPU), top 50, 2 s padding, `configs/speech_keywords.yaml` version 1 (`speech-v1+keywords-v1`).
-Only shortlisted candidates are transcribed.
+Only shortlisted audio is transcribed, never a whole VOD.
+
+*Amended after the shortlists were built and before anything was transcribed (no label or
+speech feature had been looked at):* a VOD's four shortlists overlap, 4,000 candidates holding
+32 hours of audio in 2,378 distinct spans. Their intervals are merged where they overlap
+(1,536 spans, 25 hours with the padding) and each merged span is transcribed once into the
+VOD's transcript cache; every candidate's features are then computed from the cached words by
+the same function. This keeps the transcription light on a shared machine and gives a
+candidate one transcript whichever shortlist it is in. The app transcribes each candidate by
+itself unless its span is already cached, so a merged span's transcript can differ slightly at
+its edges from the app's.
 
 **Reranker.** Per rotation, a logistic regression (the project's `logreg` scorer: standardized
 features, L2 with C = 1, classes balanced, a missing value counts as the mean) is fitted on the
@@ -106,7 +116,8 @@ uv run --locked --extra captions python scripts/evaluate_speech.py \
 
 The three stages (`--stage shortlists`, `transcribe`, `evaluate`; all by default) save their
 outputs in the work dir, and a rerun skips VODs already transcribed from the same inputs.
-`--jobs N` transcribes N VODs at once. The work dir holds transcripts of the private pilot
+`--jobs N` transcribes N VODs at once (one process each; `OMP_NUM_THREADS` sets Whisper's
+threads per process). The work dir holds transcripts of the private pilot
 audio: keep it out of git and don't share it.
 
 ## Results

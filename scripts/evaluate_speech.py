@@ -13,11 +13,15 @@ non-test streamers of a frozen dataset, with the rotation, candidates and metric
    trained on the two streamers that are neither *t* nor the validation streamer, and produces
    *t*'s shortlists for that rotation. Every VOD so gets four shortlists: one it is evaluated
    on, three it trains another rotation's reranker with.
-2. **transcribe** (Whisper; needs the ``captions`` extra and the dataset's audio). Each
-   shortlist goes through `autoclipper.features.speech.extract_speech_features`, the code the
-   app runs: only the shortlisted candidates are transcribed, never a whole VOD. Each WAV is
-   checked against the SHA-256 the dataset's manifest pins before it is read. Transcripts and
-   per-candidate features stay in ``--work-dir`` (private data; never committed).
+2. **transcribe** (Whisper; needs the ``captions`` extra and the dataset's audio). Everything
+   goes through `autoclipper.features.speech.extract_speech_features`, the code the app runs:
+   only shortlisted audio is transcribed, never a whole VOD. A VOD's four shortlists overlap,
+   so their intervals are first merged where they overlap (`merged_spans`) and each merged
+   span is transcribed once into the VOD's transcript cache; every candidate's features are
+   then computed from the cached words. A candidate so has one transcript whichever shortlist
+   it is in. Each WAV is checked against the SHA-256 the dataset's manifest pins before it is
+   read. Transcripts and per-candidate features stay in ``--work-dir`` (private data; never
+   committed).
 3. **evaluate** (deterministic given stage 2's features). Per rotation a logistic regression
    (`autoclipper.models.trained.LogisticRegressionScorer`) is fitted on the training
    streamers' shortlist candidates, target "the candidate matches a moment holding one of the
@@ -356,6 +360,29 @@ def _vod_inputs_sha256(rows: pl.DataFrame, spec: SpeechSpec, audio_sha256: str) 
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def merged_spans(rows: pl.DataFrame) -> list[tuple[float, float]]:
+    """A VOD's shortlisted intervals in time order, merged where they overlap or touch."""
+    merged: list[tuple[float, float]] = []
+    for start_s, end_s in rows.select("start_s", "end_s").sort("start_s", "end_s").iter_rows():
+        if merged and start_s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end_s))
+        else:
+            merged.append((start_s, end_s))
+    return merged
+
+
+def _as_candidate(candidate_id: str, rank: int, start_s: float, end_s: float) -> Candidate:
+    return Candidate(
+        candidate_id=candidate_id,
+        rank=rank,
+        score=0.0,
+        start_s=start_s,
+        end_s=end_s,
+        source="discovered",
+        n_viewer_clips=0,
+    )
+
+
 def speech_for_vod(
     video_id: str,
     rows: pl.DataFrame,
@@ -368,9 +395,11 @@ def speech_for_vod(
 ) -> dict[str, int]:
     """Transcribe one VOD's shortlists and save their speech features; returns the counters.
 
-    The VOD's evaluation shortlist goes first, then the others by rotation, sharing one
-    transcript cache keyed on the pinned audio hash; so a VOD's features don't depend on how
-    many VODs run at once. A VOD already finished from the same inputs is skipped.
+    The merged spans of all its shortlists are transcribed first, each once (with the padding)
+    into a transcript cache keyed on the pinned audio hash; the shortlists' features are then
+    computed from the cached words. A candidate the merged spans don't cover (one reaching past
+    the end of the audio) is transcribed by itself. A VOD already finished from the same inputs
+    is skipped, and one interrupted halfway resumes from its cache.
 
     Raises:
         ValueError: The WAV is missing, differs from the hash the manifest pins, or the
@@ -396,42 +425,47 @@ def speech_for_vod(
     keywords = load_speech_keywords(Path(spec.keywords))
     if keywords.version != spec.keywords_version:
         raise ValueError("the speech keyword list's version differs from the config's")
-    counters = {"shortlists": 0, "candidates": 0, "transcribed": 0, "cached": 0, "no_audio": 0}
+    spans = merged_spans(rows)
+    settings = {
+        "video_id": video_id,
+        "vod_duration_s": duration_s,
+        "pad_s": spec.pad_s,
+        "model_name": spec.whisper_model,
+        "keywords": keywords,
+        "transcriber": transcriber,
+        "cache": cache,
+    }
+    seeded = extract_speech_features(
+        [_as_candidate(f"span{i:04d}", i, a, b) for i, (a, b) in enumerate(spans, start=1)],
+        wav_path,
+        top_n=len(spans),
+        **settings,
+    )
+    if seeded.skipped_unavailable:
+        raise ValueError(seeded.warning or "speech features couldn't be extracted")
+    counters = {
+        "shortlists": 0,
+        "candidates": 0,
+        "merged_spans": len(spans),
+        "transcribed": seeded.transcribed_candidates,
+        "no_audio": 0,
+    }
     parts: list[pl.DataFrame] = []
-    eval_first = rows.sort(pl.col("role") != "eval", "rotation", "rank")
-    for (rotation,), group in eval_first.partition_by(
-        "rotation", as_dict=True, maintain_order=True
-    ).items():
+    for (rotation,), group in (
+        rows.sort("rotation", "rank")
+        .partition_by("rotation", as_dict=True, maintain_order=True)
+        .items()
+    ):
         candidates = [
-            Candidate(
-                candidate_id=row["candidate_id"],
-                rank=row["rank"],
-                score=row["score"],
-                start_s=row["start_s"],
-                end_s=row["end_s"],
-                source="discovered",
-                n_viewer_clips=0,
-            )
+            _as_candidate(row["candidate_id"], row["rank"], row["start_s"], row["end_s"])
             for row in group.iter_rows(named=True)
         ]
-        extraction = extract_speech_features(
-            candidates,
-            wav_path,
-            video_id=video_id,
-            vod_duration_s=duration_s,
-            top_n=spec.top_n,
-            pad_s=spec.pad_s,
-            model_name=spec.whisper_model,
-            keywords=keywords,
-            transcriber=transcriber,
-            cache=cache,
-        )
+        extraction = extract_speech_features(candidates, wav_path, top_n=spec.top_n, **settings)
         if extraction.skipped_unavailable:
             raise ValueError(extraction.warning or "speech features couldn't be extracted")
         counters["shortlists"] += 1
         counters["candidates"] += len(candidates)
         counters["transcribed"] += extraction.transcribed_candidates
-        counters["cached"] += extraction.cached_candidates
         counters["no_audio"] += extraction.empty_audio_candidates
         parts.append(
             extraction.features.select(

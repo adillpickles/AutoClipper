@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import json
 import shutil
 from collections.abc import Sequence
@@ -379,8 +380,14 @@ def test_finished_vods_are_reused_and_changed_audio_or_shortlists_are_not(
     first = extract()
     assert first["shortlists"] == 4
     assert first["candidates"] == rows.height
-    assert first["transcribed"] + first["cached"] == rows.height
-    assert len(calls) == first["transcribed"] > 0
+    # Overlapping intervals of the four shortlists are transcribed once, as one span.
+    spans = evaluate_speech.merged_spans(rows)
+    assert first["merged_spans"] == len(spans) < rows.select("start_s", "end_s").n_unique()
+    assert len(calls) == first["transcribed"] == len(spans)
+    assert all(a < b for a, b in spans)
+    assert all(later[0] > earlier[1] for earlier, later in itertools.pairwise(spans))
+    for start_s, end_s in rows.select("start_s", "end_s").iter_rows():
+        assert any(a <= start_s and end_s <= b for a, b in spans)
     saved = pl.read_parquet(tmp_path / "work/speech" / f"{video_id}.parquet")
     assert saved.select(KEYS).sort(KEYS).equals(rows.select(KEYS).sort(KEYS))
     assert saved.select(pl.col(FEATURE_COLUMNS).is_not_null().all()).row(0) == (True,) * 6
