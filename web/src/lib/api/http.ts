@@ -26,8 +26,10 @@ import type {
   HighlightsVideo,
   Job,
   JobCounts,
+  JobChannelsResponse,
   JobListResponse,
   JobSummary,
+  ListJobChannelsParams,
   ListJobsParams,
   PreflightReport,
   ProfileSettings,
@@ -222,6 +224,9 @@ export function createHttpClient(
       if (params?.state !== undefined) {
         query.set("state", params.state);
       }
+      if (params?.channel !== undefined && params.channel.trim() !== "") {
+        query.set("channel", params.channel.trim());
+      }
       const qs = query.toString();
       const { data } = await request<JobListResponse>(
         qs ? `/jobs?${qs}` : "/jobs",
@@ -231,6 +236,26 @@ export function createHttpClient(
 
     async getJobCounts() {
       return (await request<JobCounts>("/jobs/active-counts")).data;
+    },
+
+    async listJobChannels(
+      params?: ListJobChannelsParams,
+    ): Promise<JobChannelsResponse> {
+      const query = new URLSearchParams();
+      if (params?.q !== undefined && params.q.trim() !== "") {
+        query.set("q", params.q.trim());
+      }
+      if (params?.state !== undefined) {
+        query.set("state", params.state);
+      }
+      if (params?.jobs_per_channel !== undefined) {
+        query.set("jobs_per_channel", String(params.jobs_per_channel));
+      }
+      const qs = query.toString();
+      const { data } = await request<JobChannelsResponse>(
+        qs ? `/jobs/channels?${qs}` : "/jobs/channels",
+      );
+      return data;
     },
 
     async getJobStatuses(jobIds) {

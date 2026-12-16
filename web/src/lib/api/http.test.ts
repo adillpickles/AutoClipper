@@ -522,6 +522,34 @@ describe("HTTP API client", () => {
     expect(fetchMock.mock.calls[3][1]?.method).toBe("DELETE");
   });
 
+  it("sends the channel filter and asks for the channel list (#283)", async () => {
+    const channelsBody = { items: [], total: 0 };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ items: [], next_cursor: null }))
+      .mockResolvedValueOnce(jsonResponse(channelsBody))
+      .mockResolvedValueOnce(jsonResponse(channelsBody));
+    const client = createHttpClient("http://127.0.0.1:8000", fetchMock);
+
+    await client.listJobs({ channel: " yt:UCabc ", limit: 20 });
+    await expect(client.listJobChannels()).resolves.toEqual(channelsBody);
+    await client.listJobChannels({
+      q: "stream",
+      state: "done",
+      jobs_per_channel: 20,
+    });
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "http://127.0.0.1:8000/api/v1/jobs?limit=20&channel=yt%3AUCabc",
+    );
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "http://127.0.0.1:8000/api/v1/jobs/channels",
+    );
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "http://127.0.0.1:8000/api/v1/jobs/channels?q=stream&state=done&jobs_per_channel=20",
+    );
+  });
+
   it("encodes the job cursor and sends one status request with the selected IDs", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

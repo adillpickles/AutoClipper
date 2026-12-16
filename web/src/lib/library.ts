@@ -4,13 +4,20 @@
 import { ordinal } from "@/components/ui/progress-pill";
 import type { Status } from "@/components/ui/status";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
+import {
+  channelKey as jobChannelKey,
+  isYouTubeJob,
+  NO_CHANNEL,
+  YOUTUBE_CHANNEL_PREFIX,
+} from "@/lib/api/job-channels";
 import type {
+  JobChannel,
+  JobChannelsResponse,
   JobSummary,
   ListJobsParams,
   Progress,
   State,
 } from "@/lib/api/types";
-import { isYouTubeVideoId } from "@/lib/api/vod";
 import { localFileName } from "@/lib/format";
 
 /** The three ways to look at the library. Gallery is the default. */
@@ -100,9 +107,13 @@ export function jobHref(job: Pick<JobSummary, "job_id">): string {
  * Channels page is Twitch's only: a YouTube channel has none (#376).
  */
 export function channelPageHref(job: JobSummary): string | null {
-  if (isYouTubeVideoId(job.video_id)) return null;
-  const login = job.broadcaster_login?.trim();
-  return login ? `/channels?channel=${encodeURIComponent(login)}` : null;
+  if (isYouTubeJob(job)) return null;
+  return twitchChannelHref(job.broadcaster_login);
+}
+
+function twitchChannelHref(login: string | null | undefined): string | null {
+  const trimmed = login?.trim();
+  return trimmed ? `/channels?channel=${encodeURIComponent(trimmed)}` : null;
 }
 
 /**
@@ -262,51 +273,29 @@ export function jobPercent(progress: Progress | null): number | null {
   return Math.round(Math.min(1, Math.max(0, done)) * 100);
 }
 
-/** The key of jobs whose channel isn't known (a local file before its metadata, a gone VOD). */
-export const NO_CHANNEL = "none";
-
-/** What starts a YouTube channel's key: Twitch logins and IDs never contain `:` (#376). */
-export const YOUTUBE_CHANNEL_PREFIX = "yt:";
-
-/**
- * Which channel a job belongs to: its broadcaster ID, else its login, else `NO_CHANNEL`. A
- * YouTube channel's key is `yt:` and its channel ID, so a YouTube handle that matches a Twitch
- * login is never the same channel (#376).
- */
-export function channelKey(job: JobSummary): string {
-  const id = job.broadcaster_id || job.broadcaster_login;
-  if (!id) return NO_CHANNEL;
-  return isYouTubeVideoId(job.video_id) ? `${YOUTUBE_CHANNEL_PREFIX}${id}` : id;
-}
+// Which channel a job belongs to and the `?channel=` match are the server's (§ 3.7, #283).
+export {
+  channelKey,
+  matchesChannel,
+  NO_CHANNEL,
+  YOUTUBE_CHANNEL_PREFIX,
+} from "@/lib/api/job-channels";
 
 /**
  * The `?channel=` value that names a job's channel: a Twitch channel's login, a YouTube
- * channel's `yt:` key, or null when neither is known.
+ * channel's `yt:` key, or null when neither is known (#376).
  */
 export function channelParam(job: JobSummary): string | null {
-  if (isYouTubeVideoId(job.video_id)) {
-    const key = channelKey(job);
+  if (isYouTubeJob(job)) {
+    const key = jobChannelKey(job);
     return key === NO_CHANNEL ? null : key;
   }
   return job.broadcaster_login?.trim() || null;
 }
 
-/**
- * Whether a job is of the channel named by a `?channel=` value: a Twitch channel's login (any
- * case) or broadcaster ID, a YouTube channel's `yt:` key, or `NO_CHANNEL` for jobs without one.
- */
-export function matchesChannel(job: JobSummary, value: string): boolean {
-  if (value === NO_CHANNEL) return channelKey(job) === NO_CHANNEL;
-  if (isYouTubeVideoId(job.video_id)) return channelKey(job) === value;
-  return (
-    job.broadcaster_id === value ||
-    (job.broadcaster_login ?? "").toLowerCase() === value.toLowerCase()
-  );
-}
-
 export interface ChannelGroup {
   key: string;
-  /** The `?channel=` value: the login when known, else the key. */
+  /** The `?channel=` value: the Twitch login when known, else the key. */
   param: string;
   name: string;
   avatarUrl: string | null;
@@ -332,45 +321,34 @@ export function channelName(job: JobSummary): string {
 }
 
 /**
- * The channels of `jobs` with how many analyses each has, the most recently analyzed first;
- * jobs without a known channel come last as "Unknown channel".
+ * The By channel view's sections from `GET /jobs/channels` (§ 3.7a): each channel's name,
+ * avatar, link, count and newest analyses, in the server's order (the most recently analyzed
+ * first, "Unknown channel" last). `live` swaps in the latest poll of an analysis.
  */
-export function groupByChannel(jobs: readonly JobSummary[]): ChannelGroup[] {
-  const groups = new Map<string, ChannelGroup>();
-  for (const job of jobs) {
-    const key = channelKey(job);
-    const group = groups.get(key);
-    if (!group) {
-      groups.set(key, {
-        key,
-        param: channelParam(job) ?? key,
-        name: key === NO_CHANNEL ? UNKNOWN_CHANNEL_NAME : channelName(job),
-        avatarUrl: job.profile_image_url ?? null,
-        href: key === NO_CHANNEL ? null : channelPageHref(job),
-        count: 1,
-        latestAt: job.created_at,
-        jobs: [job],
-      });
-      continue;
-    }
-    group.count += 1;
-    group.jobs.push(job);
-    if (!group.href && key !== NO_CHANNEL) group.href = channelPageHref(job);
-    // Name and avatar come from the newest job that has them.
-    if (job.created_at > group.latestAt) {
-      group.latestAt = job.created_at;
-      if (key !== NO_CHANNEL) group.name = channelName(job);
-      group.avatarUrl = job.profile_image_url ?? group.avatarUrl;
-    } else if (!group.avatarUrl && job.profile_image_url) {
-      group.avatarUrl = job.profile_image_url;
-    }
-    if (group.param === key) group.param = channelParam(job) ?? key;
-  }
-  return [...groups.values()].sort((a, b) => {
-    if ((a.key === NO_CHANNEL) !== (b.key === NO_CHANNEL)) {
-      return a.key === NO_CHANNEL ? 1 : -1;
-    }
-    return a.latestAt < b.latestAt ? 1 : a.latestAt > b.latestAt ? -1 : 0;
+export function channelGroups(
+  channels: readonly JobChannel[],
+  live?: ReadonlyMap<string, JobSummary>,
+): ChannelGroup[] {
+  return channels.map((channel) => {
+    const unknown = channel.key === NO_CHANNEL;
+    const youtube = channel.key.startsWith(YOUTUBE_CHANNEL_PREFIX);
+    return {
+      key: channel.key,
+      param: channel.channel,
+      name: unknown
+        ? UNKNOWN_CHANNEL_NAME
+        : channel.broadcaster_display_name ||
+          channel.broadcaster_login ||
+          UNKNOWN_CHANNEL_NAME,
+      avatarUrl: channel.profile_image_url,
+      href:
+        unknown || youtube
+          ? null
+          : twitchChannelHref(channel.broadcaster_login),
+      count: channel.vod_count,
+      latestAt: channel.latest_created_at,
+      jobs: channel.jobs.map((job) => live?.get(job.job_id) ?? job),
+    };
   });
 }
 
@@ -385,30 +363,6 @@ export function matchesQuery(job: JobSummary, query: string): boolean {
     .join(" ")
     .toLowerCase()
     .includes(query.toLowerCase());
-}
-
-/**
- * The jobs of a fully loaded library that a view shows: narrowed to a channel and search
- * text, then to a state; `counts` are per state before the state filter (the chips).
- */
-export function filterJobs(
-  jobs: readonly JobSummary[],
-  {
-    query,
-    filter,
-    channel,
-  }: { query: string; filter: StateFilter; channel: string | null },
-): { items: JobSummary[]; counts: StatusCounts } {
-  const scoped = jobs.filter(
-    (job) =>
-      (channel === null || matchesChannel(job, channel)) &&
-      matchesQuery(job, query),
-  );
-  return {
-    items:
-      filter === "all" ? scoped : scoped.filter((job) => job.state === filter),
-    counts: countByState(scoped),
-  };
 }
 
 /** A rough time left in words, for screen readers: "about 4 minutes left". */
@@ -507,7 +461,7 @@ export async function loadPages(
   return { items, total, nextCursor };
 }
 
-/** Every matching job, newest first: what grouping by channel needs. */
+/** Every matching job, newest first: what selecting or clearing a whole view needs. */
 export async function loadAllJobs(
   params: ListJobsParams,
 ): Promise<JobSummary[]> {
@@ -525,14 +479,21 @@ export async function loadAllJobs(
   return items;
 }
 
-/** How many analyses match `q` in each state: one `limit=1` request per chip, read for `total`. */
-export async function loadStatusCounts(q: string): Promise<StatusCounts> {
+/**
+ * How many analyses match `q` (and `channel`, when set) in each state: one `limit=1` request
+ * per chip, read for `total`.
+ */
+export async function loadStatusCounts(
+  q: string,
+  channel: string | null = null,
+): Promise<StatusCounts> {
   const api = getApiClient();
   const totals = await Promise.all(
     STATE_FILTERS.map(({ value }) =>
       api
         .listJobs({
           q: q || undefined,
+          channel: channel ?? undefined,
           state: value === "all" ? undefined : value,
           limit: 1,
         })
@@ -540,4 +501,19 @@ export async function loadStatusCounts(q: string): Promise<StatusCounts> {
     ),
   );
   return Object.fromEntries(totals) as StatusCounts;
+}
+
+/** How many of a channel's analyses its row shows; "Show all" narrows the library to the rest. */
+export const CHANNEL_ROW_LIMIT = 20;
+
+/** The By channel view (§ 3.7a): every channel matching `q` and `state`, with its newest row. */
+export async function loadChannels(
+  q: string,
+  state: State | undefined,
+): Promise<JobChannelsResponse> {
+  return getApiClient().listJobChannels({
+    q: q || undefined,
+    state,
+    jobs_per_channel: CHANNEL_ROW_LIMIT,
+  });
 }

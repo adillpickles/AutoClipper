@@ -276,6 +276,21 @@ describe("the sample client", () => {
     });
     expect(second.items.map((j) => j.job_id)).toEqual(["job_bb"]);
     expect(second.next_cursor).toBeNull();
+
+    // The channel filter and channel list (#283).
+    expect((await client.listJobs({ channel: "SYNTHETIC" })).total).toBe(2);
+    expect((await client.listJobs({ channel: "other" })).total).toBe(0);
+    const channels = await client.listJobChannels({ jobs_per_channel: 1 });
+    expect(
+      channels.items.map((item) => [
+        item.channel,
+        item.vod_count,
+        item.jobs.map((j) => j.job_id),
+      ]),
+    ).toEqual([["synthetic", 2, ["job_a"]]]);
+    expect(channels.items[0].jobs[0].thumbnail_url).toBe(
+      "/sample/media/job_a/thumbnail.jpg",
+    );
   });
 
   it("reads a job, its result and a clip's media", async () => {

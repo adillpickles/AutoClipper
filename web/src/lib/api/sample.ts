@@ -9,6 +9,11 @@
 
 import type { ApiClient } from "@/lib/api/client";
 import { ApiRequestError } from "@/lib/api/errors";
+import {
+  jobChannels,
+  matchesChannel,
+  MAX_JOBS_PER_CHANNEL,
+} from "@/lib/api/job-channels";
 import type {
   AnalysisResult,
   CandidateMedia,
@@ -20,8 +25,10 @@ import type {
   Framing,
   Health,
   Job,
+  JobChannelsResponse,
   JobListResponse,
   JobSummary,
+  ListJobChannelsParams,
   ListJobsParams,
   ProfileSettings,
   VodInfo,
@@ -502,6 +509,29 @@ export function createSampleClient(
     );
   }
 
+  /** The sample's analyses matching the Library's `q`, `state` and `channel` filters. */
+  async function matchingSummaries(
+    params?: ListJobsParams,
+  ): Promise<JobSummary[]> {
+    const query = params?.q?.trim().toLowerCase() ?? "";
+    const channel = params?.channel?.trim() ?? "";
+    return (await summaries()).filter(
+      (s) =>
+        (params?.state === undefined || s.state === params.state) &&
+        (channel === "" || matchesChannel(s, channel)) &&
+        (query === "" ||
+          [
+            s.title,
+            s.broadcaster_display_name,
+            s.broadcaster_login,
+            s.video_id,
+            s.job_id,
+          ]
+            .filter((field): field is string => typeof field === "string")
+            .some((field) => field.toLowerCase().includes(query))),
+    );
+  }
+
   return {
     async getHealth(): Promise<Health> {
       return {
@@ -592,21 +622,7 @@ export function createSampleClient(
       const offset = params?.before
         ? Number(params.before) || 0
         : (params?.offset ?? 0);
-      const query = params?.q?.trim().toLowerCase() ?? "";
-      const matching = (await summaries()).filter(
-        (s) =>
-          (params?.state === undefined || s.state === params.state) &&
-          (query === "" ||
-            [
-              s.title,
-              s.broadcaster_display_name,
-              s.broadcaster_login,
-              s.video_id,
-              s.job_id,
-            ]
-              .filter((field): field is string => typeof field === "string")
-              .some((field) => field.toLowerCase().includes(query))),
-      );
+      const matching = await matchingSummaries(params);
       const items = matching.slice(offset, offset + limit);
       const hasMore = offset + items.length < matching.length;
       return {
@@ -621,6 +637,21 @@ export function createSampleClient(
     async getJobCounts() {
       // All sample analyses are already finished.
       return { running: 0, queued: 0 };
+    },
+
+    async listJobChannels(
+      params?: ListJobChannelsParams,
+    ): Promise<JobChannelsResponse> {
+      const rows = await matchingSummaries({
+        q: params?.q,
+        state: params?.state,
+      });
+      return structuredClone(
+        jobChannels(
+          rows,
+          Math.min(MAX_JOBS_PER_CHANNEL, params?.jobs_per_channel ?? 0),
+        ),
+      );
     },
     async getJobStatuses(jobIds) {
       const all = await summaries();
