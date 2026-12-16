@@ -15,9 +15,10 @@ at most `MAX_REQUESTS` requests, and gets back for each moment:
 What leaves the machine (docs/data/data-governance.md § 2), and only when the user turned the
 helper on: for each of those moments, a positional ID, its duration, its deterministic title and
 reason, up to `MAX_CHAT_LINES` chat messages sent during it (already pseudonymized at parse time:
-no usernames or IDs, mentions and the channel's names redacted, links replaced by ``[link]``) and, when a transcript of
-the moment is already cached on this machine, what was said. Never audio, video, file paths, the
-VOD's title or channel, chatter hashes or the key anywhere but the ``Authorization`` header.
+no usernames or IDs, mentions and the channel's names redacted, links replaced by ``[link]``)
+and, when a transcript of the moment is already cached on this machine, what was said. Never
+audio, video, file paths, the VOD's title or channel, chatter hashes or the key anywhere but the
+``Authorization`` header.
 
 Failure never fails the analysis: a timeout, a refused key, a malformed reply or any other error
 keeps the deterministic result, and `AiHelperInfo` records what happened with a plain message
