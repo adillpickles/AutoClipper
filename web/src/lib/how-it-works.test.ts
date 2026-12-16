@@ -23,7 +23,11 @@ import {
   smoothSeries,
   type ClipPick,
 } from "@/lib/how-it-works";
-import { MODEL_ROWS, wholePercent } from "@/lib/how-it-works-data";
+import {
+  MODEL_ROWS,
+  MODEL_SIGNALS,
+  wholePercent,
+} from "@/lib/how-it-works-data";
 import synthetic from "@/test/how-it-works-synthetic-result.json";
 
 const RESULT = synthetic as unknown as AnalysisResult;
@@ -409,30 +413,39 @@ describe("helpers", () => {
 });
 
 describe("model comparison", () => {
-  const metrics = JSON.parse(
-    readFileSync(
-      join(__dirname, "../../../experiments/exp-006-lightgbm/metrics.json"),
-      "utf8",
-    ),
-  ) as {
-    scorers: Record<
-      string,
-      {
-        metrics: Record<
-          "hit_rate_at_10" | "top_clip_recall_at_10",
-          { mean: number; ci_low: number; ci_high: number }
-        >;
-      }
-    >;
+  type Saved = {
+    pooled: {
+      scorers: Record<
+        string,
+        {
+          metrics: Record<
+            "hit_rate_at_10" | "top_clip_recall_at_10",
+            { mean: number; ci_low: number; ci_high: number }
+          >;
+        }
+      >;
+    };
+    checks?: { features: number };
+  };
+  const read = (dir: string) =>
+    JSON.parse(
+      readFileSync(
+        join(__dirname, `../../../experiments/${dir}/metrics.json`),
+        "utf8",
+      ),
+    ) as Saved;
+  const saved = {
+    "exp-007": read("exp-007-all-streamers"),
+    "exp-008": read("exp-008-lightgbm-5-seed"),
   };
 
-  it("shows exactly the numbers saved by the experiment", () => {
+  it("shows exactly the numbers saved by the experiments", () => {
     for (const row of MODEL_ROWS) {
-      const saved = metrics.scorers[row.key]?.metrics;
-      expect(saved, row.key).toBeDefined();
+      const metrics = saved[row.source].pooled.scorers[row.key]?.metrics;
+      expect(metrics, row.key).toBeDefined();
       for (const [estimate, metric] of [
-        [row.hitRate, saved.hit_rate_at_10],
-        [row.topClips, saved.top_clip_recall_at_10],
+        [row.hitRate, metrics.hit_rate_at_10],
+        [row.topClips, metrics.top_clip_recall_at_10],
       ] as const) {
         expect(estimate, row.key).toEqual({
           mean: metric.mean,
@@ -443,18 +456,32 @@ describe("model comparison", () => {
     }
   });
 
+  it("mixes the two runs only where their shared rows agree", () => {
+    for (const row of MODEL_ROWS.filter((r) => r.source === "exp-008")) {
+      const other = saved["exp-007"].pooled.scorers[row.key];
+      if (other)
+        expect(other.metrics, row.key).toEqual(
+          saved["exp-008"].pooled.scorers[row.key].metrics,
+        );
+    }
+    expect(saved["exp-008"].checks?.features).toBe(MODEL_SIGNALS);
+  });
+
   it("rounds to the whole percents on the page", () => {
     expect(MODEL_ROWS.map((r) => wholePercent(r.hitRate.mean))).toEqual([
-      81, 76, 86, 84, 86, 89,
+      83, 76, 82, 78, 79, 86, 87,
     ]);
     expect(MODEL_ROWS.map((r) => wholePercent(r.topClips.mean))).toEqual([
-      13, 19, 14, 20, 36, 27,
+      19, 32, 21, 25, 26, 36, 45,
     ]);
   });
 
-  it("marks only chat + loudness as what the app builds on", () => {
-    expect(MODEL_ROWS.filter((r) => r.appBasis).map((r) => r.key)).toEqual([
-      "chat_loudness",
+  it("marks the app's model and its fallback", () => {
+    expect(
+      MODEL_ROWS.filter((r) => r.role).map((r) => [r.key, r.role]),
+    ).toEqual([
+      ["chat_loudness_rules", "fallback"],
+      ["lightgbm_5seed", "app"],
     ]);
   });
 });
