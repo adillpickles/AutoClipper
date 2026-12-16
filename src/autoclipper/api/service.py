@@ -225,6 +225,8 @@ from autoclipper.schemas import (
     HighlightsSegment,
     HighlightsVideo,
     Job,
+    JobChannel,
+    JobChannelsResponse,
     JobCounts,
     JobListResponse,
     JobOptions,
@@ -1988,8 +1990,12 @@ class MockService:
         before: str | None = None,
         q: str | None = None,
         state: State | None = None,
+        channel: str | None = None,
     ) -> JobListResponse:
-        """Paginated list of jobs, newest first, with optional search and state filter."""
+        """Paginated list of jobs, newest first, with optional search, state and channel filters.
+
+        `channel` names a channel as the Library's ``?channel=`` does (`_matches_channel`, #283).
+        """
         boundary: tuple[datetime, int, str] | None = None
         if before is not None:
             try:
@@ -2009,28 +2015,10 @@ class MockService:
                     "Use a valid job cursor without a nonzero offset.",
                     {"fields": ["query.before"]},
                 ) from None
-        needle = q.strip().lower() if q is not None else ""
-
         sort_key = _job_sort_key
 
         with self._lock:
-            matched: list[_JobRecord] = []
-            for record in self._library_rows(self._jobs.values()):
-                if state is not None and record.state != state:
-                    continue
-                if needle:
-                    haystack = " ".join(
-                        part
-                        for part in (
-                            record.title or "",
-                            record.broadcaster_display_name or "",
-                            record.video_id,
-                        )
-                        if part
-                    ).lower()
-                    if needle not in haystack:
-                        continue
-                matched.append(record)
+            matched = self._matching_rows(q=q, state=state, channel=channel)
             total = len(matched)
             if boundary is not None:
                 matched = [rec for rec in matched if sort_key(rec) < boundary]
@@ -2050,6 +2038,76 @@ class MockService:
             has_more=has_more,
             next_cursor=next_cursor,
         )
+
+    def list_job_channels(
+        self,
+        *,
+        q: str | None = None,
+        state: State | None = None,
+        jobs_per_channel: int = 0,
+    ) -> JobChannelsResponse:
+        """The Library's channels, with how many rows each has and its newest rows (§ 3.7a, #283).
+
+        Rows are counted after collapsing and the `q` and `state` filters, as `list_jobs` counts
+        them. Channels are ordered by their newest row, newest first; jobs whose channel isn't
+        known come last as one `NO_CHANNEL` entry.
+        """
+        with self._lock:
+            rows = self._matching_rows(q=q, state=state, channel=None)
+            rows.sort(key=_job_sort_key, reverse=True)
+            # A Twitch job can know its login before its ID (or the other way round): a login
+            # seen next to an ID elsewhere joins that ID's channel.
+            ids_by_login: dict[str, str] = {}
+            for record in rows:
+                if record.broadcaster_id and record.broadcaster_login and not _is_youtube(record):
+                    ids_by_login.setdefault(record.broadcaster_login.lower(), record.broadcaster_id)
+            groups: dict[str, list[_JobRecord]] = {}
+            for record in rows:
+                key = _channel_key(record)
+                if (
+                    not record.broadcaster_id
+                    and record.broadcaster_login
+                    and not _is_youtube(record)
+                ):
+                    key = ids_by_login.get(record.broadcaster_login.lower(), key)
+                groups.setdefault(key, []).append(record)
+            previews = {key: members[:jobs_per_channel] for key, members in groups.items()}
+            summaries = iter(
+                self._job_summaries([record for members in previews.values() for record in members])
+            )
+            channels: list[JobChannel] = []
+            for key, members in groups.items():
+                jobs = tuple(itertools.islice(summaries, len(previews[key])))
+                channels.append(_job_channel(key, members, jobs))
+        channels.sort(key=lambda item: item.key == NO_CHANNEL)  # Stable: newest first otherwise.
+        return JobChannelsResponse(items=tuple(channels), total=len(rows))
+
+    def _matching_rows(
+        self, *, q: str | None, state: State | None, channel: str | None
+    ) -> list[_JobRecord]:
+        """The Library rows matching the filters (§ 3.7), unordered, with the lock held."""
+        needle = q.strip().lower() if q is not None else ""
+        wanted = channel.strip() if channel is not None else ""
+        matched: list[_JobRecord] = []
+        for record in self._library_rows(self._jobs.values()):
+            if state is not None and record.state != state:
+                continue
+            if wanted and not _matches_channel(record, wanted):
+                continue
+            if needle:
+                haystack = " ".join(
+                    part
+                    for part in (
+                        record.title or "",
+                        record.broadcaster_display_name or "",
+                        record.video_id,
+                    )
+                    if part
+                ).lower()
+                if needle not in haystack:
+                    continue
+            matched.append(record)
+        return matched
 
     def job_status(self, job_ids: Sequence[str]) -> tuple[JobSummary, ...]:
         """Return current summaries of the requested jobs that still exist."""
@@ -6937,6 +6995,74 @@ def _load_profiles(raw: object) -> ProfileSettings:
         except (ValidationError, ApiException, TypeError, ValueError) as exc:
             log.warning("ignoring unreadable saved profiles: %s", exc)
     return ProfileSettings(profiles=BUILTIN_PROFILES, default_profile_id=DEFAULT_PROFILE_ID)
+
+
+NO_CHANNEL: Final = "none"
+"""The `channel` value of jobs whose channel isn't known yet (§ 3.7, #283)."""
+
+YOUTUBE_CHANNEL_PREFIX: Final = "yt:"
+"""What starts a YouTube channel's `channel` value: Twitch logins and IDs never contain `:`."""
+
+_YOUTUBE_VIDEO_ID: Final = re.compile(r"yt-[A-Za-z0-9_-]{11}")
+
+
+def _is_youtube(record: _JobRecord) -> bool:
+    """Whether the job analyzes a YouTube video (``yt-<id>``, #376) rather than a Twitch VOD."""
+    return _YOUTUBE_VIDEO_ID.fullmatch(record.video_id) is not None
+
+
+def _channel_key(record: _JobRecord) -> str:
+    """The channel a Library row belongs to (§ 3.7a).
+
+    Its broadcaster ID, else its login, else `NO_CHANNEL`; a YouTube channel's is ``yt:`` and its
+    ID, so it never equals a Twitch one.
+    """
+    ident = record.broadcaster_id or record.broadcaster_login
+    if not ident:
+        return NO_CHANNEL
+    return f"{YOUTUBE_CHANNEL_PREFIX}{ident}" if _is_youtube(record) else ident
+
+
+def _matches_channel(record: _JobRecord, value: str) -> bool:
+    """Whether a job is of the channel a `channel` value names (§ 3.7, #283).
+
+    The value is a Twitch channel's broadcaster ID or login (any case), a YouTube channel's
+    ``yt:`` key, or `NO_CHANNEL` for jobs whose channel isn't known.
+    """
+    if value == NO_CHANNEL:
+        return _channel_key(record) == NO_CHANNEL
+    if _is_youtube(record):
+        return _channel_key(record) == value
+    return record.broadcaster_id == value or (
+        record.broadcaster_login is not None and record.broadcaster_login.lower() == value.lower()
+    )
+
+
+def _job_channel(
+    key: str, members: Sequence[_JobRecord], jobs: tuple[JobSummary, ...]
+) -> JobChannel:
+    """A channel's entry (§ 3.7a) from its rows, newest first.
+
+    Each name comes from the newest row that has one; its `channel` value is the Twitch login
+    when known, else its key.
+    """
+
+    def newest(field: Callable[[_JobRecord], str | None]) -> str | None:
+        return next((value for record in members if (value := field(record))), None)
+
+    youtube = key.startswith(YOUTUBE_CHANNEL_PREFIX)
+    login = newest(lambda record: record.broadcaster_login)
+    return JobChannel(
+        key=key,
+        channel=key if youtube or key == NO_CHANNEL or not login else login,
+        broadcaster_id=newest(lambda record: record.broadcaster_id),
+        broadcaster_login=login,
+        broadcaster_display_name=newest(lambda record: record.broadcaster_display_name),
+        profile_image_url=newest(lambda record: record.profile_image_url),
+        vod_count=len(members),
+        latest_created_at=members[0].times.created_at,
+        jobs=jobs,
+    )
 
 
 def _job_sort_key(record: _JobRecord) -> tuple[datetime, int, str]:

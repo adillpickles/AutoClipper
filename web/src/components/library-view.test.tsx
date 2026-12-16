@@ -17,6 +17,7 @@ import { LibraryView } from "@/components/library-view";
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiRequestError, POLL_INTERVAL_MS } from "@/lib/api/client";
 import { JOBS_CHANGED_EVENT } from "@/lib/api/events";
+import { jobChannels, matchesChannel } from "@/lib/api/job-channels";
 import { createMockClient, resetMockStore } from "@/lib/api/mock";
 import type {
   DeleteJobResponse,
@@ -24,12 +25,15 @@ import type {
   JobListResponse,
   JobRenderSummary,
   JobSummary,
+  ListJobChannelsParams,
+  ListJobsParams,
 } from "@/lib/api/types";
 import { formatLocalDate } from "@/lib/format";
-import type { StatusCounts } from "@/lib/library";
+import { countByState, matchesQuery, type StatusCounts } from "@/lib/library";
 
 const state = vi.hoisted(() => ({
   listJobs: vi.fn(),
+  listJobChannels: vi.fn(),
   getJobStatuses: vi.fn(),
   deleteJob: vi.fn(),
   reanalyzeJob: vi.fn(),
@@ -53,6 +57,7 @@ vi.mock("@/lib/api/client", async () => {
     ...actual,
     getApiClient: () => ({
       listJobs: state.listJobs,
+      listJobChannels: state.listJobChannels,
       getJobStatuses: state.getJobStatuses,
       deleteJob: state.deleteJob,
       reanalyzeJob: state.reanalyzeJob,
@@ -68,7 +73,8 @@ vi.mock("@/lib/library", async () => {
     await vi.importActual<typeof import("@/lib/library")>("@/lib/library");
   return {
     ...actual,
-    loadStatusCounts: (q: string) => state.loadStatusCounts(q),
+    loadStatusCounts: (q: string, channel: string | null = null) =>
+      state.loadStatusCounts(q, channel),
   };
 });
 
@@ -125,6 +131,48 @@ function page(
     has_more: nextCursor !== null,
     next_cursor: nextCursor,
   };
+}
+
+/**
+ * Answer the list, channel and count requests like the server over `all` (newest first): the
+ * `q`, `state` and `channel` filters, cursor pages and the channel list (§ 3.7, § 3.7a).
+ */
+function serveLibrary(all: JobSummary[]) {
+  const matching = (params?: ListJobsParams) =>
+    all.filter(
+      (job) =>
+        (!params?.state || job.state === params.state) &&
+        (!params?.channel || matchesChannel(job, params.channel)) &&
+        matchesQuery(job, params?.q ?? ""),
+    );
+  state.listJobs.mockImplementation((params?: ListJobsParams) => {
+    const rows = matching(params);
+    const start = params?.before ? Number(params.before) : 0;
+    const limit = params?.limit ?? 20;
+    const items = rows.slice(start, start + limit);
+    const end = start + items.length;
+    return Promise.resolve(
+      page(items, {
+        total: rows.length,
+        nextCursor: end < rows.length ? String(end) : null,
+        limit,
+      }),
+    );
+  });
+  state.listJobChannels.mockImplementation((params?: ListJobChannelsParams) =>
+    Promise.resolve(
+      jobChannels(
+        matching({ q: params?.q, state: params?.state }),
+        params?.jobs_per_channel ?? 0,
+      ),
+    ),
+  );
+  state.loadStatusCounts.mockImplementation(
+    (q: string, channel: string | null) =>
+      Promise.resolve(
+        countByState(matching({ q, channel: channel ?? undefined })),
+      ),
+  );
 }
 
 function history(count: number) {
@@ -589,7 +637,7 @@ describe("LibraryView", () => {
       q: "missing",
       state: undefined,
     });
-    expect(state.loadStatusCounts).toHaveBeenLastCalledWith("missing");
+    expect(state.loadStatusCounts).toHaveBeenLastCalledWith("missing", null);
     expect(screen.getByText("No matching analyses")).toBeTruthy();
     expect(state.getJobStatuses).not.toHaveBeenCalled();
 
@@ -1389,7 +1437,7 @@ describe("LibraryView", () => {
     expect(window.location.search).toBe("?state=done");
   });
 
-  it("groups by channel, links each channel and job, then narrows the gallery to one", async () => {
+  it("groups by channel from the server's channel list, then narrows the gallery to one", async () => {
     const otherChannel = makeSummary({
       job_id: "k1",
       title: "user_003 k1",
@@ -1397,7 +1445,7 @@ describe("LibraryView", () => {
       broadcaster_display_name: "user_003",
       broadcaster_login: "user_003",
     });
-    const all = [
+    serveLibrary([
       channelJob("j1"),
       otherChannel,
       channelJob("j2", { state: "failed" }),
@@ -1408,8 +1456,7 @@ describe("LibraryView", () => {
         broadcaster_display_name: null,
         broadcaster_login: null,
       }),
-    ];
-    state.listJobs.mockImplementation(() => Promise.resolve(page(all)));
+    ]);
 
     render(<LibraryView />);
     await screen.findByText("user_002 j1");
@@ -1424,11 +1471,11 @@ describe("LibraryView", () => {
       fireEvent.click(viewOption("By channel"));
     });
     expect(window.localStorage.getItem(LIBRARY_LAYOUT_KEY)).toBe("channels");
-    // Grouping needs every analysis: whole pages, no state filter.
-    expect(state.listJobs).toHaveBeenLastCalledWith({
+    // One request for the channels and their newest analyses, not every analysis.
+    expect(state.listJobChannels).toHaveBeenCalledExactlyOnceWith({
       q: undefined,
-      limit: 100,
-      before: undefined,
+      state: undefined,
+      jobs_per_channel: 20,
     });
     const sections = within(screen.getByRole("list", { name: "Channels" }));
     // Newest first, analyses without a channel last.
@@ -1456,7 +1503,20 @@ describe("LibraryView", () => {
       user_002.getByRole("link", { name: "user_002 j1" }).getAttribute("href"),
     ).toBe("/jobs/j1/results");
     expect(user_002.queryByRole("link", { name: "user_002" })).toBeNull();
-    const loads = state.listJobs.mock.calls.length;
+
+    // The status filter narrows the channels too.
+    await act(async () => {
+      fireEvent.click(chip(/failed/i));
+    });
+    expect(state.listJobChannels).toHaveBeenLastCalledWith({
+      q: undefined,
+      state: "failed",
+      jobs_per_channel: 20,
+    });
+    expect(screen.getByText("1 channel · 1 analysis")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(chip(/^all/i));
+    });
 
     await act(async () => {
       fireEvent.click(
@@ -1466,6 +1526,14 @@ describe("LibraryView", () => {
     expect(viewOption("Gallery").getAttribute("aria-checked")).toBe("true");
     // The login, which reads and shares better than the broadcaster ID.
     expect(window.location.search).toBe("?channel=user_002");
+    // The server narrows the list to the channel.
+    expect(state.listJobs).toHaveBeenLastCalledWith({
+      q: undefined,
+      state: undefined,
+      channel: "user_002",
+      limit: 20,
+      before: undefined,
+    });
     expect(tiles()).toHaveLength(2);
     expect(screen.queryByText("user_003 k1")).toBeNull();
     expect(chip(/^all/i).textContent).toBe("All2");
@@ -1478,10 +1546,11 @@ describe("LibraryView", () => {
     });
     expect(tiles()).toHaveLength(1);
     expect(window.location.search).toBe("?state=failed&channel=user_002");
-    // Picking a channel and filtering within it used the library already loaded.
-    expect(state.listJobs.mock.calls.length).toBe(loads);
+    expect(state.listJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ state: "failed", channel: "user_002" }),
+    );
 
-    // Without a channel, the gallery pages from the server again.
+    // Without a channel, the gallery pages over the whole library again.
     await act(async () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Remove filter: user_002" }),
@@ -1489,7 +1558,11 @@ describe("LibraryView", () => {
     });
     expect(window.location.search).toBe("?state=failed");
     expect(state.listJobs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ state: "failed", limit: 20 }),
+      expect.objectContaining({
+        state: "failed",
+        channel: undefined,
+        limit: 20,
+      }),
     );
     await act(async () => {
       fireEvent.click(chip(/^all/i));
@@ -1497,44 +1570,119 @@ describe("LibraryView", () => {
     expect(tiles()).toHaveLength(4);
   });
 
-  it("names the channel from the whole library even when nothing in it matches", async () => {
-    state.searchParams = new URLSearchParams("channel=user_002&state=running");
-    state.listJobs.mockResolvedValueOnce(
-      page([channelJob("j1"), channelJob("j2", { state: "failed" })]),
-    );
+  it("names a channel picked in By channel even when nothing of it matches", async () => {
+    serveLibrary([
+      channelJob("j1", { broadcaster_display_name: "User Two" }),
+      channelJob("j2", {
+        state: "failed",
+        broadcaster_display_name: "User Two",
+      }),
+    ]);
+    window.localStorage.setItem(LIBRARY_LAYOUT_KEY, "channels");
 
     render(<LibraryView />);
+    await screen.findByRole("heading", { name: "User Two" });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show all 2 VODs of User Two" }),
+      );
+    });
+    await act(async () => {
+      fireEvent.click(chip(/running/i));
+    });
     expect(await screen.findByText("No matching analyses")).toBeTruthy();
-    // The tag names the channel, not its login or ID, though no running job of it is shown.
+    // The tag names the channel, not its login, though no running job of it is shown.
     expect(
-      screen.getByRole("button", { name: "Remove filter: user_002" }),
+      screen.getByRole("button", { name: "Remove filter: User Two" }),
     ).toBeTruthy();
     expect(chip(/^all/i).textContent).toBe("All2");
     expect(chip(/running/i).textContent).toBe("Running0");
   });
 
-  it("filters and searches a channel in the browser, from one full load", async () => {
+  it("follows running analyses in By channel and lists the channels again after a delete", async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(LIBRARY_LAYOUT_KEY, "channels");
+    const running = channelJob("j1", {
+      state: "running",
+      progress: {
+        stage: "fetching_clips",
+        stage_index: 2,
+        stage_count: 6,
+        stage_fraction: null,
+        message: "Fetching viewer clips",
+      },
+      candidate_count: null,
+      result_available: false,
+    });
+    const library = [
+      running,
+      channelJob("j2"),
+      makeSummary({
+        job_id: "k1",
+        title: "user_003 k1",
+        broadcaster_id: "2",
+        broadcaster_display_name: "user_003",
+        broadcaster_login: "user_003",
+      }),
+    ];
+    serveLibrary(library);
+    const finished = { ...running, state: "done" as const, progress: null };
+    state.getJobStatuses.mockResolvedValueOnce([finished]);
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    expect(state.listJobs).not.toHaveBeenCalled();
+    expect(statusOf(link("user_002 j1"))).toBe("Running, 17%");
+
+    // The running analysis in a channel's row is polled like any other.
+    library[0] = finished;
+    await tickPoll();
+    expect(state.getJobStatuses).toHaveBeenCalledExactlyOnceWith(["j1"]);
+    expect(statusOf(link("user_002 j1"))).toBe("Done");
+    expect(state.listJobChannels).toHaveBeenCalledTimes(1);
+
+    // Deleting the other channel's only analysis takes its section away, and the channels are
+    // listed again to fill the rows.
+    state.deleteJob.mockImplementation((jobId: string) => {
+      library.splice(
+        library.findIndex((job) => job.job_id === jobId),
+        1,
+      );
+      return Promise.resolve(finishDelete(jobId));
+    });
+    const dialog = openDelete("user_003 k1");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
+    });
+    expect(screen.queryByRole("heading", { name: "user_003" })).toBeNull();
+    expect(state.listJobChannels).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("1 channel · 2 analyses")).toBeTruthy();
+  });
+
+  it("filters and searches a channel on the server", async () => {
     vi.useFakeTimers();
     state.searchParams = new URLSearchParams("channel=user_002");
-    state.listJobs.mockResolvedValue(
-      page([
-        channelJob("j1", { title: "Ranked grind" }),
-        channelJob("j2", { title: "Ranked again", state: "failed" }),
-        channelJob("j3", { title: "Just chatting" }),
-        makeSummary({ job_id: "k1", title: "Ranked with a friend" }),
-      ]),
-    );
+    serveLibrary([
+      channelJob("j1", { title: "Ranked grind" }),
+      channelJob("j2", { title: "Ranked again", state: "failed" }),
+      channelJob("j3", { title: "Just chatting" }),
+      makeSummary({ job_id: "k1", title: "Ranked with a friend" }),
+    ]);
 
     await act(async () => {
       render(<LibraryView />);
     });
     expect(state.listJobs).toHaveBeenCalledExactlyOnceWith({
-      limit: 100,
+      q: undefined,
+      state: undefined,
+      channel: "user_002",
+      limit: 20,
       before: undefined,
     });
     expect(tiles()).toHaveLength(3);
-    // The chips are tallied from the loaded library, with no count requests.
-    expect(state.loadStatusCounts).not.toHaveBeenCalled();
+    // The chips count within the channel.
+    expect(state.loadStatusCounts).toHaveBeenLastCalledWith("", "user_002");
     expect(chip(/done/i).textContent).toBe("Done2");
 
     fireEvent.change(screen.getByRole("searchbox"), {
@@ -1543,6 +1691,9 @@ describe("LibraryView", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
     });
+    expect(state.listJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: "ranked", channel: "user_002" }),
+    );
     expect(tiles()).toHaveLength(2);
     expect(screen.queryByText("Ranked with a friend")).toBeNull();
     expect(chip(/^all/i).textContent).toBe("All2");
@@ -1553,23 +1704,14 @@ describe("LibraryView", () => {
     });
     expect(tiles()).toHaveLength(1);
     expect(screen.getByText("Ranked again")).toBeTruthy();
-    expect(state.listJobs).toHaveBeenCalledTimes(1);
-
-    // Refresh is what loads the library again, keeping the filters.
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    });
-    expect(state.listJobs).toHaveBeenCalledTimes(2);
-    expect(tiles()).toHaveLength(1);
-    expect(state.loadStatusCounts).not.toHaveBeenCalled();
   });
 
-  it("shows a channel 20 jobs at a time from the loaded library", async () => {
+  it("pages a channel 20 at a time from the server", async () => {
     state.searchParams = new URLSearchParams("channel=user_002");
-    const many = Array.from({ length: 45 }, (_, index) =>
-      channelJob(`j${index + 1}`),
-    );
-    state.listJobs.mockResolvedValueOnce(page(many));
+    serveLibrary([
+      ...Array.from({ length: 45 }, (_, index) => channelJob(`j${index + 1}`)),
+      makeSummary({ job_id: "k1", title: "Another channel" }),
+    ]);
 
     render(<LibraryView />);
     await screen.findByText("user_002 j1");
@@ -1579,6 +1721,13 @@ describe("LibraryView", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     });
+    expect(state.listJobs).toHaveBeenLastCalledWith({
+      q: undefined,
+      state: undefined,
+      channel: "user_002",
+      limit: 20,
+      before: "20",
+    });
     expect(tiles()).toHaveLength(40);
     expect(screen.getByText("Showing 40 of 45")).toBeTruthy();
 
@@ -1587,14 +1736,9 @@ describe("LibraryView", () => {
     });
     expect(tiles()).toHaveLength(45);
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    // Everything came from the one load.
-    expect(state.listJobs).toHaveBeenCalledTimes(1);
-
-    // A new filter starts from the first 20 again.
-    await act(async () => {
-      fireEvent.click(chip(/done/i));
-    });
-    expect(tiles()).toHaveLength(20);
+    expect(screen.queryByText("Another channel")).toBeNull();
+    // Three pages of 20, each its own request.
+    expect(state.listJobs).toHaveBeenCalledTimes(3);
   });
 
   it("moves focus to the next tile after a delete, else the previous one", async () => {

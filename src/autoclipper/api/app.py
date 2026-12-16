@@ -57,6 +57,7 @@ from autoclipper.schemas import (
     Health,
     HighlightsVideo,
     Job,
+    JobChannelsResponse,
     JobCounts,
     JobListResponse,
     JobStatusRequest,
@@ -79,6 +80,7 @@ _HOST: Final = "This server only answers requests for its own local address."
 _JSON_TYPE: Final = "application/json; charset=utf-8"
 DEFAULT_JOBS_LIMIT: Final = 20
 MAX_JOBS_LIMIT: Final = 100
+MAX_JOBS_PER_CHANNEL: Final = 20
 
 
 class _ListJobsQuery(BaseModel):
@@ -89,6 +91,15 @@ class _ListJobsQuery(BaseModel):
     before: str | None = Field(default=None, max_length=128)
     q: str | None = None
     state: State | None = None
+    channel: str | None = Field(default=None, max_length=128)
+
+
+class _JobChannelsQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    q: str | None = None
+    state: State | None = None
+    jobs_per_channel: int = Field(default=0, ge=0, le=MAX_JOBS_PER_CHANNEL)
 
 
 class _DeleteJobQuery(BaseModel):
@@ -457,6 +468,17 @@ def create_app(
                 before=query.before,
                 q=query.q,
                 state=query.state,
+                channel=query.channel,
+            ),
+            headers=_NO_STORE,
+        )
+
+    # Before `/jobs/{job_id}`, which would otherwise take "channels" for a job ID.
+    @app.get(f"{API_PREFIX}/jobs/channels", response_model=JobChannelsResponse)
+    def list_job_channels(query: Annotated[_JobChannelsQuery, Query()]) -> Response:
+        return _json(
+            service.list_job_channels(
+                q=query.q, state=query.state, jobs_per_channel=query.jobs_per_channel
             ),
             headers=_NO_STORE,
         )

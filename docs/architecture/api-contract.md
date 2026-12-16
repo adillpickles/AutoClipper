@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current (2026-11-04). The mock backend (#28) implements every endpoint: `autoclipper serve`, `autoclipper.api` and the FastAPI-free models in `autoclipper.schemas` / `autoclipper.analysis`. Update this contract and its examples alongside implementation changes; see [§ 10](#10-versioning). |
-| **Last updated** | 2026-11-30 (1.2: the UI overhaul additions, #259, § 10.1; the pass additions, #302, § 10.2) |
+| **Last updated** | 2026-12-15 (the Library's channel filter and channel list, #283, § 3.7, § 3.7a, § 10.6) |
 | **Related** | [Application stack](../decisions/0007-web-application-stack.md) · [Modeling plan](../ml/modeling-plan.md) · [Data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md) · [Data model § candidates](data-model.md#candidates-apicli-output-json) · [Overview § 4.6–4.7](overview.md#46-export) |
 
 The shared contract between the FastAPI backend (`src/autoclipper/api/`) and the Next.js app (`web/`), and the JSON that `autoclipper analyze` writes. It lets the mock job API (#28), the screens (#29–#31), the export endpoint (#32), the highlights video (#71, #72) and the integration (#33) be built in parallel from this page alone, and gives real analysis and media (#44–#46) a fixed target.
@@ -35,7 +35,7 @@ The initial setup uses `autoclipper serve` on a development machine and the app 
 | nullable | `T \| None`, always serialized | `T \| null` |
 | enum | `Literal[...]` (always in request models, § 1) or `StrEnum` | string-literal union |
 
-Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSummary`, `JobSummary`, `JobListResponse`, `DeleteJobResponse`, `Progress`, `AnalysisWarning`, `ApiError`, `ErrorResponse`, `AnalysisResult`, `VodSummary`, `ScorerInfo`, `Candidate`, `SignalDetail`, `CandidateMedia`, `PreviewMedia`, `ExportAvailability`, `CreateExportRequest`, `Export`, `CreateHighlightsRequest`, `HighlightsSegment`, `HighlightsVideo`, `Health`, `PreflightCheck`, `PreflightReport`, `ChannelInfo`, `ChannelVod`, `ChannelVodsResponse`, and from 1.2 (#259) `JobOptions`, `JobOutputs`, `VodInfo`, `SignalStrength`, `Rect`, `Framing`, `Filmstrip`, `ClipTimeline`, `Profile`, `ProfileSettings`, `UpdateProfilesRequest`, from #265 `AnalysisRange`, and from #302 `CaptionOptions`, `JobRenderProgress`, `CandidateGrades` and `SignalGrade`.
+Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSummary`, `JobSummary`, `JobListResponse`, `DeleteJobResponse`, `Progress`, `AnalysisWarning`, `ApiError`, `ErrorResponse`, `AnalysisResult`, `VodSummary`, `ScorerInfo`, `Candidate`, `SignalDetail`, `CandidateMedia`, `PreviewMedia`, `ExportAvailability`, `CreateExportRequest`, `Export`, `CreateHighlightsRequest`, `HighlightsSegment`, `HighlightsVideo`, `Health`, `PreflightCheck`, `PreflightReport`, `ChannelInfo`, `ChannelVod`, `ChannelVodsResponse`, and from 1.2 (#259) `JobOptions`, `JobOutputs`, `VodInfo`, `SignalStrength`, `Rect`, `Framing`, `Filmstrip`, `ClipTimeline`, `Profile`, `ProfileSettings`, `UpdateProfilesRequest`, from #265 `AnalysisRange`, from #302 `CaptionOptions`, `JobRenderProgress`, `CandidateGrades` and `SignalGrade`, and from #283 `JobChannel` and `JobChannelsResponse`.
 
 ## 2. Endpoints
 
@@ -56,8 +56,9 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `GET` | `/api/v1/profiles` | Saved job option profiles, or the three built-ins (§ 9.10) | `200` `ProfileSettings` |
 | `PUT` | `/api/v1/profiles` | Replace the profiles (§ 9.10) | `200` `ProfileSettings` |
 | `GET` | `/api/v1/vods/lookup` | A VOD's title, channel, length and earlier analysis, before analyzing it (§ 3.10) | `200` `VodInfo` |
-| `GET` | `/api/v1/jobs` | List analysis jobs (newest first, paginated, optional `q` and `state` filters, § 3.7) | `200` `JobListResponse` |
+| `GET` | `/api/v1/jobs` | List analysis jobs (newest first, paginated, optional `q`, `state` and `channel` filters, § 3.7) | `200` `JobListResponse` |
 | `GET` | `/api/v1/jobs/active-counts` | Count all running and queued analyses (§ 3.7) | `200` `JobCounts` |
+| `GET` | `/api/v1/jobs/channels` | The Library's channels, with each one's analysis count and optionally its newest analyses (§ 3.7a) | `200` `JobChannelsResponse` |
 | `POST` | `/api/v1/jobs/status` | Look up current library summaries for a batch of job IDs (§ 3.7) | `200` list of `JobSummary` |
 | `POST` | `/api/v1/jobs` | Start analyzing a VOD | `201` new `Job`; `200` if a matching job is reusable (§ 3.1) |
 | `POST` | `/api/v1/jobs/{job_id}/reanalyze` | Analyze a job's VOD and video source again from scratch (§ 3.9) | `201` new `Job`; `200` if a matching analysis is already queued/running |
@@ -438,7 +439,7 @@ HTTP errors for jobs use the envelope from § 8:
 
 `GET /api/v1/jobs` returns a paginated `JobListResponse` with `Cache-Control: no-store`, ordered by `created_at`, creation sequence, and `job_id`, all descending.
 
-The list has **one row per VOD, video source and analysis** (`video_id`, `video_path`, `upload_id`, range and `clip_length`, § 3.1). A running job represents its row, even when a newer duplicate is queued (#350). Otherwise the row shows the newest queued job or finished job with a result on disk, or the newest job if neither qualifies. A failed re-analysis can reveal the earlier finished analysis. Every job and its renders remain available by ID until the row is deleted (§ 3.8). Collapsing happens before the `q` and `state` filters. For this list, `total` counts matching rows.
+The list has **one row per VOD, video source and analysis** (`video_id`, `video_path`, `upload_id`, range and `clip_length`, § 3.1). A running job represents its row, even when a newer duplicate is queued (#350). Otherwise the row shows the newest queued job or finished job with a result on disk, or the newest job if neither qualifies. A failed re-analysis can reveal the earlier finished analysis. Every job and its renders remain available by ID until the row is deleted (§ 3.8). Collapsing happens before the `q`, `state` and `channel` filters. For this list, `total` counts matching rows.
 
 Query parameters (unknown or out-of-range values return `422 invalid_request`):
 
@@ -449,6 +450,7 @@ Query parameters (unknown or out-of-range values return `422 invalid_request`):
 | `before` | str \| null | `null` | Opaque `next_cursor` from a previous page with the same filters. Requires `offset=0`. |
 | `q` | str \| null | `null` | Case-insensitive substring filter on `title`, `broadcaster_display_name` and `video_id` joined by spaces, so `q` can match across two of them ("Jynxzi 2941") |
 | `state` | `queued` \| `running` \| `done` \| `failed` \| null | `null` | Optional job-state filter |
+| `channel` | str \| null | `null` | Optional channel filter (#283), at most 128 characters; blank is no filter. A Twitch channel's `broadcaster_id` or `broadcaster_login` (any case) lists that channel's Twitch VODs; `yt:<channel ID>` lists a YouTube channel's videos (jobs whose `video_id` is `yt-<11 characters>`, #376), so a YouTube handle never matches a Twitch login; `none` lists the jobs whose channel isn't known yet (no ID and no login). A `JobChannel.channel` (§ 3.7a) is always a valid value. |
 
 `JobListResponse`:
 
@@ -517,6 +519,39 @@ To continue browsing, pass the last page's `next_cursor` as `before`. The cursor
 | `created_at` | timestamp | |
 | `finished_at` | timestamp \| null | |
 | `automatic` | bool | `true` for the renders the job queued by itself when it finished (§ 6.1a), also once a user's matching request reuses one; `false` for renders a user asked for (#302). Older servers omit it. |
+
+### 3.7a The Library's channels
+
+`GET /api/v1/jobs/channels` (#283) returns the Library's rows grouped by channel as a `JobChannelsResponse`, with `Cache-Control: no-store`, so the Library's "By channel" view needs one request instead of every job. Rows are the ones `GET /jobs` lists (collapsed the same way, § 3.7) after its `q` and `state` filters.
+
+Query parameters (unknown or out-of-range values return `422 invalid_request`):
+
+| Parameter | Type | Default | Notes |
+|---|---|---|---|
+| `q` | str \| null | `null` | As on `GET /jobs` |
+| `state` | `queued` \| `running` \| `done` \| `failed` \| null | `null` | As on `GET /jobs` |
+| `jobs_per_channel` | int | `0` | How many of each channel's newest rows to include as `jobs`, `0..20` |
+
+`JobChannelsResponse`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | list<`JobChannel`> | Every channel with a matching row, the one with the newest row first; the `none` channel (jobs whose channel isn't known) comes last |
+| `total` | int | Matching rows across all channels (the sum of `vod_count`) |
+
+`JobChannel`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `key` | str | Stable identity: the Twitch `broadcaster_id`, else the login while only that is known; `yt:<channel ID>` for a YouTube channel; `none` for jobs without a channel. A Twitch job known only by its login joins the channel of another row with that login and an ID. |
+| `channel` | str | The `channel` filter value that lists this channel's rows (§ 3.7): the Twitch login when known, else `key` |
+| `broadcaster_id` | str \| null | From the newest row that has one |
+| `broadcaster_login` | str \| null | From the newest row that has one |
+| `broadcaster_display_name` | str \| null | From the newest row that has one; `null` for `none` |
+| `profile_image_url` | str \| null | From the newest row that has one |
+| `vod_count` | int | Matching rows of this channel, at least 1. `GET /jobs?channel=<channel>` with the same `q` and `state` reports this `total`. |
+| `latest_created_at` | timestamp | `created_at` of its newest row |
+| `jobs` | list<`JobSummary`> | Its newest `jobs_per_channel` rows, newest first; `[]` when `jobs_per_channel` is `0` |
 
 ### 3.8 Delete a job
 
@@ -2154,6 +2189,15 @@ Minor changes: new optional response fields that older clients ignore, and plain
 ### 10.5 The AI helper additions (#385)
 
 Minor changes: new endpoints (§ 9.11) and new optional result fields (`AnalysisResult.ai_helper`, `Candidate.ai_summary`, `ai_nudge`) that appear only when the user turned the helper on, so older clients see nothing new until then, and then ignore them. `AnalysisResult.schema_version` stays `"1.1"`. The Python `AnalysisResult` forbids unknown fields, so a result with them can't be read by a server from before #385. The browser mock keeps the settings in memory (it never calls a provider or keeps a key) and answers a key check with `ok: false`; the sample mode has the helper off and doesn't show it.
+
+### 10.6 The Library's channels (#283)
+
+Minor and additive: an optional query parameter and a new endpoint, so older clients keep working. A client can tell a server without them by a `422 invalid_request` for `channel` on `GET /jobs`, or a `404` for `GET /jobs/channels`.
+
+| Addition | Mock (`--jobs mock` and the fixture mode) | Pipeline mode |
+|---|---|---|
+| `channel` on `GET /jobs` (§ 3.7) | Real | Real |
+| `GET /jobs/channels` (§ 3.7a) | Real | Real |
 
 ## 11. Mock scenarios (#28)
 

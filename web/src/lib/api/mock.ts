@@ -36,11 +36,13 @@ import type {
   HighlightsSegment,
   HighlightsVideo,
   Job,
+  JobChannelsResponse,
   JobListResponse,
   JobOptions,
   JobRenderProgress,
   JobRenderSummary,
   JobSummary,
+  ListJobChannelsParams,
   ListJobsParams,
   OpenCaptionStyle,
   Profile,
@@ -68,6 +70,11 @@ import {
   MIN_RECT_SIZE,
 } from "@/lib/api/types";
 import { INVALID_CHANNEL_MESSAGE, parseChannel } from "@/lib/api/channel";
+import {
+  jobChannels,
+  matchesChannel,
+  MAX_JOBS_PER_CHANNEL,
+} from "@/lib/api/job-channels";
 import {
   EXPORT_STAGES,
   HIGHLIGHTS_STAGES,
@@ -1907,6 +1914,15 @@ export function createMockClient(
       const jobStarts = schedule(store.jobs);
       const positions = queuePositions(store.jobs, jobStarts, at);
       const needle = params?.q?.trim().toLowerCase() ?? "";
+      const channel = params?.channel?.trim() ?? "";
+      if (channel.length > 128) {
+        throw new ApiRequestError(422, {
+          code: "invalid_request",
+          message:
+            "The request is invalid: query.channel must be at most 128 characters.",
+          details: { fields: ["query.channel"] },
+        });
+      }
 
       const matched: Array<{
         stored: StoredJob;
@@ -1931,6 +1947,15 @@ export function createMockClient(
           positions.get(stored.job_id) ?? null,
         );
         if (stateFilter !== undefined && job.state !== stateFilter) continue;
+        if (channel) {
+          const vod = mockVodInfo(stored.video_id);
+          const fields = {
+            video_id: stored.video_id,
+            broadcaster_id: vod?.broadcaster_id ?? null,
+            broadcaster_login: vod?.broadcaster_login ?? null,
+          };
+          if (!matchesChannel(fields, channel)) continue;
+        }
         const result =
           job.state === "done"
             ? (scenarioFor(stored.video_id).result ?? null)
@@ -2100,6 +2125,36 @@ export function createMockClient(
         if (state === "running" || state === "queued") counts[state]++;
       }
       return counts;
+    },
+
+    async listJobChannels(
+      params?: ListJobChannelsParams,
+    ): Promise<JobChannelsResponse> {
+      const perChannel = params?.jobs_per_channel ?? 0;
+      if (
+        !Number.isInteger(perChannel) ||
+        perChannel < 0 ||
+        perChannel > MAX_JOBS_PER_CHANNEL
+      ) {
+        throw new ApiRequestError(422, {
+          code: "invalid_request",
+          message: `The request is invalid: query.jobs_per_channel must be between 0 and ${MAX_JOBS_PER_CHANNEL}.`,
+          details: { fields: ["query.jobs_per_channel"] },
+        });
+      }
+      const rows: JobSummary[] = [];
+      let before: string | undefined;
+      do {
+        const page = await client.listJobs({
+          q: params?.q,
+          state: params?.state,
+          limit: 100,
+          before,
+        });
+        rows.push(...page.items);
+        before = page.next_cursor ?? undefined;
+      } while (before);
+      return jobChannels(rows, perChannel);
     },
 
     async getJobStatuses(jobIds: string[]): Promise<JobSummary[]> {
