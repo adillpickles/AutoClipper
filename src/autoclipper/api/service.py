@@ -6567,11 +6567,8 @@ def _stacked_facecam(signature: object) -> tuple[Region, Region | None] | None:
     layouts: list[object] = [signature]
     if isinstance(signature, dict) and signature.get("type") == "TimedLayout":
         parts = signature.get("parts")
-        layouts = (
-            [part.get("layout") for part in parts if isinstance(part, dict)]
-            if (isinstance(parts, list))
-            else []
-        )
+        parts = parts if isinstance(parts, list) else []
+        layouts = [part.get("layout") for part in parts if isinstance(part, dict)]
     for layout in layouts:
         if not isinstance(layout, dict) or layout.get("type") != "StackedLayout":
             continue
