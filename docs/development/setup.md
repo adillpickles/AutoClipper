@@ -39,7 +39,7 @@ For the Windows app, see the [user guide](../user/windows-app.md); to build or r
 **Just want to run the app from a clone?** With uv and Node.js 24 installed, on Windows double-click `scripts/demo.cmd` (close the two AutoClipper windows to stop it). Or from a terminal:
 
 ```bash
-bash scripts/demo.sh                                           # macOS, Linux (Ctrl+C stops it)
+bash scripts/demo.sh                                           # macOS, Linux, Git Bash (Ctrl+C stops it)
 powershell -ExecutionPolicy Bypass -File scripts/demo.ps1      # Windows (close its two windows to stop)
 ```
 
