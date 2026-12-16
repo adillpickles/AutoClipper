@@ -536,6 +536,20 @@ export function createSampleClient(
     async updateSettings() {
       return blocked("settings");
     },
+    async getAiHelper() {
+      return {
+        enabled: false,
+        provider: "deepseek" as const,
+        key_saved: false,
+        providers: [],
+      };
+    },
+    async updateAiHelper() {
+      return blocked("settings");
+    },
+    async checkAiKey() {
+      return blocked("settings");
+    },
     async getProfiles() {
       profiles ??= storedProfiles();
       return structuredClone(profiles);

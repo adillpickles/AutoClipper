@@ -42,14 +42,15 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, Literal, NamedTuple, Protocol, TypeVar
+from typing import Any, Final, Literal, NamedTuple, Protocol, TypeVar, cast
 
-from pydantic import ValidationError
+import httpx
+from pydantic import SecretStr, ValidationError
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning, Candidate
 from autoclipper.analyze import DEFAULT_SCORER, AnalyzeError, analyze_vod
 from autoclipper.analyze import result_path as analysis_result_path
-from autoclipper.api import mock, timeline_media
+from autoclipper.api import ai_settings, mock, timeline_media
 from autoclipper.api.estimate import JobEstimate, cached_stages
 from autoclipper.api.store import (
     DEFAULT_DB_NAME,
@@ -181,6 +182,9 @@ from autoclipper.ingest.twitch_api import (
     resolve_thumbnail_url,
 )
 from autoclipper.ingest.vod import IngestTools, read_vod
+from autoclipper.models.ai_helper import PROVIDERS as AI_PROVIDERS
+from autoclipper.models.ai_helper import AiHelperConfig
+from autoclipper.models.ai_helper import check_key as check_ai_key
 from autoclipper.schemas import (
     BUILTIN_PROFILE_IDS,
     BUILTIN_PROFILES,
@@ -191,6 +195,10 @@ from autoclipper.schemas import (
     MAX_TIMELINE_SPAN_S,
     MIN_RANGE_S,
     TIMELINE_DEFAULT_MARGIN_S,
+    AiHelperSettings,
+    AiKeyCheck,
+    AiProvider,
+    AiProviderId,
     ApiError,
     AppSettings,
     ArchiveKind,
@@ -200,6 +208,7 @@ from autoclipper.schemas import (
     CaptionOptions,
     CaptionStyle,
     CaptionWord,
+    CheckAiKeyRequest,
     ClipCaptions,
     ClipLength,
     ClipTimeline,
@@ -230,6 +239,7 @@ from autoclipper.schemas import (
     Progress,
     Rect,
     State,
+    UpdateAiHelperRequest,
     UpdateProfilesRequest,
     UpdateSettingsRequest,
     VideoUpload,
@@ -1031,6 +1041,8 @@ class MockService:
     facecam_detector: FacecamDetector | None = field(default=None, kw_only=True)
     # Sample-set builds (#347): tie each render's saved caption lines to its exact file.
     record_rendered_captions: bool = field(default=False, kw_only=True)
+    # Replaces the network for the AI helper's key check (#385); tests only.
+    ai_transport: httpx.BaseTransport | None = field(default=None, kw_only=True)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _store: JobStore = field(init=False)
     _next_seq: int = field(default=0, init=False)
@@ -1083,6 +1095,11 @@ class MockService:
     # Set by close(): a copy in progress stops at its next chunk and removes its partial file.
     _copy_stop: threading.Event = field(default_factory=threading.Event, init=False)
     _last_copy: OutputCopy | None = field(default=None, init=False)
+    # The AI helper's settings file (#385), next to the library database, and what it holds.
+    _ai_settings_path: Path = field(default=Path(ai_settings.FILE_NAME), init=False)
+    _ai_saved: ai_settings.SavedAiHelper = field(
+        default_factory=ai_settings.SavedAiHelper, init=False
+    )
     _threads: list[threading.Thread] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
@@ -1120,6 +1137,8 @@ class MockService:
             else self.output_dir / default_name
         )
         self._store = JobStore(db_path)
+        self._ai_settings_path = ai_settings.settings_path(db_path.parent)
+        self._ai_saved = ai_settings.load(self._ai_settings_path)
         self._load_persisted()
         saved_folder = self._store.get_setting(_OUTPUT_FOLDER_KEY)
         # Not re-validated here: a folder on an unplugged drive stays set, and copies report it.
@@ -1516,6 +1535,92 @@ class MockService:
         with self._lock:
             self._store.set_setting(_PROFILES_KEY, _profiles_json(settings))
         return settings
+
+    # --- AI helper (#385) -----------------------------------------------------------------------
+
+    def get_ai_helper(self) -> AiHelperSettings:
+        """The AI helper's settings (§ 9.11), without the key."""
+        with self._lock:
+            saved = self._ai_saved
+        return AiHelperSettings(
+            enabled=saved.enabled,
+            provider=cast("AiProviderId", saved.provider),
+            key_saved=saved.api_key is not None,
+            providers=tuple(
+                AiProvider(
+                    provider=cast("AiProviderId", p.provider_id),
+                    label=p.label,
+                    model_label=p.model_label,
+                )
+                for p in AI_PROVIDERS.values()
+            ),
+        )
+
+    def update_ai_helper(self, request: UpdateAiHelperRequest) -> AiHelperSettings:
+        """Turn the helper on or off, pick the provider and set, keep or remove the key.
+
+        `422 invalid_api_key` for a key that can't be one (spaces, too short); `422
+        ai_helper_key_missing` to turn it on with no key; neither message repeats the key.
+        """
+        new_key = self._checked_ai_key(request.api_key)
+        with self._lock:
+            current = self._ai_saved
+            # Left out keeps the saved key; a blank one (new_key None) removes it.
+            key = current.api_key if request.api_key is None else new_key
+            if request.enabled and key is None:
+                raise ApiException(
+                    422,
+                    "ai_helper_key_missing",
+                    "Add an API key to turn the AI helper on.",
+                )
+            saved = ai_settings.SavedAiHelper(
+                enabled=request.enabled, provider=request.provider, api_key=key
+            )
+            try:
+                ai_settings.save(self._ai_settings_path, saved)
+            except OSError as exc:
+                log.warning("AI helper settings not saved (%s)", type(exc).__name__)
+                raise ApiException(
+                    500,
+                    "internal_error",
+                    "AutoClipper couldn't save the AI helper settings in its data folder.",
+                ) from exc
+            self._ai_saved = saved
+        log.info("AI helper %s provider=%s", "on" if saved.enabled else "off", saved.provider)
+        return self.get_ai_helper()
+
+    def check_ai_key(self, request: CheckAiKeyRequest) -> AiKeyCheck:
+        """Check the given key, or the saved one, with the provider; saves nothing."""
+        key = self._checked_ai_key(request.api_key)
+        if key is None:
+            with self._lock:
+                key = self._ai_saved.api_key
+        if key is None:
+            return AiKeyCheck(ok=False, message="Paste an API key first.")
+        result = check_ai_key(AI_PROVIDERS[request.provider], key, transport=self.ai_transport)
+        return AiKeyCheck(ok=result.ok, message=result.message)
+
+    def ai_helper_config(self) -> AiHelperConfig | None:
+        """What a pipeline job passes to the analysis: None when the helper is off."""
+        with self._lock:
+            config = self._ai_saved.config()
+        if config is None or self.ai_transport is None:
+            return config
+        return replace(config, transport=self.ai_transport)
+
+    @staticmethod
+    def _checked_ai_key(raw: str | None) -> SecretStr | None:
+        """`raw` as a key, None when absent or blank; `422 invalid_api_key` when malformed."""
+        key = (raw or "").strip()
+        if not key:
+            return None
+        if not ai_settings.KEY_PATTERN.match(key):
+            raise ApiException(
+                422,
+                "invalid_api_key",
+                "That doesn't look like an API key. Paste the whole key, with no spaces.",
+            )
+        return SecretStr(key)
 
     # --- VOD lookup ----------------------------------------------------------------------------
 
@@ -4339,6 +4444,9 @@ class MockService:
         log.info("pipeline job start job_id=%s video_id=%s", job_id, video_id)
         try:
             self._fill_vod_from_twitch(job_id, video_id, tools.helix)
+            ai_helper = self.ai_helper_config()
+            # Passed only when on, so an analysis without it is called exactly as before.
+            extra: dict[str, Any] = {} if ai_helper is None else {"ai_helper": ai_helper}
             result = self.analyze(
                 video_id,
                 data_dir=self.data_dir,
@@ -4355,6 +4463,7 @@ class MockService:
                 clip_length=options.clip_length,
                 on_broadcaster=broadcaster,
                 on_stage_fraction=stage_fraction,
+                **extra,
             )
         except AnalyzeError as exc:  # the analysis failed with a § 3.5 code
             self._fail_job(job_id, ApiError(code=exc.code, message=exc.message))

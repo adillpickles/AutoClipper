@@ -19,7 +19,12 @@ type CandidateSummary = Pick<
   Candidate,
   "top_signals" | "n_viewer_clips" | "title" | "reason" | "signal_details"
 > &
-  Partial<Pick<Candidate, "signal_strength" | "grades" | "start_s" | "end_s">>;
+  Partial<
+    Pick<
+      Candidate,
+      "signal_strength" | "grades" | "start_s" | "end_s" | "ai_summary"
+    >
+  >;
 
 // Prefixes of the feature names in docs/ml/features.md, most specific first.
 const PHRASES: ReadonlyArray<
@@ -101,8 +106,21 @@ export function titleFor(candidate: CandidateSummary): string {
  * One-line "why this moment" reason, preferring server `reason` with a fallback for 1.0 results.
  * `context` is the result's (`clipContextOf` in `lib/score.ts`): for an older result it grades
  * the viewer clips the same way the grades beside the sentence do.
+ *
+ * When the optional AI helper (#385) wrote a summary of the moment, that is the line instead;
+ * without one (helper off, or its call failed) the reason shows as always.
  */
 export function reasonFor(
+  candidate: CandidateSummary,
+  context?: ClipContext,
+): string {
+  const aiSummary = candidate.ai_summary?.trim();
+  if (aiSummary) return aiSummary;
+  return measuredReason(candidate, context);
+}
+
+/** The deterministic reason (`reasonFor` without the AI helper's summary). */
+export function measuredReason(
   candidate: CandidateSummary,
   context?: ClipContext,
 ): string {
