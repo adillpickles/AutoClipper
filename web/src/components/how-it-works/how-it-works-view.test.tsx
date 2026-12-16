@@ -269,6 +269,10 @@ describe("HowItWorksView", () => {
     expect(screen.getByTestId("model-now").textContent).toContain(
       "LightGBM averaged over 5 runs found 45% of the biggest clips",
     );
+    // The validation number never stands alone: the final test didn't repeat it.
+    expect(screen.getByTestId("model-now").textContent).toContain(
+      "the rules found more, so the model isn't proven better.",
+    );
     // The rules ranked this result, so the page doesn't claim the model did.
     expect(screen.getByTestId("model-now").textContent).not.toContain(
       "The app ranked this stream with it",

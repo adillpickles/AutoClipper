@@ -284,6 +284,9 @@ export function UnderTheHood({
             "In a larger test (20 streams from 4 streamers), LightGBM averaged over 5 runs found 45% of the biggest clips, against 26% for chat + loudness with the app's rules."
           }
           {explanation?.trainedModel && " The app ranked this stream with it."}
+          {
+            " On one more streamer, kept for a final test, the rules found more, so the model isn't proven better."
+          }
         </p>
       </div>
     </section>
