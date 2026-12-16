@@ -1279,6 +1279,23 @@ def test_framing_detects_when_no_render_frames_the_untrimmed_candidate(
     assert detector.calls == 1
 
 
+def test_framing_detects_when_the_render_s_layout_key_is_out_of_date(
+    rendered: tuple[Callable[..., TestClient], Path, _Detector], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A render from before a detector update isn't what an export would show now: detect."""
+    build, media, detector = rendered
+    client = build()
+    job_id = _job(client, media)
+    _post(client, _export(job_id))
+    monkeypatch.setattr(service_module, "DETECTOR_VERSION", 999)  # a newer detector shipped
+
+    framing = build().get(f"{API}/jobs/{job_id}/candidates/c001/framing").json()
+
+    assert framing["status"] == "ready", framing
+    assert framing["facecam"] == pytest.approx(_region(OTHER_BOX))  # detected, not the render's
+    assert detector.calls == 1
+
+
 def test_a_render_s_facecam_is_read_from_its_first_stacked_part() -> None:
     from autoclipper.api.service import _stacked_facecam  # pyright: ignore[reportPrivateUsage]
     from autoclipper.export.clip import layout_signature

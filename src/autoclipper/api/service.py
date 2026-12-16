@@ -2598,7 +2598,10 @@ class MockService:
         it's shown. Only the frame's size is read here, with one FFprobe of the video the
         framing would look at, so the answer is ``ready`` on the first request once that video
         is at hand. Nothing changes when no such render exists, the configured facecam region
-        is set (it wins), or the candidate is already framed; detection answers as before.
+        is set (it wins), the candidate is already framed, or the render's layout key
+        (`_render_key`) isn't what an export would get now (a newer detector or stacked planner,
+        or a changed channel preset: that export would frame the clip again); detection answers
+        as before.
         """
         key = (job_id, candidate_id)
         with self._lock:
@@ -2625,14 +2628,21 @@ class MockService:
             leased = None if self._has_local_source(job) else source
             if leased is not None:
                 self._active_segment_paths[leased] += 1
+        record, (facecam, face) = shown
+        framing = record.framing
+        assert record.request is not None
+        assert framing is not None
         try:
+            # Read without the service lock (`_channel_login`), only once a render qualifies.
+            login = self._channel_login(job)
+            if record.layout_key != self._render_key(job, record.request, login):
+                return
             video = probe(source).video_streams[0]
         except (FFmpegError, OSError, IndexError) as exc:
             log.info("framing probe failed source=%s: %s", source, exc)
             return  # detection's own probe reports it
         finally:
             self._release_segment_path(leased)
-        framing, (facecam, face) = shown
         ready = _FramingState(
             "ready",
             source,
@@ -2659,8 +2669,8 @@ class MockService:
 
     def _rendered_framing_locked(
         self, job: _JobRecord, candidate: Candidate
-    ) -> tuple[RenderFraming, tuple[Region, Region | None]] | None:
-        """The newest finished render framing of the untrimmed candidate, and its facecam.
+    ) -> tuple[_RenderRecord, tuple[Region, Region | None]] | None:
+        """The newest finished render of the untrimmed candidate with a framing, and its facecam.
 
         A current (not superseded) ``stacked`` export of exactly the candidate's interval, with
         no crop overrides, whose detection didn't fail and whose saved framing shows a facecam
@@ -2695,7 +2705,7 @@ class MockService:
         if best is None or best.framing is None:
             return None
         shown = _stacked_facecam(best.framing.layout)
-        return None if shown is None else (best.framing, shown)
+        return None if shown is None else (best, shown)
 
     def _framing_source_locked(
         self, job: _JobRecord, candidate: Candidate
