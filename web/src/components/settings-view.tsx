@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { AiHelperSection } from "@/components/settings/ai-helper-section";
 import { HelpSection } from "@/components/settings/help-section";
 import { OutputFolder } from "@/components/settings/output-folder";
 import {
@@ -25,7 +26,11 @@ import {
   isSampleMode,
   requestErrorMessage,
 } from "@/lib/api/client";
-import type { AppSettings, ProfileSettings } from "@/lib/api/types";
+import type {
+  AiHelperSettings,
+  AppSettings,
+  ProfileSettings,
+} from "@/lib/api/types";
 import { onboardingAvailable } from "@/lib/onboarding";
 import {
   DEFAULT_PROFILE_SETTINGS,
@@ -43,6 +48,8 @@ type Load =
       settings: AppSettings;
       /** Null on a server older than 1.2, which has no profiles. */
       profiles: ProfileSettings | null;
+      /** Null on a server without the AI helper (#385), and in the sample. */
+      aiHelper: AiHelperSettings | null;
       /** Edits the last visit to Settings couldn't save. */
       unsaved: UnsavedProfiles | null;
       capabilities: ServerCapabilities;
@@ -50,7 +57,7 @@ type Load =
       welcome: boolean;
     };
 
-/** A server older than 1.2 doesn't have `/profiles`. */
+/** A server older than 1.2 doesn't have `/profiles`, nor one before #385 `/ai-helper`. */
 function noProfilesEndpoint(error: unknown): boolean {
   return (
     error instanceof ApiRequestError &&
@@ -118,6 +125,7 @@ const TWITCH: SettingsGroup = {
   id: TWITCH_KEYS_SETTINGS_ID,
   label: "Twitch keys",
 };
+const AI: SettingsGroup = { id: "ai-helper", label: "AI helper" };
 const HELP: SettingsGroup = { id: "help", label: "Help" };
 
 /** A group's place on the page: the target of its link, clear of the sticky top bar. */
@@ -148,8 +156,14 @@ export function SettingsView() {
         }),
       ),
       client.getHealth(),
+      sample
+        ? Promise.resolve(null)
+        : client.getAiHelper().catch((error: unknown) => {
+            if (noProfilesEndpoint(error)) return null;
+            throw error;
+          }),
     ])
-      .then(([settings, profiles, health]) => {
+      .then(([settings, profiles, health, aiHelper]) => {
         if (cancelled) return;
         const capabilities = serverCapabilities(health);
         const unsaved = profiles ? takeUnsavedProfiles() : null;
@@ -157,6 +171,7 @@ export function SettingsView() {
           kind: "ready",
           settings,
           profiles: profiles && editableProfiles(profiles, capabilities),
+          aiHelper,
           unsaved: unsaved && {
             ...unsaved,
             settings: editableProfiles(unsaved.settings, capabilities),
@@ -172,7 +187,7 @@ export function SettingsView() {
     return () => {
       cancelled = true;
     };
-  }, [attempt]);
+  }, [attempt, sample]);
 
   return (
     // The whole column: the profile list beside its editor, then the output folder under a
@@ -209,6 +224,7 @@ export function SettingsView() {
               ...(sample ? [] : [FOLDER]),
               // The Twitch keys are saved on a server: not in the browser mock or the sample.
               ...(keys ? [TWITCH] : []),
+              ...(load.aiHelper ? [AI] : []),
               HELP,
             ]}
           />
@@ -239,6 +255,15 @@ export function SettingsView() {
                 className={`${GROUP_CLASS} border-t border-border-subtle pt-8`}
               >
                 <TwitchKeysSection />
+              </div>
+            )}
+            {load.aiHelper && (
+              <div
+                id={AI.id}
+                tabIndex={-1}
+                className={`${GROUP_CLASS} border-t border-border-subtle pt-8`}
+              >
+                <AiHelperSection initial={load.aiHelper} mock={isMockMode()} />
               </div>
             )}
             <div

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
+import {
+  measuredReason,
+  reasonFor,
+  signalDetailsFor,
+  titleFor,
+} from "@/lib/reason";
 
 describe("reasonFor", () => {
   it.each([
@@ -54,6 +59,32 @@ describe("reasonFor", () => {
       }),
     ).toBe("The streamer got loud");
   });
+});
+
+describe("reasonFor with the AI helper (#385)", () => {
+  const base = {
+    top_signals: ["chat_msg_rate_z"],
+    n_viewer_clips: 0,
+    reason: "Chat exploded.",
+  };
+
+  it("shows the AI summary when there is one, keeping the measured reason", () => {
+    const candidate = {
+      ...base,
+      ai_summary: "  The streamer wins a 1v3 clutch  ",
+    };
+    expect(reasonFor(candidate)).toBe("The streamer wins a 1v3 clutch");
+    expect(measuredReason(candidate)).toBe("Chat exploded.");
+  });
+
+  it.each([undefined, null, "", "   "])(
+    "falls back to the reason without a summary (%j)",
+    (summary) => {
+      expect(reasonFor({ ...base, ai_summary: summary })).toBe(
+        "Chat exploded.",
+      );
+    },
+  );
 });
 
 describe("titleFor", () => {

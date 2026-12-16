@@ -49,7 +49,10 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `POST` | `/api/v1/uploads` | Stream an already-downloaded VOD video file to disk for a job (§ 3.1a) | `201` `VideoUpload` |
 | `GET` | `/api/v1/settings` | App settings: the output folder and the latest copy into it (§ 9.9) | `200` `AppSettings` |
 | `PUT` | `/api/v1/settings` | Set or clear the output folder finished renders are copied to (§ 9.9) | `200` `AppSettings` |
-| `PUT` | `/api/v1/settings/twitch` | Check the Twitch app's keys with Twitch, then save them and use them at once (§ 9.11) | `200` `PreflightReport` |
+| `PUT` | `/api/v1/settings/twitch` | Check the Twitch app's keys with Twitch, then save them and use them at once (§ 9.12) | `200` `PreflightReport` |
+| `GET` | `/api/v1/ai-helper` | The optional AI helper's settings, never the key (§ 9.11) | `200` `AiHelperSettings` |
+| `PUT` | `/api/v1/ai-helper` | Turn the AI helper on or off and set, keep or remove its key (§ 9.11) | `200` `AiHelperSettings` |
+| `POST` | `/api/v1/ai-helper/test` | Check a key with the provider; saves nothing (§ 9.11) | `200` `AiKeyCheck` |
 | `GET` | `/api/v1/profiles` | Saved job option profiles, or the three built-ins (§ 9.10) | `200` `ProfileSettings` |
 | `PUT` | `/api/v1/profiles` | Replace the profiles (§ 9.10) | `200` `ProfileSettings` |
 | `GET` | `/api/v1/vods/lookup` | A VOD's title, channel, length and earlier analysis, before analyzing it (§ 3.10) | `200` `VodInfo` |
@@ -605,6 +608,19 @@ Errors: `422 invalid_vod_link` (not a VOD link or ID), `404 vod_unavailable` (Tw
 | `window_scores` | `WindowScores`, optional | Full-precision per-window rank scores and peak-selection trace inside the ranked span (#354): one score per 10 s window in `ranked_windows` (after the #192 ranking rules when `rules_applied` is true), the recorded smoothed score series used for peak picking, every unique snapped peak window (`peak_indices`), the subset surviving `min_gap_s` non-max suppression (`kept_peak_indices`), and each returned candidate's peak window (`candidate_peaks`). Omitted when no windows were scored (`no_signals`), when window intervals do not match the uniform `[start_s + i * stride_s, min(start_s + i * stride_s + window_s, vod.duration_s))` grid, and in results saved before it existed. |
 | `viewer_moments` | list<`ViewerMoment`>, optional | Merged Twitch viewer-clip moments across the whole VOD (#354), built by `merge_clips_into_moments` (overlapping clips or clips within 5 s merged, clamped to `[0, vod.duration_s]`, sorted by `start_s`, then `end_s`), independent of returned candidates, for consumers that need every viewer-clip moment, such as the public sample export (#361); the `/how-it-works` page doesn't read it. Contains only `{ "start_s", "end_s", "n_clips" }` (no raw clip IDs, URLs or creator names). Empty list `[]` when viewer clips were fetched and the VOD had none; omitted when viewer clips couldn't be fetched (`viewer_clips_missing`) and in results saved before it existed. |
 | `display_score_is_model_rating` | bool, optional | `true` when every candidate's `display_score` is the trained model's rating within this VOD (#47, § 4.2), which follows the rank. Omitted otherwise: `display_score` is then the grade-based score (§ 4.2). This field, not `scorer.kind`, says which: a `trained_model` result can still carry grade-based numbers (a bundle without a display scale, a VOD whose window scores are flat). Clients key the number's wording on it. |
+| `ai_helper` | `AiHelperInfo`, optional | Set when the optional AI helper (§ 9.11, #385) ran for this analysis, whether or not its calls worked. Omitted when it was off, so a result without it is exactly what it was before #385. |
+
+`AiHelperInfo` (#385). It never holds the key, the endpoint or any text that was sent:
+
+| Field | Type | Notes |
+|---|---|---|
+| `provider` | str | The provider's ID, e.g. `deepseek` |
+| `model` | str | The model ID sent, e.g. `deepseek-flash` |
+| `state` | `used` \| `failed` | `used` when at least one reply was applied; `failed` when nothing came back that could be used (the result is then the deterministic one) |
+| `n_requests` | int | Requests made (at most 2) |
+| `n_summaries` | int | Candidates that got an `ai_summary` |
+| `n_nudged` | int | Candidates that got an `ai_nudge` |
+| `message` | str, optional | A plain sentence when `state` is `failed`, or a later request failed after an earlier one worked, e.g. `"DeepSeek didn't accept the API key. Check it in Settings."` Names neither the key nor the URL. |
 
 `WindowScores`:
 
@@ -684,6 +700,8 @@ What the app ranks with by default (#47): the app's model, `{"kind": "trained_mo
 | `signal_strength` | `SignalStrength` \| omitted | How strongly chat and audio peaked inside the candidate (#259): raw readings. Omitted on results saved before it; pipeline results carry it on every candidate (#265). |
 | `display_score` | int \| omitted | 0–100, the number to show for the moment ([scores and grades § 3](../ml/scores-and-grades.md#3-the-display-score)). It never reorders anything (rank follows `score`, § 4.3). **When the result's `display_score_is_model_rating` is `true`** (the app's model, #47): the model's overall rating within this VOD, `score` mapped linearly from the VOD's 90th-percentile window score (0) to its top window score (100) and clamped, so it never decreases down the ranking and isn't comparable across VODs. **Otherwise** (the field omitted, #303): on a fixed scale, the weighted mean of the available grades' points: how strong the moment's own signals were, not relative to the other candidates, so a result may have no moment above 80. Omitted when no signal could be graded and there is no model rating, and on results saved before #303. |
 | `grades` | `CandidateGrades` \| omitted | A letter grade per signal family with one plain line each (#303): `chat`, `audio` and `viewer_clips`, all three always present when `grades` is. Omitted on results saved before #303. |
+| `ai_summary` | str \| omitted | The optional AI helper's one-line summary of the moment (§ 9.11, #385), 1–140 characters, one line, no links or markup. Clients show it in place of `reason` on the clip card; `reason` is still there (the clip's pop-up shows it beneath) and is the fallback whenever `ai_summary` is omitted: the helper was off, its call failed, or the moment wasn't among the top 10. Present only when `AnalysisResult.ai_helper` is set. |
+| `ai_nudge` | float \| omitted | The AI helper's score nudge (#385), between −0.05 and 0.05, already applied to `score`: `score = score_before + ai_nudge × abs(score_before)`. Each moment moves by at most 5% of its own score, so two moments can only swap places when their scores were within about 10% of each other. Omitted when the helper didn't nudge this moment. Present only when `AnalysisResult.ai_helper` is set. |
 | `title_source` | `"llm"` \| omitted | Omitted when `title` is the deterministic one. `"llm"` when the optional, off-by-default title polisher (`autoclipper.models.title_polish`, #65) reworded `title`; `reason`, `signal_details`, ranking and scores are never changed by it. Open enum: show an unknown value like an omitted one. |
 
 `SignalDetail`:
@@ -703,7 +721,7 @@ What the app ranks with by default (#47): the app's model, `{"kind": "trained_mo
 ### 4.3 Score, rank and ties
 
 - **Higher score means a better candidate** according to `scorer`. `score` is the ranking's own number; the number to show people is `display_score` (§ 4.2, 0–100: the model's rating within the VOD for the app's model, a fixed scale otherwise) when the candidate has one. Scores are comparable **only within one result** (one VOD, one scorer). They aren't probabilities or percentages, can be negative (e.g. sums of z-scores for the chat + loudness baseline) and mean nothing across VODs or scorers. Show rank prominently. If a score is shown, show it as a plain number or as a bar scaled within this result, never as a "% chance".
-- **Rank follows score.** Candidates are ordered by `score` descending. Ties go to the earlier `start_s`, then to the smaller `candidate_id` (code-point order). `rank` is the 1-based position in that order, and the `candidates` array is in that order; clients don't re-sort it.
+- **Rank follows score.** Candidates are ordered by `score` descending, after any AI helper nudge (`ai_nudge`, § 9.11), so a nudge can reorder near-ties; when the result's `display_score_is_model_rating` is `true`, the same ratings are handed out again in the new order so they still follow the rank. Ties go to the earlier `start_s`, then to the smaller `candidate_id` (code-point order). `rank` is the 1-based position in that order, and the `candidates` array is in that order; clients don't re-sort it.
 - **Not in this contract:** how viewer-clip and discovered candidates are put on one score scale, the candidate budget and the deduplication policy. Those are candidate generation rules (§ 12).
 
 ### 4.4 `source`
@@ -1688,7 +1706,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 404 | `media_not_found` | `/media/{media_id}` | `null` |
 | 404 | `channel_not_found` | `GET /channels/vods` | `null` |
 | 404 | `vod_unavailable` | `GET /vods/lookup` (Twitch has no viewable video with this ID; the same meaning as the job failure, § 3.5) | `null` |
-| 403 | `origin_not_allowed` | `POST /tools/setup`, `PUT /settings`, `PUT /settings/twitch`, `PUT /profiles`, `POST /jobs/{job_id}/reanalyze` from a browser origin outside `AUTOCLIPPER_CORS_ORIGINS` | `null` |
+| 403 | `origin_not_allowed` | `POST /tools/setup`, `PUT /settings`, `PUT /settings/twitch`, `PUT /profiles`, `PUT /ai-helper`, `POST /ai-helper/test`, `POST /jobs/{job_id}/reanalyze` from a browser origin outside `AUTOCLIPPER_CORS_ORIGINS` | `null` |
 | 405 | `method_not_allowed` | Known path, wrong method | `null` |
 | 409 | `job_not_done` | Result, media, framing, timeline, `POST /exports`, `POST /highlights` | `{ "state": "<job state>" }` |
 | 409 | `job_in_progress` | `DELETE /jobs/{job_id}` (a job of its Library row is `queued` or `running`, or one of their renders is `running`, § 3.8) | `null` |
@@ -1696,7 +1714,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 409 | `highlights_not_done` | Highlights file | `{ "state": "<highlights state>" }` |
 | 409 | `archive_empty` | ZIP download file (§ 7.6): no requested render has a finished file | `null` |
 | 409 | `media_unavailable` | `POST /exports`, `POST /highlights` | `{ "reason": "<MediaUnavailableReason>" }` |
-| 409 | `twitch_keys_in_environment` | `PUT /settings/twitch` (§ 9.11): a key is set in the server's environment, which would override the saved one | `null` |
+| 409 | `twitch_keys_in_environment` | `PUT /settings/twitch` (§ 9.12): a key is set in the server's environment, which would override the saved one | `null` |
 | 422 | `invalid_request` | Any body or query: malformed JSON, missing or unknown field, wrong type, invalid or unavailable enum value | `{ "fields": ["<field>", …] }` |
 | 422 | `invalid_channel` | `GET /channels/vods` | `null` |
 | 422 | `invalid_vod_link` | `POST /jobs`, `GET /vods/lookup` | `null` |
@@ -1706,8 +1724,10 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 422 | `invalid_timeline_bounds` | `GET …/timeline` (§ 6.8) | `{ "duration_s": …, "max_span_s": 600.0 }` |
 | 422 | `invalid_video_path` | `POST /jobs` | `null` |
 | 422 | `invalid_video_upload` | `POST /uploads`, `POST /jobs` | `null` |
+| 422 | `invalid_api_key` | `PUT /ai-helper`, `POST /ai-helper/test` (§ 9.11): not 8–512 printable characters without spaces. The message never repeats the key. | `null` |
+| 422 | `ai_helper_key_missing` | `PUT /ai-helper` turning it on with no key given or saved (§ 9.11) | `null` |
 | 422 | `invalid_output_folder` | `PUT /settings` (§ 9.9) | `{ "reason": "not_absolute" \| "not_a_directory" \| "not_creatable" \| "not_writable" }` |
-| 422 | `twitch_keys_rejected` | `PUT /settings/twitch` (§ 9.11) | `{ "reason": "format" \| "rejected" }` |
+| 422 | `twitch_keys_rejected` | `PUT /settings/twitch` (§ 9.12) | `{ "reason": "format" \| "rejected" }` |
 | 422 | `invalid_export_bounds` | `POST /exports` | `{ "min_start_s": …, "max_end_s": …, "max_duration_s": … }` |
 | 422 | `invalid_highlights_bounds` | `POST /highlights` | `{ "segment_index": <int or null>, "max_duration_s": …, "max_total_duration_s": … }` |
 | 500 | `delete_failed` | `DELETE /jobs/{job_id}` (one or more files couldn't be removed from disk; record kept for retry) | `null` |
@@ -1830,7 +1850,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 | `label` | str | Short human-readable label for display |
 | `status` | `ok` \| `warn` \| `fail` | Readiness state for this check |
 | `message` | str | Short English status sentence safe for the UI |
-| `fix` | str \| null | Actionable fix (exact command or env var name) when `status` is `warn` or `fail`; `null` when `ok`. A server started with `serve --desktop` (the Windows app) gives app steps instead, such as "Add your Twitch keys in Settings > Twitch keys." (§ 9.11), and a plain one-line `message` for each item that isn't ready (tools set by hand through a path setting keep the developer text) |
+| `fix` | str \| null | Actionable fix (exact command or env var name) when `status` is `warn` or `fail`; `null` when `ok`. A server started with `serve --desktop` (the Windows app) gives app steps instead, such as "Add your Twitch keys in Settings > Twitch keys." (§ 9.12), and a plain one-line `message` for each item that isn't ready (tools set by hand through a path setting keep the developer text) |
 | `source` | str \| null (open enum) | Which copy is in use for external tool checks: `config`, `managed`, `path`, `mixed`, or `null` when missing or not applicable (never a local file path) |
 
 Example:
@@ -2033,7 +2053,28 @@ A fresh library has the three built-ins, with `clips` as the default; none has c
 
 **Rules.** The body's shape and types (unknown fields, a name that's blank or over 40 characters once trimmed, a bad ID or enum value, no profiles or more than 8) are `422 invalid_request`, and so is a `layout` or `caption_style` the server doesn't list (`details.fields` names it, e.g. `profiles.0.layout`), checked as for a job (§ 3.1). Then the list must keep every built-in (they can be edited, renamed included, but not deleted), mark exactly the built-ins `builtin`, have unique IDs, and name one of them as the default; otherwise `422 invalid_profiles` with `details.reason` one of `duplicate_profile_id`, `builtin_mismatch`, `builtin_profile_missing`, `unknown_default_profile`, and nothing is saved. Saved profiles that can't be read (a hand-edited database) are ignored and the built-ins come back. Saved profiles aren't checked against the server's lists again when read, so a profile saved before a layout went away still loads; the setup page shows the default layout for one the server no longer lists.
 
-### 9.11 Twitch keys
+### 9.11 The AI helper (#385)
+
+An optional helper, **off by default**, that uses a hosted model with the user's own API key to write a better one-line summary for each top clip and to nudge near-ties in the ranking. With it off, the server makes no call to any AI provider and results are unchanged. Both runners have the endpoints; only pipeline jobs run the helper (mock jobs return their fixed scenarios).
+
+**Settings.** `GET /api/v1/ai-helper` returns `200` `AiHelperSettings` (`Cache-Control: no-store`). `PUT /api/v1/ai-helper` with `UpdateAiHelperRequest` saves and returns the new `AiHelperSettings`. They live in `ai-helper.json` next to the library database (the server's output folder; the downloaded app's data folder), readable only by its owner on POSIX, and are read again on restart; a missing or unreadable file means off with no key. The key is kept there only: never in the library database, results, exports, logs or any response. A browser `Origin` outside `AUTOCLIPPER_CORS_ORIGINS` gets `403 origin_not_allowed`, as for settings (§ 9.9).
+
+`AiHelperSettings`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `enabled` | bool | Whether new analyses use it. `false` until the user turns it on. |
+| `provider` | `deepseek` | The chosen provider |
+| `key_saved` | bool | Whether a key is saved. The key itself is never returned. |
+| `providers` | list<`AiProvider`> | What can be chosen: `provider`, `label` (`DeepSeek`) and `model_label` (`DeepSeek V4.1 Flash`) |
+
+`UpdateAiHelperRequest`: `enabled` (bool, required), `provider` (`deepseek`, required) and `api_key` (str ≤ 1024, optional). Leaving `api_key` out (or `null`) keeps the saved key; a blank one removes it; anything else replaces it once trimmed, and must be 8–512 printable characters with no spaces (`422 invalid_api_key`, whose message never repeats the key). Turning it on with no key given or saved is `422 ai_helper_key_missing`, and nothing is saved.
+
+**Key check.** `POST /api/v1/ai-helper/test` with `{ "provider": "deepseek", "api_key"?: str }` checks `api_key`, or the saved key when it's left out, by listing the provider's models (`GET https://api.deepseek.com/models`, which costs nothing), within 10 s. It saves nothing. `200` `AiKeyCheck`: `ok` (bool) and `message`, e.g. `"DeepSeek accepted the key."`, `"DeepSeek didn't accept the API key. Check it in Settings."`, `"The DeepSeek account for this key has no balance left."`, `"Couldn't reach DeepSeek. Check the internet connection."`, or `"Paste an API key first."` when there is no key. A refused key is an answer (`200`, `ok: false`), not an error.
+
+**What it does in an analysis** (`autoclipper.models.ai_helper`). After the candidates are explained (and titles polished, if that is on), the top 10 are sent to DeepSeek's OpenAI-style `POST https://api.deepseek.com/chat/completions` (model `deepseek-flash`, thinking off, JSON output) in 2 requests of 5 at most, each within 20 s and all within 35 s; after a failed request the rest are skipped. Per moment it sends a positional ID, the duration, the deterministic `title` and `reason`, up to 30 chat messages sent during it or up to 8 s after (at most 120 characters each and 1500 in all, links replaced by `[link]`, the channel's login and display name replaced by `[streamer]`; chat is already pseudonymized at parse time, so no usernames), and, when a transcript of the moment is already cached on this computer, up to 1200 characters of what was said. Never audio, video, file paths, the VOD's title or channel, chatter hashes, or the key anywhere but the `Authorization` header. Each reply item gives a `summary`, kept only when it is one plain line of at most 140 characters with no links or markup (`Candidate.ai_summary`), and a `nudge` from −1 to 1, applied as `ai_nudge` (§ 4.2) and re-ranked (§ 4.3). The outcome is recorded in `AnalysisResult.ai_helper` (§ 4.1). Any failure (timeout, refused key, no balance, rate limit, a reply that can't be read) keeps the deterministic result for those moments, and the results page says the usual reasons show and why.
+
+### 9.12 Twitch keys
 
 `PUT /api/v1/settings/twitch` (#355) lets the app's first-run screen and Settings add or change the Twitch app's keys without editing `.env` or restarting.
 
@@ -2109,6 +2150,10 @@ Minor changes: new optional response fields that older clients ignore, and plain
 ### 10.4 Placement `bottom` dropped (#353)
 
 `CaptionOptions.placement` lost `bottom` (§ 6.6a). Nothing a client sends is refused: `bottom` reads as `null`, also in saved profiles and jobs, so older clients keep working. A client that compares a reused render's echoed options with what it asked for gets `null` where it sent `bottom`. Both runners do this; the browser mock reads `bottom` as `null` too but doesn't keep older renders.
+
+### 10.5 The AI helper additions (#385)
+
+Minor changes: new endpoints (§ 9.11) and new optional result fields (`AnalysisResult.ai_helper`, `Candidate.ai_summary`, `ai_nudge`) that appear only when the user turned the helper on, so older clients see nothing new until then, and then ignore them. `AnalysisResult.schema_version` stays `"1.1"`. The Python `AnalysisResult` forbids unknown fields, so a result with them can't be read by a server from before #385. The browser mock keeps the settings in memory (it never calls a provider or keeps a key) and answers a key check with `ok: false`; the sample mode has the helper off and doesn't show it.
 
 ## 11. Mock scenarios (#28)
 

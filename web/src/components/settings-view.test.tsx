@@ -22,6 +22,7 @@ import { groupInView } from "@/components/settings/settings-nav";
 import { SettingsView } from "@/components/settings-view";
 import { ApiRequestError } from "@/lib/api/client";
 import type {
+  AiHelperSettings,
   AppSettings,
   Health,
   Profile,
@@ -36,6 +37,9 @@ const state = vi.hoisted(() => ({
   getProfiles: vi.fn(),
   updateProfiles: vi.fn(),
   getHealth: vi.fn(),
+  getAiHelper: vi.fn(),
+  updateAiHelper: vi.fn(),
+  checkAiKey: vi.fn(),
   mock: false,
   sample: false,
 }));
@@ -57,6 +61,9 @@ vi.mock("@/lib/api/client", async () => {
       getHealth: state.getHealth,
       // Settings → Twitch keys (#355) asks whether keys are set.
       getPreflight: async () => ({ status: "ok", checks: [] }),
+      getAiHelper: state.getAiHelper,
+      updateAiHelper: state.updateAiHelper,
+      checkAiKey: state.checkAiKey,
     }),
   };
 });
@@ -76,6 +83,22 @@ const HEALTH: Health = {
 
 function settings(overrides: Partial<AppSettings> = {}): AppSettings {
   return { output_folder: null, last_copy: null, ...overrides };
+}
+
+function aiHelper(overrides: Partial<AiHelperSettings> = {}): AiHelperSettings {
+  return {
+    enabled: false,
+    provider: "deepseek",
+    key_saved: false,
+    providers: [
+      {
+        provider: "deepseek",
+        label: "DeepSeek",
+        model_label: "DeepSeek V4.1 Flash",
+      },
+    ],
+    ...overrides,
+  };
 }
 
 function custom(id: string, name: string, extra: Partial<Profile> = {}) {
@@ -136,6 +159,7 @@ beforeEach(() => {
   state.getSettings.mockResolvedValue(settings());
   state.getProfiles.mockResolvedValue(profiles());
   state.getHealth.mockResolvedValue(HEALTH);
+  state.getAiHelper.mockResolvedValue(aiHelper());
   state.updateProfiles.mockImplementation(async (body: ProfileSettings) =>
     structuredClone(body),
   );
@@ -149,6 +173,9 @@ afterEach(() => {
   state.getProfiles.mockReset();
   state.updateProfiles.mockReset();
   state.getHealth.mockReset();
+  state.getAiHelper.mockReset();
+  state.updateAiHelper.mockReset();
+  state.checkAiKey.mockReset();
 });
 
 describe("SettingsView: loading", () => {
@@ -214,6 +241,7 @@ describe("SettingsView: loading", () => {
       ["Profiles", "#profiles"],
       ["Output folder", "#output-folder"],
       ["Twitch keys", "#twitch-keys"],
+      ["AI helper", "#ai-helper"],
       ["Help", "#help"],
     ]);
     // Each link's target is on the page.
@@ -224,10 +252,11 @@ describe("SettingsView: loading", () => {
     }
     expect(links[0].getAttribute("aria-current")).toBe("true");
 
-    fireEvent.click(links[3]);
+    const help = links.length - 1;
+    fireEvent.click(links[help]);
     expect(scrolled).toHaveBeenCalledTimes(1);
     expect(scrolled.mock.contexts[0]).toBe(document.getElementById("help"));
-    expect(links[3].getAttribute("aria-current")).toBe("true");
+    expect(links[help].getAttribute("aria-current")).toBe("true");
     expect(links[0].getAttribute("aria-current")).toBeNull();
     expect(document.activeElement).toBe(document.getElementById("help"));
   });
@@ -251,6 +280,14 @@ describe("SettingsView: loading", () => {
 
   it("shows only the folder on a server without profiles", async () => {
     state.getProfiles.mockRejectedValue(
+      new ApiRequestError(404, {
+        code: "internal_error",
+        message: "Server returned HTTP 404.",
+        details: null,
+      }),
+    );
+    // A server that old has no AI helper either (#385).
+    state.getAiHelper.mockRejectedValue(
       new ApiRequestError(404, {
         code: "internal_error",
         message: "Server returned HTTP 404.",
@@ -952,5 +989,110 @@ describe("SettingsView: output folder", () => {
     expect(
       screen.queryByRole("button", { name: /restart the tour/i }),
     ).toBeNull();
+  });
+});
+
+describe("SettingsView: AI helper", () => {
+  const KEY = "sk-test-0123456789abcdef";
+
+  function keyInput(): HTMLInputElement {
+    return screen.getByLabelText("DeepSeek API key");
+  }
+
+  it("is off by default and can't be turned on without a key", async () => {
+    render(<SettingsView />);
+    const region = await screen.findByRole("region", { name: "AI helper" });
+    const toggle = within(region).getByRole("switch", { name: "AI helper" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(within(region).getByText(/Off by default/)).toBeTruthy();
+    expect(keyInput().type).toBe("password");
+  });
+
+  it("saves a pasted key, turns it on and clears the field", async () => {
+    state.updateAiHelper.mockResolvedValue(
+      aiHelper({ enabled: true, key_saved: true }),
+    );
+    render(<SettingsView />);
+    await screen.findByRole("region", { name: "AI helper" });
+
+    fireEvent.change(keyInput(), { target: { value: ` ${KEY} ` } });
+    fireEvent.click(screen.getByRole("button", { name: "Save and turn on" }));
+
+    expect(
+      await screen.findByText("Saved. New analyses use the AI helper."),
+    ).toBeTruthy();
+    expect(state.updateAiHelper).toHaveBeenCalledWith({
+      enabled: true,
+      provider: "deepseek",
+      api_key: KEY,
+    });
+    expect(keyInput().value).toBe("");
+    expect(
+      screen
+        .getByRole("switch", { name: "AI helper" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("turns off without sending the key again, and removes it", async () => {
+    state.getAiHelper.mockResolvedValue(
+      aiHelper({ enabled: true, key_saved: true }),
+    );
+    state.updateAiHelper
+      .mockResolvedValueOnce(aiHelper({ enabled: false, key_saved: true }))
+      .mockResolvedValueOnce(aiHelper({ enabled: false, key_saved: false }));
+    render(<SettingsView />);
+    await screen.findByRole("region", { name: "AI helper" });
+
+    fireEvent.click(screen.getByRole("switch", { name: "AI helper" }));
+    expect(
+      await screen.findByText("Saved. The AI helper is off."),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
+    expect(
+      await screen.findByText("Key removed. The AI helper is off."),
+    ).toBeTruthy();
+
+    expect(state.updateAiHelper.mock.calls).toEqual([
+      [{ enabled: false, provider: "deepseek" }],
+      [{ enabled: false, provider: "deepseek", api_key: "" }],
+    ]);
+  });
+
+  it("tests the typed key and shows the provider's answer", async () => {
+    state.checkAiKey.mockResolvedValue({
+      ok: false,
+      message: "DeepSeek didn't accept the API key. Check it in Settings.",
+    });
+    render(<SettingsView />);
+    await screen.findByRole("region", { name: "AI helper" });
+
+    fireEvent.change(keyInput(), { target: { value: KEY } });
+    fireEvent.click(screen.getByRole("button", { name: "Test key" }));
+
+    expect(
+      await screen.findByText(
+        "DeepSeek didn't accept the API key. Check it in Settings.",
+      ),
+    ).toBeTruthy();
+    expect(state.checkAiKey).toHaveBeenCalledWith({
+      provider: "deepseek",
+      api_key: KEY,
+    });
+    expect(state.updateAiHelper).not.toHaveBeenCalled();
+  });
+
+  it("is left out on a server without it", async () => {
+    state.getAiHelper.mockRejectedValue(
+      new ApiRequestError(404, {
+        code: "not_found",
+        message: "There's nothing at this address.",
+        details: null,
+      }),
+    );
+    render(<SettingsView />);
+    await profileList();
+    expect(screen.queryByRole("region", { name: "AI helper" })).toBeNull();
   });
 });
