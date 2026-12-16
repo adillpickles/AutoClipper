@@ -28,13 +28,13 @@ Only shortlisted audio is transcribed, never a whole VOD.
 
 *Amended after the shortlists were built and before anything was transcribed (no label or
 speech feature had been looked at):* a VOD's four shortlists overlap, 4,000 candidates holding
-32 hours of audio in 2,378 distinct spans. Their intervals are merged where they overlap
+32 hours of audio in 2,394 distinct spans. Their intervals are merged where they overlap
 (1,536 spans, 25 hours with the padding) and each merged span is transcribed once into the
 VOD's transcript cache; every candidate's features are then computed from the cached words by
 the same function. This keeps the transcription light on a shared machine and gives a
 candidate one transcript whichever shortlist it is in. The app transcribes each candidate by
-itself unless its span is already cached, so a merged span's transcript can differ slightly at
-its edges from the app's.
+itself unless its span is already cached, so a merged span's transcript can differ from the
+app's (how much was not measured).
 
 **Reranking.** Per rotation, logistic regressions (the project's `logreg` scorer: standardized
 features, L2 with C = 1, classes balanced, a missing value counts as the mean) are fitted on the
@@ -78,7 +78,7 @@ candidates, so a streamer who always talks fast doesn't look excited throughout
 first plan's decision row was `speech_rerank`. A check of the pipeline with every speech
 feature set to zero showed two things. The reference reproduces exp-008's `lightgbm_5seed`
 exactly (44.6%, 87.0%, 25.9%). And a logistic regression given only the base score
-(`base_rerank`) scored 38.3% top-clip recall@10, 6.3 points under the reference: inside a
+(`base_rerank`) scored 38.3% top-clip recall@10, 6.25 points under the reference: inside a
 top-50 shortlist the base score says little about which candidates hold a top clip, the
 fitted weight came out negative in one rotation, and that rotation's order was reversed. So
 `speech_rerank` would start 6 points down for a reason that has nothing to do with speech, and
@@ -112,9 +112,9 @@ Nothing in the app's ranking changes with this experiment either way.
 
 **Known limits, stated in advance.**
 
-- 15 training VODs per rotation with about 90 to 140 top-clip candidates among 750: the models
-  learn from few positives, and 20 VODs from 4 streamers give wide intervals. "No clear difference" is the
-  likely verdict for a small effect either way.
+- 15 training VODs per rotation with 86 to 144 top-clip candidates among 750: the models learn
+  from few positives, and 20 VODs from 4 streamers give wide intervals. "No clear difference"
+  is the likely verdict for a small effect either way.
 - The nested base scorers train on two streamers, the evaluated one on three, so the
   models' training candidates are a little noisier than the ones they are applied to.
 - Whisper's decoding is not guaranteed to be byte-identical between runs or machines. The
@@ -144,7 +144,7 @@ Transcription runs in one process; `OMP_NUM_THREADS` sets Whisper's threads. The
 holds transcripts of the private pilot audio: keep it out of git and don't share it.
 
 `metrics.json` reproduces byte for byte from the same speech features (`--stage evaluate`). A
-fresh transcription can differ slightly (see the known limits), so compare
+fresh transcription can differ (see the known limits), so compare
 `inputs.speech_features_sha256` first.
 
 ## Results
@@ -195,7 +195,7 @@ exp-008), with the blend weight chosen on the other three:
 
 - **The whole gain is streamer A** (+10 points). Two rotations chose weight 0, so their order is
   the reference's. Without the top streamer the difference is −0.6 points.
-- **The weight choice is noisy.** On the training streamers the grid's results differ by 1.6 to
+- **The weight choice is noisy.** On the training streamers the grid's results differ by 1.7 to
   8 points (15 VODs), and the standardized and raw variants picked different weights in three
   of four rotations.
 - **Sensitivity checks for `speech_blend`** (beside the verdict): streamer bootstrap −1.2 to
@@ -204,7 +204,7 @@ exp-008), with the blend weight chosen on the other three:
   random shortlist order on all four streamers, +5.1 points (−3.3 to +13.0), and below the
   reference overall.
 - **The first plan's row.** `speech_rerank` reads **worse** by the same rule (−12.1 points,
-  worse on 3 of 4 streamers). Its control `base_rerank` is 6.2 points down without any speech
+  worse on 3 of 4 streamers). Its control `base_rerank` is 6.25 points down without any speech
   feature, so about half of that is the refit of the base score, the reason for the amendment.
 
 **How well one feature orders a shortlist** (`diagnostics.feature_auc`: mean per-VOD AUC, 0.5 =
