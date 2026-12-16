@@ -15,7 +15,7 @@ at most `MAX_REQUESTS` requests, and gets back for each moment:
 What leaves the machine (docs/data/data-governance.md § 2), and only when the user turned the
 helper on: for each of those moments, a positional ID, its duration, its deterministic title and
 reason, up to `MAX_CHAT_LINES` chat messages sent during it (already pseudonymized at parse time:
-no usernames or IDs, mentions redacted, links replaced by ``[link]``) and, when a transcript of
+no usernames or IDs, mentions and the channel's names redacted, links replaced by ``[link]``) and, when a transcript of
 the moment is already cached on this machine, what was said. Never audio, video, file paths, the
 VOD's title or channel, chatter hashes or the key anywhere but the ``Authorization`` header.
 
@@ -192,11 +192,34 @@ def clean_chat_line(text: str) -> str:
     return line
 
 
-def chat_lines(messages: pl.DataFrame | None, start_s: float, end_s: float) -> tuple[str, ...]:
+def redact_names(text: str, names: Sequence[str]) -> str:
+    """Replace each of `names` typed as a whole word (any case, with or without ``@``).
+
+    Chat often names the streamer without an ``@`` ("xqc LUL"); the chat parser only redacts
+    ``@`` mentions and people who chatted, so the channel's own login and display name are
+    replaced here before any text leaves the machine.
+    """
+    for name in names:
+        name = name.strip().lstrip("@")
+        if len(name) < 2:
+            continue
+        pattern = re.compile(rf"(?<![\w@])@?{re.escape(name)}(?!\w)", re.IGNORECASE)
+        text = pattern.sub("[streamer]", text)
+    return text
+
+
+def chat_lines(
+    messages: pl.DataFrame | None,
+    start_s: float,
+    end_s: float,
+    *,
+    names: Sequence[str] = (),
+) -> tuple[str, ...]:
     """Up to `MAX_CHAT_LINES` messages sent from `start_s` to `CHAT_LAG_S` after `end_s`.
 
     Reads only the ``offset_s`` and ``text`` columns. When more were sent, they are sampled
-    evenly through the moment; the total is kept under `MAX_CHAT_CHARS`.
+    evenly through the moment; the total is kept under `MAX_CHAT_CHARS`. `names` (the
+    channel's login and display name) are replaced with ``[streamer]`` (`redact_names`).
     """
     if messages is None or messages.is_empty() or not {"offset_s", "text"} <= set(messages.columns):
         return ()
@@ -209,7 +232,11 @@ def chat_lines(messages: pl.DataFrame | None, start_s: float, end_s: float) -> t
         .get_column("text")
         .to_list()
     )
-    lines = [line for line in (clean_chat_line(t) for t in texts if isinstance(t, str)) if line]
+    lines = [
+        line
+        for line in (clean_chat_line(redact_names(t, names)) for t in texts if isinstance(t, str))
+        if line
+    ]
     if len(lines) > MAX_CHAT_LINES:
         step = len(lines) / MAX_CHAT_LINES
         lines = [lines[int(i * step)] for i in range(MAX_CHAT_LINES)]

@@ -28,6 +28,7 @@ from autoclipper.models.ai_helper import (
     check_key,
     clean_chat_line,
     parse_reply,
+    redact_names,
     run_ai_helper,
     valid_nudge,
     valid_summary,
@@ -108,6 +109,29 @@ def test_chat_lines_take_the_moment_and_its_lag_only_and_hide_links() -> None:
     lines = chat_lines(messages, 10.0, 30.0)
 
     assert lines == ("LUL", "see [link] now", "late react")
+
+
+def test_chat_lines_redact_the_channel_names() -> None:
+    messages = pl.DataFrame(
+        {
+            "offset_s": [10.0, 11.0, 12.0, 13.0],
+            "text": ["xqc LUL", "XQC is cracked", "@xQc look", "xqcow fan, not the streamer"],
+        }
+    )
+
+    lines = chat_lines(messages, 10.0, 30.0, names=("xQc", "xqc"))
+
+    assert lines == (
+        "[streamer] LUL",
+        "[streamer] is cracked",
+        "[streamer] look",
+        "xqcow fan, not the streamer",
+    )
+
+
+def test_redact_names_skips_tiny_names_and_matches_whole_words() -> None:
+    assert redact_names("go go a b", ("a", "")) == "go go a b"
+    assert redact_names("Big_Name pog, big_namer", ("big_name",)) == "[streamer] pog, big_namer"
 
 
 def test_chat_lines_are_sampled_and_capped() -> None:
