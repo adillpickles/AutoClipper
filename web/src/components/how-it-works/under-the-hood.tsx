@@ -1,9 +1,11 @@
 "use client";
 
-// "Under the hood" on `/how-it-works` (#354), collapsed by default: the math view. Clip 1's
-// piece as formulas with its real numbers, and one table comparing the scorers on held-out
-// streams. The main page stays the plain, visual view. The table's numbers live in
-// `@/lib/how-it-works-data` (from `experiments/`).
+// "Under the hood" on `/how-it-works` (#354), collapsed by default: the math view. What ranked the
+// stream shown, then its math: the app's model as formulas with clip 1's saved score, or, for a
+// stream the chat + loudness fallback ranked, clip 1's piece step by step with its real numbers.
+// Then what the model learned from, and one table and plot comparing the scorers on streams
+// they never trained on, with the final test's outcome in words. The main page stays the plain,
+// visual view. The numbers live in `@/lib/how-it-works-data` (from `experiments/`).
 
 import { useId, useState, type ReactNode } from "react";
 
@@ -13,6 +15,10 @@ import { ChevronDownIcon } from "@/components/ui/icons";
 import type { Explanation } from "@/lib/how-it-works";
 import {
   MODEL_ROWS,
+  MODEL_RUNS,
+  MODEL_SIGNALS,
+  MODEL_TREES,
+  STRONGEST_SIGNALS,
   wholePercent,
   type Estimate,
 } from "@/lib/how-it-works-data";
@@ -141,6 +147,186 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
   );
 }
 
+/** What ranked the stream on screen, in a few words. */
+function rankedWith(e: Explanation): string {
+  if (e.trainedModel) return "the trained model";
+  return {
+    chat_and_voice: "chat + loudness, the app’s fallback",
+    chat: "chat alone",
+    voice: "loudness alone",
+    random: "random scores",
+  }[e.scoredFrom];
+}
+
+/** How the app's model turns a piece's signals into a score, with clip 1's saved score. */
+function ModelMath({ score }: { score: number | null }) {
+  return (
+    <div
+      className="flex flex-col gap-3 rounded-large bg-surface-panel p-4 sm:p-5"
+      data-testid="model-math"
+    >
+      <p className="text-label font-semibold text-ink-primary">
+        How the model scores a piece
+      </p>
+      <div className="flex flex-col">
+        <Row label="Signals" formula={`${MODEL_SIGNALS} numbers per piece`}>
+          <span className="font-sans">
+            chat speed, laughing, emotes, loudness, its swing…
+          </span>
+        </Row>
+        <Row
+          label="One model"
+          formula={`m = tree₁ + tree₂ + … + tree${subscript(MODEL_TREES)}`}
+        >
+          <span className="font-sans">
+            each tree asks a few yes/no questions
+          </span>
+        </Row>
+        <Row
+          label="Score"
+          formula={`score = (m₁ + … + m${subscript(MODEL_RUNS)}) ÷ ${MODEL_RUNS}`}
+        >
+          {score !== null ? (
+            <span>clip 1 = {fixed(score)}</span>
+          ) : (
+            <span className="font-sans">{MODEL_RUNS} runs averaged</span>
+          )}
+        </Row>
+      </div>
+      <p className="text-2xs text-ink-tertiary">
+        No rules on top: they made the model slightly worse.
+      </p>
+    </div>
+  );
+}
+
+const SUBSCRIPTS = "₀₁₂₃₄₅₆₇₈₉";
+
+/** 200 → "₂₀₀". */
+function subscript(n: number): string {
+  return String(n).replace(/\d/g, (d) => SUBSCRIPTS[Number(d)]);
+}
+
+/** What the app's model learns from and leans on, the same for every stream. */
+function ModelCard() {
+  return (
+    <div
+      className="flex flex-col gap-3 rounded-large bg-surface-panel p-4 sm:p-5"
+      data-testid="model-card"
+    >
+      <p className="text-label font-semibold text-ink-primary">
+        What the model learned from
+      </p>
+      <dl className="grid gap-3 text-sm sm:grid-cols-3">
+        <div className="flex flex-col gap-1">
+          <dt className="font-medium text-ink-primary">Examples</dt>
+          <dd className="text-ink-secondary">
+            Pieces viewers clipped count as good. Not every great moment gets
+            clipped, so the examples are noisy.
+          </dd>
+        </div>
+        <div className="flex flex-col gap-1">
+          <dt className="font-medium text-ink-primary">Streams</dt>
+          <dd className="text-ink-secondary">
+            Streams from 4 big streamers. A 5th was kept out for the final test.
+          </dd>
+        </div>
+        <div className="flex flex-col gap-1">
+          <dt className="font-medium text-ink-primary">Leans on most</dt>
+          <dd>
+            <ol
+              className="flex list-decimal flex-col gap-0.5 pl-5 text-ink-secondary marker:text-ink-tertiary"
+              data-testid="strongest-signals"
+            >
+              {STRONGEST_SIGNALS.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ol>
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+/** The plot's right edge: every interval in `MODEL_ROWS` ends below it. */
+const PLOT_MAX = 0.6;
+const PLOT_TICKS = [0, 0.2, 0.4, 0.6];
+const PLOT_ROW =
+  "grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-x-3 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)_2.5rem]";
+
+function at(fraction: number): string {
+  return `${(Math.min(Math.max(fraction, 0), PLOT_MAX) / PLOT_MAX) * 100}%`;
+}
+
+/** Biggest clips found per scorer: a dot at the mean, a line across its 95% range. */
+function RangePlot() {
+  return (
+    <figure className="flex flex-col gap-2" data-testid="model-plot">
+      <figcaption className="text-2xs text-ink-secondary">
+        Biggest clips found, with the range it could plausibly be
+      </figcaption>
+      <div className="flex flex-col gap-1.5">
+        {MODEL_ROWS.map((row) => {
+          const app = row.role === "app";
+          const { mean, ciLow, ciHigh } = row.topClips;
+          const label = `${row.name}: ${wholePercent(mean)}%, range ${wholePercent(ciLow)}–${wholePercent(ciHigh)}%`;
+          return (
+            <div
+              key={row.key}
+              className={PLOT_ROW}
+              role="img"
+              aria-label={label}
+              title={label}
+            >
+              <span
+                aria-hidden="true"
+                className={`col-span-2 truncate text-2xs sm:col-span-1 ${app ? "font-semibold text-ink-primary" : "text-ink-secondary"}`}
+              >
+                {row.name}
+              </span>
+              <span aria-hidden="true" className="relative h-4">
+                <span
+                  className={`absolute top-1/2 h-0.5 -translate-y-1/2 rounded-full ${app ? "bg-accent" : "bg-ink-tertiary/60"}`}
+                  style={{
+                    left: at(ciLow),
+                    width: `calc(${at(ciHigh)} - ${at(ciLow)})`,
+                  }}
+                />
+                <span
+                  className={`absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-surface-panel ${app ? "bg-accent" : "bg-ink-secondary"}`}
+                  style={{ left: at(mean) }}
+                />
+              </span>
+              <span
+                aria-hidden="true"
+                className="text-right text-2xs text-ink-primary tabular-nums"
+              >
+                {wholePercent(mean)}%
+              </span>
+            </div>
+          );
+        })}
+        <div aria-hidden="true" className={PLOT_ROW}>
+          <span className="max-sm:hidden" />
+          <span className="relative h-4 border-t border-border-subtle text-2xs text-ink-tertiary tabular-nums">
+            {PLOT_TICKS.map((t) => (
+              <span
+                key={t}
+                className={`absolute top-0.5 ${t === 0 ? "" : t === PLOT_MAX ? "-translate-x-full" : "-translate-x-1/2"}`}
+                style={{ left: at(t) }}
+              >
+                {wholePercent(t)}%
+              </span>
+            ))}
+          </span>
+          <span />
+        </div>
+      </div>
+    </figure>
+  );
+}
+
 export function UnderTheHood({
   explanation,
 }: {
@@ -153,14 +339,16 @@ export function UnderTheHood({
     explanation && first && first.peakIndex !== null
       ? pieceMath(explanation.trace, first.peakIndex, explanation.durationS)
       : null;
-  // The walk needs the shipped kind of scorer (a sum of signals) and its saved numbers.
+  const trained = explanation?.trainedModel ?? false;
+  // The walk needs a sum-of-signals scorer (the fallback's kind) and its saved numbers.
   const walk =
     explanation &&
-    !explanation.trainedModel &&
+    !trained &&
     explanation.scoredFrom !== "random" &&
     hasSignals(math)
       ? math
       : null;
+  const modelScore = first ? (math?.base ?? first.rankScore) : null;
 
   return (
     <section aria-label="Under the hood" className="flex flex-col gap-4">
@@ -179,8 +367,14 @@ export function UnderTheHood({
       </Button>
 
       <div id={panelId} hidden={!open} className="flex flex-col gap-4">
+        {explanation && (
+          <p className="text-sm text-ink-secondary" data-testid="ranked-with">
+            This stream was ranked with {rankedWith(explanation)}.
+          </p>
+        )}
+        {trained && <ModelMath score={modelScore} />}
         {walk && explanation && <Walkthrough e={explanation} math={walk} />}
-        {!walk && (
+        {!trained && !walk && (
           <div className="flex flex-col gap-2 rounded-large bg-surface-panel p-4 sm:p-5">
             <p
               className="font-mono text-label text-ink-primary"
@@ -197,15 +391,21 @@ export function UnderTheHood({
           </div>
         )}
 
-        <div className="rounded-large bg-surface-panel p-4 sm:p-5">
+        <ModelCard />
+
+        <div className="flex flex-col gap-4 rounded-large bg-surface-panel p-4 sm:p-5">
+          <p className="text-2xs text-ink-secondary" data-testid="table-scope">
+            20 streams from 4 streamers, each scored by models that never saw
+            that streamer.
+          </p>
           <table className="w-full text-left" data-testid="model-table">
             <colgroup>
               <col />
-              <col className="w-[28%] sm:w-[22%]" />
+              <col className="w-[26%] sm:w-[20%]" />
               <col className="w-[24%] sm:w-[18%]" />
             </colgroup>
             <caption className="sr-only">
-              Scorers compared on held-out streams
+              Scorers compared on streams they never trained on
             </caption>
             <thead>
               <tr className="text-2xs text-ink-secondary">
@@ -228,11 +428,10 @@ export function UnderTheHood({
                       <span className="text-sm font-medium text-ink-primary">
                         {row.name}
                       </span>
-                      {/* Only while the rules ranked the stream shown; with the model (#47)
-                          they are the app's fallback. */}
-                      {row.appBasis && !explanation?.trainedModel && (
+                      {row.role === "app" && (
                         <Badge tone="accent">In the app</Badge>
                       )}
+                      {row.role === "fallback" && <Badge>Fallback</Badge>}
                     </span>
                     {row.how && (
                       <span className="block text-2xs text-ink-secondary">
@@ -250,7 +449,7 @@ export function UnderTheHood({
               ))}
             </tbody>
           </table>
-          <dl className="mt-3 grid gap-2 text-2xs text-ink-secondary sm:grid-cols-2">
+          <dl className="grid gap-2 text-2xs text-ink-secondary sm:grid-cols-2">
             <div>
               <dt className="font-medium text-ink-primary">
                 Top-10 picks viewers also clipped
@@ -264,30 +463,19 @@ export function UnderTheHood({
               <dd>Share of the 5 most-watched clips found.</dd>
             </div>
           </dl>
-          <p
-            className="mt-3 text-2xs text-ink-secondary"
-            data-testid="table-gap"
-          >
+          <p className="text-2xs text-ink-secondary" data-testid="table-gap">
             Even random picks often match, so biggest clips shows the real gap.
           </p>
-          <p
-            className="mt-3 text-2xs text-ink-secondary"
-            data-testid="model-why"
-          >
-            Logistic regression leads here, but five streams from one streamer
-            is little data.
+          <RangePlot />
+          <p className="text-sm text-ink-secondary" data-testid="model-why">
+            The model led on all 4 streamers, but it was picked on these same
+            streams, and one streamer gave much of its lead.
+          </p>
+          <p className="text-sm text-ink-primary" data-testid="held-out">
+            In the final test, on the 5th streamer, the fallback found more of
+            the biggest clips than the model. So the model isn’t proven better.
           </p>
         </div>
-
-        <p className="text-sm text-ink-secondary" data-testid="model-now">
-          {
-            "In a larger test (20 streams from 4 streamers), LightGBM averaged over 5 runs found 45% of the biggest clips, against 26% for chat + loudness with the app's rules."
-          }
-          {explanation?.trainedModel && " The app ranked this stream with it."}
-          {
-            " On one more streamer, kept for a final test, the rules found more, so the model isn't proven better."
-          }
-        </p>
       </div>
     </section>
   );
