@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiRequestError } from "@/lib/api/errors";
 import {
@@ -177,18 +177,87 @@ describe("createMockClient", () => {
     });
     expect(plain.job.job_id).toBe(fresh.job.job_id);
 
-    // The flag on POST /jobs always creates another one.
-    const forced = await client.createJob({
+    const reused = await client.createJob({
       vod: "9000000011",
       video_path: "/videos/vod.mp4",
       reanalyze: true,
     });
-    expect(forced.created).toBe(true);
-    expect(forced.job.job_id).not.toBe(fresh.job.job_id);
+    expect(reused).toEqual({ job: fresh.job, created: false });
     await expect(client.reanalyzeJob("job_missing")).rejects.toMatchObject({
       status: 404,
       error: { code: "job_not_found" },
     });
+  });
+
+  it("deduplicates flagged creates until the job finishes", async () => {
+    let now = T0;
+    const client = createMockClient(() => now);
+    const request = { vod: "9000000001", reanalyze: true };
+    const [first, duplicate] = await Promise.all([
+      client.createJob(request),
+      client.createJob({
+        ...request,
+        vod: "https://www.twitch.tv/videos/9000000001",
+      }),
+    ]);
+    expect(first.created).toBe(true);
+    expect(duplicate).toEqual({ job: first.job, created: false });
+    expect(first.job.state).toBe("queued");
+
+    now += MOCK_STEP_MS;
+    const running = await client.createJob(request);
+    expect(running.created).toBe(false);
+    expect(running.job).toMatchObject({
+      job_id: first.job.job_id,
+      state: "running",
+    });
+    await client.createJob({ vod: "9000000002" });
+    expect(await client.getJobCounts()).toEqual({ running: 1, queued: 1 });
+
+    now += 60_000;
+    expect((await client.getJob(first.job.job_id)).state).toBe("done");
+    expect(await client.getJobCounts()).toEqual({ running: 0, queued: 0 });
+    const fresh = await client.createJob(request);
+    expect(fresh.created).toBe(true);
+    expect(fresh.job.job_id).not.toBe(first.job.job_id);
+  });
+
+  it("shows the running copy of a legacy duplicate and counts both jobs", async () => {
+    const first = { ...stored("9000000001"), job_id: "job_first" };
+    const duplicate = { ...first, job_id: "job_duplicate", created_ms: T0 + 1 };
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: () =>
+          JSON.stringify({
+            jobs: { job_first: first, job_duplicate: duplicate },
+          }),
+      },
+    });
+    try {
+      let now = T0 + MOCK_STEP_MS;
+      const client = createMockClient(() => now);
+      expect((await client.listJobs()).items).toMatchObject([
+        { job_id: first.job_id, state: "running" },
+      ]);
+      expect(await client.getJobCounts()).toEqual({ running: 1, queued: 1 });
+      const reused = await client.createJob({
+        vod: first.video_id,
+        reanalyze: true,
+      });
+      expect(reused.created).toBe(false);
+      expect(reused.job.job_id).toBe(first.job_id);
+
+      now = T0 + 10 * MOCK_STEP_MS;
+      expect(await client.getJobStatuses([first.job_id])).toMatchObject([
+        {
+          job_id: first.job_id,
+          state: "done",
+          library_row_job_id: duplicate.job_id,
+        },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("retries a failed analysis instead of reusing it", async () => {
