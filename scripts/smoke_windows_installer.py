@@ -84,7 +84,7 @@ def _wait_ready(
     api_port: int,
     timeout_s: float,
     logs_dir: Path,
-) -> tuple[str, dict[str, object]]:
+) -> str:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if launcher.poll() is not None:
@@ -95,17 +95,18 @@ def _wait_ready(
         try:
             api_status, api_headers, api_body = _http_get(api_port, "/api/v1/health")
             web_status, web_headers, web_body = _http_get(web_port, "/runtime-config.js")
-            if api_status == 200 and web_status == 200:
+            if api_status == 401 and web_status == 200:
                 payload = json.loads(api_body.decode("utf-8"))
                 marker = api_headers.get("x-autoclipper-instance", "")
                 web_marker = web_headers.get("x-autoclipper-instance", "")
                 if (
-                    payload.get("status") == "ok"
+                    payload.get("error", {}).get("code") == "desktop_session_required"
                     and marker
                     and marker == web_marker
                     and f"http://127.0.0.1:{api_port}" in web_body.decode("utf-8")
+                    and b'"desktopSession":true' in web_body
                 ):
-                    return marker, payload
+                    return marker
         except OSError:
             pass
         time.sleep(0.5)
@@ -121,7 +122,6 @@ UNINSTALL_KEY = (
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
     r"\{8F5E3B7A-4C91-4E2A-9B3E-7D6A1F2C8E40}_is1"
 )
-DESKTOP_KEYS_FIX = r"%LOCALAPPDATA%\AutoClipper\.env"
 
 
 def _python_registry_entries_under(folder: Path) -> list[str]:
@@ -447,32 +447,22 @@ def run_smoke_test(
         proc = subprocess.Popen(launcher_cmd, env=env)
         server_pids: list[int] = []
         try:
-            marker, health = _wait_ready(
+            marker = _wait_ready(
                 proc,
                 web_port=web_port,
                 api_port=api_port,
                 timeout_s=timeout_s,
                 logs_dir=logs_dir,
             )
-            if health.get("job_runner") != "pipeline":
-                raise RuntimeError(f"Expected pipeline job_runner, got {health!r}")
-            print(f"Servers ready (instance={marker}, runner={health.get('job_runner')}).")
+            print(f"Servers ready (instance={marker}).")
 
-            # 3. Verify preflight endpoint answers even when external tools aren't installed yet.
-            preflight_status, _, preflight_body = _http_get(api_port, "/api/v1/preflight")
-            preflight_json = json.loads(preflight_body.decode("utf-8"))
-            if preflight_status != 200 or not isinstance(preflight_json.get("checks"), list):
-                raise RuntimeError(
-                    f"Unexpected /api/v1/preflight ({preflight_status}): {preflight_body!r}"
-                )
-            # The app's setup help names its settings file, not developer commands.
-            keys_check = next(
-                (c for c in preflight_json["checks"] if c.get("name") == "twitch_credentials"), {}
-            )
-            if keys_check.get("status") != "ok" and DESKTOP_KEYS_FIX not in str(
-                keys_check.get("fix")
-            ):
-                raise RuntimeError(f"Expected the desktop keys fix, got {keys_check!r}")
+            # 3. A process outside the app window can't read the library or setup checks.
+            for path in ("/api/v1/jobs", "/api/v1/preflight"):
+                status, _, body = _http_get(api_port, path)
+                if status != 401 or b"desktop_session_required" not in body:
+                    raise RuntimeError(
+                        f"Expected 401 desktop_session_required for {path}, got {status}"
+                    )
 
             # 4. Verify Host header enforcement (421 on rebound Host).
             rebound_status, _, rebound_body = _http_get(

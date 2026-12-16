@@ -10,19 +10,25 @@ import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
 
 from autoclipper.analysis import AnalysisResult
 from autoclipper.api.channels import HelixFactory, register_channel_routes
+from autoclipper.api.desktop_session import (
+    BOOTSTRAP_PATH,
+    PROOF_HEADER,
+    SESSION_COOKIE,
+    DesktopSession,
+)
 from autoclipper.api.origins import OriginCheck, origin_forbidden
 from autoclipper.api.service import ApiException, MockService
 from autoclipper.api.tools import ToolSetupManager, create_tools_router
@@ -193,6 +199,7 @@ def create_app(
     tool_setup: ToolSetupManager | None = None,
     allowed_hosts: Sequence[str] = (),
     instance_id: str | None = None,
+    desktop_session_token: SecretStr | None = None,
 ) -> FastAPI:
     """Build the API around `service`; closing the app stops its workers.
 
@@ -200,6 +207,7 @@ def create_app(
     another ``Host`` header fail with ``421 host_not_allowed`` (§ 9.4); empty accepts any host.
     `instance_id` is echoed in an ``X-AutoClipper-Instance`` header on every response, so a
     launcher can tell its own server from another program on the same port.
+    Desktop authentication is enabled only when `desktop_session_token` is set.
     """
     close_channels: Callable[[], None] | None = None
     active_tool_setup = ToolSetupManager() if tool_setup is None else tool_setup
@@ -235,12 +243,80 @@ def create_app(
             log.error("unhandled API error: %r", exc, exc_info=exc)
             return _error(500, ApiError(code="internal_error", message=_INTERNAL))
 
+    if desktop_session_token is not None:
+        session = DesktopSession(desktop_session_token, cors_origins)
+
+        def unauthorized() -> JSONResponse:
+            return _error(
+                401,
+                ApiError(
+                    code="desktop_session_required", message="Open AutoClipper from its launcher."
+                ),
+                {"WWW-Authenticate": "Bearer", **_NO_STORE},
+            )
+
+        @app.middleware("http")
+        async def _check_desktop_session(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
+            path = request.scope["path"]
+            if path != API_PREFIX and not path.startswith(API_PREFIX + "/"):
+                return await call_next(request)
+            if not session.valid_bearer(request):
+                if not session.valid_cookie(request):
+                    response = unauthorized()
+                    if path == f"{API_PREFIX}/health" and request.method == "GET":
+                        proof = session.readiness_proof(request)
+                        if proof is not None:
+                            response.headers[PROOF_HEADER] = proof
+                    return response
+                if not session.allows_cookie_request(request):
+                    return origin_forbidden(
+                        "This request must come from the AutoClipper app window."
+                    )
+            response = await call_next(request)
+            response.headers.update(_NO_STORE)
+            return response
+
+        @app.post(BOOTSTRAP_PATH, include_in_schema=False)
+        async def bootstrap_desktop_session(request: Request) -> Response:
+            # The private launcher HTML submits a top-level form from a file origin.
+            # Its one-use ticket grants access, and the redirect must go to our web app.
+            if request.headers.get("origin") not in {None, "null"}:
+                return origin_forbidden("Open AutoClipper from its launcher.")
+            if request.headers.get("content-type") != "application/x-www-form-urlencoded":
+                return unauthorized()
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 512:
+                    return unauthorized()
+                body.extend(chunk)
+            form = parse_qs(body.decode("ascii", errors="replace"), keep_blank_values=True)
+            tickets = form.get("ticket", [])
+            destinations = form.get("destination", [])
+            if len(tickets) != 1 or len(destinations) != 1:
+                return unauthorized()
+            destination = destinations[0]
+            if destination not in cors_origins:
+                return unauthorized()
+            cookie = session.redeem(tickets[0])
+            if cookie is None:
+                return unauthorized()
+            response = RedirectResponse(destination + "/", status_code=303, headers=_NO_STORE)
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.set_cookie(
+                SESSION_COOKIE, cookie, path=API_PREFIX, httponly=True, samesite="strict"
+            )
+            return response
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cors_origins),
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type"],
-        allow_credentials=False,
+        allow_headers=["Content-Type", "Authorization"]
+        if desktop_session_token is not None
+        else ["Content-Type"],
+        allow_credentials=desktop_session_token is not None,
         expose_headers=["Location", "Content-Disposition"],
     )
 
