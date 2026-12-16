@@ -51,14 +51,13 @@ namespace AutoClipper.Launcher
         /// </summary>
         public static BrowserSession Open(
             IList<string> browsers,
-            string webUrl,
+            Func<string> writeHandoff,
             string profileDir,
             string statePath,
             int windowTimeoutMs,
             Func<bool> cancelled,
             Action<string> log)
         {
-            string arguments = LauncherLogic.BuildAppModeArguments(webUrl, profileDir);
             foreach (string exe in browsers)
             {
                 if (cancelled())
@@ -66,6 +65,8 @@ namespace AutoClipper.Launcher
                     return null;
                 }
                 EndStaleProfileBrowsers(profileDir, statePath, browsers, log);
+                string handoffUrl = new Uri(writeHandoff()).AbsoluteUri;
+                string arguments = LauncherLogic.BuildAppModeArguments(handoffUrl, profileDir);
                 bool requireChromium = IsChromiumBinary(exe);
                 ChildProcess proc;
                 try

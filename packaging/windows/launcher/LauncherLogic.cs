@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -25,6 +26,73 @@ namespace AutoClipper.Launcher
         public string BrowserPath = null;
         public bool NoBrowser = false;
         public bool Repair = false;
+    }
+
+    /// <summary>Secrets for one server pair, with a fresh browser ticket at each window launch.</summary>
+    public sealed class DesktopLaunchSession
+    {
+        public const string TokenVariable = "AUTOCLIPPER_DESKTOP_SESSION_TOKEN";
+        public const string ChallengeHeader = "X-AutoClipper-Readiness-Challenge";
+        public const string ProofHeader = "X-AutoClipper-Readiness-Proof";
+
+        private readonly object _handoffLock = new object();
+        private readonly string _apiOrigin;
+        private readonly string _webOrigin;
+        private readonly string _handoffPath;
+
+        public readonly string Token = LauncherLogic.GenerateHexSalt(32);
+
+        public DesktopLaunchSession(string apiOrigin, string webOrigin, string handoffPath)
+        {
+            _apiOrigin = apiOrigin;
+            _webOrigin = webOrigin;
+            _handoffPath = handoffPath;
+        }
+
+        // Keep the signing inputs in sync with autoclipper.api.desktop_session.
+        public static string Sign(string token, string message)
+        {
+            using (HMACSHA256 hmac = new HMACSHA256(Encoding.UTF8.GetBytes(token)))
+            {
+                byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(message));
+                return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        public string ReadinessProof(string challenge)
+        {
+            return Sign(Token, "readiness:" + challenge);
+        }
+
+        public string WriteHandoff()
+        {
+            lock (_handoffLock)
+            {
+                long expiry = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 90;
+                string payload = expiry.ToString(CultureInfo.InvariantCulture) + "." + LauncherLogic.GenerateHexSalt(16);
+                string ticket = payload + "." + Sign(Token, "bootstrap:" + payload);
+                LauncherLogic.EnsureProtectedDirectory(Path.GetDirectoryName(_handoffPath));
+                // The browser navigates by posting a top-level form. Only the file path ends up
+                // on its command line, and nothing sensitive is in the HTTP URL or referrer.
+                string html = "<!doctype html><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">"
+                    + "<title>Opening AutoClipper</title>"
+                    + "<form method=\"post\" action=\"" + _apiOrigin + "/desktop-session\">"
+                    + "<input type=\"hidden\" name=\"ticket\" value=\"" + ticket + "\">"
+                    + "<input type=\"hidden\" name=\"destination\" value=\"" + _webOrigin + "\">"
+                    + "<noscript><button>Open AutoClipper</button></noscript></form>"
+                    + "<script>document.forms[0].submit()</script>";
+                LauncherLogic.WriteProtectedFileAtomic(_handoffPath, html);
+                return _handoffPath;
+            }
+        }
+
+        public void DeleteHandoff()
+        {
+            lock (_handoffLock)
+            {
+                try { File.Delete(_handoffPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
     }
 
     /// <summary>Where browsers are looked for; tests pass fake folders and registry values.</summary>
@@ -641,6 +709,11 @@ namespace AutoClipper.Launcher
         public static string BrowserStatePath(string localAppData, string instanceKey)
         {
             return Path.Combine(localAppData, "AutoClipper", "state", "browser-" + instanceKey + ".txt");
+        }
+
+        public static string DesktopHandoffPath(string localAppData, string instanceKey)
+        {
+            return Path.Combine(localAppData, "AutoClipper", "state", "desktop-" + instanceKey + ".html");
         }
 
         /// <summary>Replace the file's DACL with one that grants only the current user.</summary>
@@ -1526,6 +1599,12 @@ namespace AutoClipper.Launcher
                 }
             }
             return false;
+        }
+
+        internal static ProcessStartInfo BuildBrowserHandoffStartInfo(string browserExe, string handoffPath)
+        {
+            string handoffUrl = new Uri(handoffPath, UriKind.Absolute).AbsoluteUri;
+            return new ProcessStartInfo(browserExe, QuoteArg(handoffUrl)) { UseShellExecute = false };
         }
 
         public static string QuoteArg(string arg)

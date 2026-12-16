@@ -13,6 +13,7 @@ import {
   isMockMode,
   isSampleMode,
   resolveApiOrigin,
+  usesDesktopSession,
   type ApiClientConfig,
   type ApiMode,
   type RuntimeApiConfig,
@@ -162,7 +163,14 @@ export function createApiClient(
   fetchImpl?: typeof fetch,
 ): ApiClient {
   const origin = resolveApiOrigin(config);
-  if (origin !== null) return createHttpClient(origin, fetchImpl);
+  if (origin !== null) {
+    return createHttpClient(
+      origin,
+      fetchImpl,
+      undefined,
+      usesDesktopSession(config),
+    );
+  }
   if (isDesktopConfigMissing(config)) return createDesktopConfigErrorClient();
   return apiMode(config) === "sample"
     ? createLazyClient(() =>

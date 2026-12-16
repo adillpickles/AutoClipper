@@ -94,6 +94,31 @@ namespace AutoClipper.Launcher
             public int dwThreadId;
         }
 
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int AssocQueryStringW(
+            uint flags, uint kind, string association, string verb, StringBuilder value, ref uint length);
+
+        /// <summary>Resolve the current user's browser for HTTP URLs.</summary>
+        public static string GetDefaultBrowserExecutable()
+        {
+            const uint notTruncate = 0x20; // ASSOCF_NOTRUNCATE
+            const uint isProtocol = 0x1000; // ASSOCF_IS_PROTOCOL
+            const uint executable = 2; // ASSOCSTR_EXECUTABLE
+            const int bufferSizeReturned = 1; // S_FALSE
+            uint length = 0;
+            int result = AssocQueryStringW(isProtocol, executable, "http", null, null, ref length);
+            if (result == bufferSizeReturned && length > 1)
+            {
+                StringBuilder path = new StringBuilder((int)length);
+                result = AssocQueryStringW(isProtocol | notTruncate, executable, "http", null, path, ref length);
+                if (result == 0 && path.Length > 0)
+                {
+                    return path.ToString();
+                }
+            }
+            throw new InvalidOperationException("Couldn't find the default browser for HTTP URLs.");
+        }
+
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(
             IntPtr hwnd,

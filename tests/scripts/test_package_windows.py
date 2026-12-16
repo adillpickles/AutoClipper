@@ -615,6 +615,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -637,6 +638,8 @@ public static class StubServer {
         int port = 0;
         string instanceId =
             Environment.GetEnvironmentVariable("AUTOCLIPPER_RUNTIME_INSTANCE_ID") ?? "";
+        string sessionToken =
+            Environment.GetEnvironmentVariable("AUTOCLIPPER_DESKTOP_SESSION_TOKEN");
         string portEnv = Environment.GetEnvironmentVariable("PORT");
         if (!string.IsNullOrEmpty(portEnv)) {
             port = int.Parse(portEnv);
@@ -654,11 +657,30 @@ public static class StubServer {
             using (TcpClient client = listener.AcceptTcpClient())
             using (NetworkStream stream = client.GetStream()) {
                 byte[] buf = new byte[4096];
-                try { stream.Read(buf, 0, buf.Length); } catch { }
+                int read = 0;
+                try { read = stream.Read(buf, 0, buf.Length); } catch { }
+                string proofHeader = "";
+                if (!string.IsNullOrEmpty(sessionToken)) {
+                    foreach (string line in Encoding.ASCII.GetString(buf, 0, read).Split('\n')) {
+                        const string prefix = "X-AutoClipper-Readiness-Challenge: ";
+                        if (!line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                        string challenge = line.Substring(prefix.Length).Trim();
+                        byte[] key = Encoding.UTF8.GetBytes(sessionToken);
+                        using (HMACSHA256 mac = new HMACSHA256(key)) {
+                            byte[] message = Encoding.UTF8.GetBytes("readiness:" + challenge);
+                            byte[] proof = mac.ComputeHash(message);
+                            proofHeader = "X-AutoClipper-Readiness-Proof: "
+                                + BitConverter.ToString(proof).Replace("-", "").ToLowerInvariant()
+                                + "\r\n";
+                        }
+                    }
+                }
                 string body = "{\"status\":\"ok\"}\n";
-                string resp = "HTTP/1.1 200 OK\r\n"
+                string status = string.IsNullOrEmpty(sessionToken) ? "200 OK" : "401 Unauthorized";
+                string resp = "HTTP/1.1 " + status + "\r\n"
                     + "Content-Type: application/json\r\n"
                     + "X-AutoClipper-Instance: " + instanceId + "\r\n"
+                    + proofHeader
                     + "Content-Length: " + body.Length + "\r\n"
                     + "Connection: close\r\n\r\n"
                     + body;
@@ -1528,7 +1550,13 @@ public static class FailOnceWeb {
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse()) {
                         if ((int)resp.StatusCode == 200) break;
                     }
-                } catch {
+                } catch (WebException ex) {
+                    HttpWebResponse resp = ex.Response as HttpWebResponse;
+                    if (resp != null) {
+                        using (resp) {
+                            if (resp.StatusCode == HttpStatusCode.Unauthorized) break;
+                        }
+                    }
                     Thread.Sleep(50);
                 }
             }

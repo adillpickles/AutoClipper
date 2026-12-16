@@ -58,6 +58,32 @@ describe("HTTP API client", () => {
     expect(url).toBe("http://127.0.0.1:8000/api/v1/health");
     expect(new Headers(init?.headers).has("Content-Type")).toBe(false);
     expect(init?.cache).toBe("no-store");
+    expect(init?.credentials).toBeUndefined();
+  });
+
+  it("sends cookies to the configured desktop API only", async () => {
+    vi.stubGlobal("window", {
+      __AUTOCLIPPER_RUNTIME_CONFIG__: {
+        apiOrigin: "http://127.0.0.1:47301",
+        apiMode: "http",
+        desktopSession: true,
+      },
+    });
+    try {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () => jsonResponse({ status: "ok" }));
+      await createApiClient(undefined, fetchMock).getHealth();
+      expect(fetchMock.mock.calls[0][1]?.credentials).toBe("include");
+
+      await createApiClient(
+        { origin: "http://127.0.0.1:8000" },
+        fetchMock,
+      ).getHealth();
+      expect(fetchMock.mock.calls[1][1]?.credentials).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("calls GET /preflight with no-store caching", async () => {
@@ -516,6 +542,7 @@ describe("HTTP API client", () => {
       responseText = "";
       sent: unknown = null;
       aborted = false;
+      withCredentials = false;
       upload: { onprogress: ((e: ProgressEvent) => void) | null } = {
         onprogress: null,
       };
@@ -551,6 +578,7 @@ describe("HTTP API client", () => {
         instances.push(xhr);
         return xhr as unknown as XMLHttpRequest;
       },
+      true,
     );
 
     const file = new File(["video-bytes"], "my vod.mp4", { type: "video/mp4" });
@@ -561,6 +589,7 @@ describe("HTTP API client", () => {
 
     const xhr = instances[0];
     expect(xhr.method).toBe("POST");
+    expect(xhr.withCredentials).toBe(true);
     expect(xhr.url).toBe(
       "http://127.0.0.1:8000/api/v1/uploads?filename=my%20vod.mp4",
     );
