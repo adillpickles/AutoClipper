@@ -459,6 +459,15 @@ class HelixClient:
 
     # --- Endpoints ----------------------------------------------------------------------------
 
+    def check_credentials(self) -> None:
+        """Ask Twitch for an app access token, to check that the credentials work.
+
+        Raises:
+            TwitchAuthError: Twitch rejected the Client ID or secret.
+            TwitchAPIError: Twitch couldn't be reached or answered unexpectedly.
+        """
+        self._token = self._fetch_token()
+
     def get_users(self, logins: Iterable[str]) -> list[Broadcaster]:
         """Resolve channel logins with Get Users, in the order given (duplicates dropped).
 

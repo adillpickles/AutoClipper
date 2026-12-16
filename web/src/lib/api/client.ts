@@ -44,6 +44,7 @@ import type {
   ListJobsParams,
   PreflightReport,
   ProfileSettings,
+  SaveTwitchKeysRequest,
   ToolSetupRequest,
   ToolSetupStatus,
   UpdateProfilesRequest,
@@ -68,6 +69,11 @@ export interface ApiClient {
   getSettings(): Promise<AppSettings>;
   /** `PUT /settings`: set or clear the output folder (422 `invalid_output_folder`). */
   updateSettings(request: UpdateSettingsRequest): Promise<AppSettings>;
+  /**
+   * `PUT /settings/twitch`: check the Twitch keys with Twitch and save them, then return fresh
+   * setup checks (§ 9.11; 422 `twitch_keys_rejected`, 502 `upstream_unavailable`).
+   */
+  saveTwitchKeys(request: SaveTwitchKeysRequest): Promise<PreflightReport>;
   /** `GET /profiles`: the saved job option profiles, or the built-ins (§ 9.10). */
   getProfiles(): Promise<ProfileSettings>;
   /** `PUT /profiles`: replace the profiles (422 `invalid_profiles` names the broken rule). */

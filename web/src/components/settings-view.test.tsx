@@ -47,6 +47,8 @@ vi.mock("@/lib/api/client", async () => {
       getProfiles: state.getProfiles,
       updateProfiles: state.updateProfiles,
       getHealth: state.getHealth,
+      // Settings → Twitch keys (#355) asks whether keys are set.
+      getPreflight: async () => ({ status: "ok", checks: [] }),
     }),
   };
 });
@@ -195,6 +197,7 @@ describe("SettingsView: loading", () => {
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
       ["Profiles", "#profiles"],
       ["Output folder", "#output-folder"],
+      ["Twitch keys", "#twitch-keys"],
       ["Help", "#help"],
     ]);
     // Each link's target is on the page.
@@ -205,10 +208,10 @@ describe("SettingsView: loading", () => {
     }
     expect(links[0].getAttribute("aria-current")).toBe("true");
 
-    fireEvent.click(links[2]);
+    fireEvent.click(links[3]);
     expect(scrolled).toHaveBeenCalledTimes(1);
     expect(scrolled.mock.contexts[0]).toBe(document.getElementById("help"));
-    expect(links[2].getAttribute("aria-current")).toBe("true");
+    expect(links[3].getAttribute("aria-current")).toBe("true");
     expect(links[0].getAttribute("aria-current")).toBeNull();
     expect(document.activeElement).toBe(document.getElementById("help"));
   });
@@ -249,7 +252,7 @@ describe("SettingsView: loading", () => {
       within(nav)
         .getAllByRole("link")
         .map((l) => l.textContent),
-    ).toEqual(["Output folder", "Help"]);
+    ).toEqual(["Output folder", "Twitch keys", "Help"]);
   });
 });
 

@@ -9,6 +9,8 @@ import {
   type UnsavedProfiles,
 } from "@/components/settings/profile-autosave";
 import { ProfilesSection } from "@/components/settings/profiles-section";
+import { TwitchKeysSection } from "@/components/settings/twitch-keys-section";
+import { TWITCH_KEYS_SETTINGS_ID } from "@/components/setup/credentials-help";
 import {
   SettingsNav,
   type SettingsGroup,
@@ -24,6 +26,7 @@ import {
   requestErrorMessage,
 } from "@/lib/api/client";
 import type { AppSettings, ProfileSettings } from "@/lib/api/types";
+import { onboardingAvailable } from "@/lib/onboarding";
 import {
   DEFAULT_PROFILE_SETTINGS,
   profileForServer,
@@ -43,6 +46,8 @@ type Load =
       /** Edits the last visit to Settings couldn't save. */
       unsaved: UnsavedProfiles | null;
       capabilities: ServerCapabilities;
+      /** The server runs real analyses, so the welcome screen (#355) can open. */
+      welcome: boolean;
     };
 
 /** A server older than 1.2 doesn't have `/profiles`. */
@@ -109,6 +114,10 @@ function SettingsSkeleton() {
 
 const PROFILES: SettingsGroup = { id: "profiles", label: "Profiles" };
 const FOLDER: SettingsGroup = { id: "output-folder", label: "Output folder" };
+const TWITCH: SettingsGroup = {
+  id: TWITCH_KEYS_SETTINGS_ID,
+  label: "Twitch keys",
+};
 const HELP: SettingsGroup = { id: "help", label: "Help" };
 
 /** A group's place on the page: the target of its link, clear of the sticky top bar. */
@@ -122,6 +131,7 @@ const GROUP_CLASS = "scroll-mt-16 outline-none";
  */
 export function SettingsView() {
   const sample = isSampleMode();
+  const keys = !sample && !isMockMode();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
 
@@ -152,6 +162,7 @@ export function SettingsView() {
             settings: editableProfiles(unsaved.settings, capabilities),
           },
           capabilities,
+          welcome: onboardingAvailable(health),
         });
       })
       .catch((reason: unknown) => {
@@ -196,6 +207,8 @@ export function SettingsView() {
               ...(load.profiles ? [PROFILES] : []),
               // The output folder needs the app on a PC: the sample leaves it out.
               ...(sample ? [] : [FOLDER]),
+              // The Twitch keys are saved on a server: not in the browser mock or the sample.
+              ...(keys ? [TWITCH] : []),
               HELP,
             ]}
           />
@@ -219,12 +232,21 @@ export function SettingsView() {
                 <OutputFolder initial={load.settings} mock={isMockMode()} />
               </div>
             )}
+            {keys && (
+              <div
+                id={TWITCH.id}
+                tabIndex={-1}
+                className={`${GROUP_CLASS} border-t border-border-subtle pt-8`}
+              >
+                <TwitchKeysSection />
+              </div>
+            )}
             <div
               id={HELP.id}
               tabIndex={-1}
               className={`${GROUP_CLASS} border-t border-border-subtle pt-8`}
             >
-              <HelpSection sample={sample} />
+              <HelpSection sample={sample} welcome={load.welcome} />
             </div>
           </div>
         </div>

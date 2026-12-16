@@ -13,11 +13,14 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from autoclipper.config import (
+    ENV_FILE,
     ConfigError,
     MissingSettingError,
     Settings,
     TwitchCredentials,
     get_settings,
+    save_env_values,
+    twitch_keys_in_environment,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -794,3 +797,46 @@ def test_default_tools_dir_follows_os_conventions(tmp_path: Path) -> None:
         default_tools_dir(platform="linux", env={}, home=home)
         == home / ".local" / "share" / "autoclipper" / "tools"
     )
+
+
+# --- Saving values to .env (#355) ----------------------------------------------------------
+
+
+def test_save_env_values_rewrites_and_appends_keeping_other_lines(tmp_path: Path) -> None:
+    # Bytes, so Windows doesn't turn each \r\n into \r\r\n.
+    (tmp_path / ".env").write_bytes(
+        b"# comment\r\nTWITCH_CLIENT_ID=old\r\nAUTOCLIPPER_LOG_LEVEL=debug\r\nTWITCH_CLIENT_ID=dup"
+    )
+    save_env_values({"TWITCH_CLIENT_ID": "new1", "TWITCH_CLIENT_SECRET": "sec2"}, ENV_FILE)
+
+    text = (tmp_path / ".env").read_bytes().decode("utf-8")
+    assert text == (
+        "# comment\r\nTWITCH_CLIENT_ID=new1\r\nAUTOCLIPPER_LOG_LEVEL=debug\r\n"
+        "TWITCH_CLIENT_SECRET=sec2\n"
+    )
+    settings = get_settings()
+    assert settings.twitch_client_id is not None
+    assert settings.twitch_client_id.get_secret_value() == "new1"
+    assert settings.log_level == "DEBUG"
+
+
+def test_save_env_values_creates_the_file(tmp_path: Path) -> None:
+    save_env_values({"TWITCH_CLIENT_ID": "abc"}, tmp_path / ".env")
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "TWITCH_CLIENT_ID=abc\n"
+    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+
+
+@pytest.mark.parametrize("value", ["", "a b", 'a"b', "a\nb", "a#b"])
+def test_save_env_values_refuses_values_that_need_quoting(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ValueError, match="TWITCH_CLIENT_ID") as excinfo:
+        save_env_values({"TWITCH_CLIENT_ID": value}, tmp_path / ".env")
+    assert value not in str(excinfo.value) or not value
+    assert not (tmp_path / ".env").exists()
+
+
+def test_twitch_keys_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert not twitch_keys_in_environment()
+    monkeypatch.setenv("TWITCH_CLIENT_SECRET", "  ")
+    assert not twitch_keys_in_environment()
+    monkeypatch.setenv("TWITCH_CLIENT_SECRET", FAKE_CLIENT_SECRET)
+    assert twitch_keys_in_environment()

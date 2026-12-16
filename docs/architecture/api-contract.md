@@ -49,6 +49,7 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `POST` | `/api/v1/uploads` | Stream an already-downloaded VOD video file to disk for a job (§ 3.1a) | `201` `VideoUpload` |
 | `GET` | `/api/v1/settings` | App settings: the output folder and the latest copy into it (§ 9.9) | `200` `AppSettings` |
 | `PUT` | `/api/v1/settings` | Set or clear the output folder finished renders are copied to (§ 9.9) | `200` `AppSettings` |
+| `PUT` | `/api/v1/settings/twitch` | Check the Twitch app's keys with Twitch, then save them and use them at once (§ 9.11) | `200` `PreflightReport` |
 | `GET` | `/api/v1/profiles` | Saved job option profiles, or the three built-ins (§ 9.10) | `200` `ProfileSettings` |
 | `PUT` | `/api/v1/profiles` | Replace the profiles (§ 9.10) | `200` `ProfileSettings` |
 | `GET` | `/api/v1/vods/lookup` | A VOD's title, channel, length and earlier analysis, before analyzing it (§ 3.10) | `200` `VodInfo` |
@@ -1687,7 +1688,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 404 | `media_not_found` | `/media/{media_id}` | `null` |
 | 404 | `channel_not_found` | `GET /channels/vods` | `null` |
 | 404 | `vod_unavailable` | `GET /vods/lookup` (Twitch has no viewable video with this ID; the same meaning as the job failure, § 3.5) | `null` |
-| 403 | `origin_not_allowed` | `POST /tools/setup`, `PUT /settings`, `PUT /profiles`, `POST /jobs/{job_id}/reanalyze` from a browser origin outside `AUTOCLIPPER_CORS_ORIGINS` | `null` |
+| 403 | `origin_not_allowed` | `POST /tools/setup`, `PUT /settings`, `PUT /settings/twitch`, `PUT /profiles`, `POST /jobs/{job_id}/reanalyze` from a browser origin outside `AUTOCLIPPER_CORS_ORIGINS` | `null` |
 | 405 | `method_not_allowed` | Known path, wrong method | `null` |
 | 409 | `job_not_done` | Result, media, framing, timeline, `POST /exports`, `POST /highlights` | `{ "state": "<job state>" }` |
 | 409 | `job_in_progress` | `DELETE /jobs/{job_id}` (a job of its Library row is `queued` or `running`, or one of their renders is `running`, § 3.8) | `null` |
@@ -1695,6 +1696,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 409 | `highlights_not_done` | Highlights file | `{ "state": "<highlights state>" }` |
 | 409 | `archive_empty` | ZIP download file (§ 7.6): no requested render has a finished file | `null` |
 | 409 | `media_unavailable` | `POST /exports`, `POST /highlights` | `{ "reason": "<MediaUnavailableReason>" }` |
+| 409 | `twitch_keys_in_environment` | `PUT /settings/twitch` (§ 9.11): a key is set in the server's environment, which would override the saved one | `null` |
 | 422 | `invalid_request` | Any body or query: malformed JSON, missing or unknown field, wrong type, invalid or unavailable enum value | `{ "fields": ["<field>", …] }` |
 | 422 | `invalid_channel` | `GET /channels/vods` | `null` |
 | 422 | `invalid_vod_link` | `POST /jobs`, `GET /vods/lookup` | `null` |
@@ -1705,13 +1707,15 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 422 | `invalid_video_path` | `POST /jobs` | `null` |
 | 422 | `invalid_video_upload` | `POST /uploads`, `POST /jobs` | `null` |
 | 422 | `invalid_output_folder` | `PUT /settings` (§ 9.9) | `{ "reason": "not_absolute" \| "not_a_directory" \| "not_creatable" \| "not_writable" }` |
+| 422 | `twitch_keys_rejected` | `PUT /settings/twitch` (§ 9.11) | `{ "reason": "format" \| "rejected" }` |
 | 422 | `invalid_export_bounds` | `POST /exports` | `{ "min_start_s": …, "max_end_s": …, "max_duration_s": … }` |
 | 422 | `invalid_highlights_bounds` | `POST /highlights` | `{ "segment_index": <int or null>, "max_duration_s": …, "max_total_duration_s": … }` |
 | 500 | `delete_failed` | `DELETE /jobs/{job_id}` (one or more files couldn't be removed from disk; record kept for retry) | `null` |
 | 500 | `upload_failed` | `POST /uploads` (disk I/O failure saving upload) | `null` |
+| 500 | `twitch_keys_not_saved` | `PUT /settings/twitch` (Twitch accepted the keys, but the settings file couldn't be written) | `null` |
 | 500 | `internal_error` | Any | `null` |
 | 502 | `twitch_auth_failed` | `GET /channels/vods`, `GET /vods/lookup` | `null` |
-| 502 | `upstream_unavailable` | `GET /channels/vods`, `GET /vods/lookup` (Twitch server, network or response error) | `null` |
+| 502 | `upstream_unavailable` | `GET /channels/vods`, `GET /vods/lookup`, `PUT /settings/twitch` (Twitch server, network or response error) | `null` |
 | 503 | `twitch_credentials_missing` | `GET /channels/vods`, `GET /vods/lookup` | `{ "missing": ["TWITCH_CLIENT_ID", …] }` |
 | 503 | `upstream_unavailable` | `GET /channels/vods`, `GET /vods/lookup` (Twitch rate limit exhausted) | `null` |
 
@@ -1826,7 +1830,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 | `label` | str | Short human-readable label for display |
 | `status` | `ok` \| `warn` \| `fail` | Readiness state for this check |
 | `message` | str | Short English status sentence safe for the UI |
-| `fix` | str \| null | Actionable fix (exact command or env var name) when `status` is `warn` or `fail`; `null` when `ok`. A server started with `serve --desktop` (the Windows app) gives app steps instead, such as "Add your Twitch keys to `%LOCALAPPDATA%\AutoClipper\.env`, then close and reopen AutoClipper.", and a plain one-line `message` for each item that isn't ready (tools set by hand through a path setting keep the developer text) |
+| `fix` | str \| null | Actionable fix (exact command or env var name) when `status` is `warn` or `fail`; `null` when `ok`. A server started with `serve --desktop` (the Windows app) gives app steps instead, such as "Add your Twitch keys in Settings > Twitch keys." (§ 9.11), and a plain one-line `message` for each item that isn't ready (tools set by hand through a path setting keep the developer text) |
 | `source` | str \| null (open enum) | Which copy is in use for external tool checks: `config`, `managed`, `path`, `mixed`, or `null` when missing or not applicable (never a local file path) |
 
 Example:
@@ -2028,6 +2032,21 @@ A fresh library has the three built-ins, with `clips` as the default; none has c
 | `highlights` | Highlights | highlights | `stacked` | `classic` | `true` | `auto` |
 
 **Rules.** The body's shape and types (unknown fields, a name that's blank or over 40 characters once trimmed, a bad ID or enum value, no profiles or more than 8) are `422 invalid_request`, and so is a `layout` or `caption_style` the server doesn't list (`details.fields` names it, e.g. `profiles.0.layout`), checked as for a job (§ 3.1). Then the list must keep every built-in (they can be edited, renamed included, but not deleted), mark exactly the built-ins `builtin`, have unique IDs, and name one of them as the default; otherwise `422 invalid_profiles` with `details.reason` one of `duplicate_profile_id`, `builtin_mismatch`, `builtin_profile_missing`, `unknown_default_profile`, and nothing is saved. Saved profiles that can't be read (a hand-edited database) are ignored and the built-ins come back. Saved profiles aren't checked against the server's lists again when read, so a profile saved before a layout went away still loads; the setup page shows the default layout for one the server no longer lists.
+
+### 9.11 Twitch keys
+
+`PUT /api/v1/settings/twitch` (#355) lets the app's first-run screen and Settings add or change the Twitch app's keys without editing `.env` or restarting.
+
+`SaveTwitchKeysRequest`:
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `client_id` | str (1–200 chars) | yes | The Twitch app's Client ID. Surrounding spaces are ignored |
+| `client_secret` | str (1–200 chars) | yes | The Twitch app's Client Secret. Surrounding spaces are ignored |
+
+The server first asks Twitch for an app access token with the keys (one request, one quick retry on a network or server error). Only when Twitch accepts them does it write `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` into the `.env` file the settings are read from (the working directory's; for the Windows app `%LOCALAPPDATA%\AutoClipper\.env`), keeping every other line, and use them from then on: VOD lookups, channel lists, new analyses and `GET /preflight` see the new keys at once. The answer is `200` with a fresh `PreflightReport` (§ 9.6, `Cache-Control: no-store`). The keys are never echoed, logged or put in an error.
+
+Errors: `422 twitch_keys_rejected` (`details.reason` `format`: not only letters and digits, so Twitch wasn't asked; `rejected`: Twitch refused them), `502 upstream_unavailable` (Twitch couldn't be reached), `409 twitch_keys_in_environment` (the server's environment sets a key, which would win over `.env` on the next start), `500 twitch_keys_not_saved` (the file couldn't be written; the old keys stay in use), `422 invalid_request` (a field missing, blank or too long) and `403 origin_not_allowed` (a browser origin outside `AUTOCLIPPER_CORS_ORIGINS`, as in § 9.8). Nothing is saved on any error. Both runners do this for real; the browser mock pretends (keys containing `bad` are refused) and the sample refuses it.
 
 ## 10. Versioning
 

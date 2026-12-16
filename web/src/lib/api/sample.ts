@@ -536,6 +536,9 @@ export function createSampleClient(
     async updateSettings() {
       return blocked("settings");
     },
+    async saveTwitchKeys() {
+      return blocked("settings");
+    },
     async getProfiles() {
       profiles ??= storedProfiles();
       return structuredClone(profiles);

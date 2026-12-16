@@ -17,6 +17,9 @@ import type {
 // The setup checks (`GET /api/v1/preflight`) and the one-click tool download
 // (`/api/v1/tools/setup`), shared by the top bar's setup status and the older start-page banner.
 
+/** Fired on `window` when the setup may have changed elsewhere (the welcome screen, #355). */
+export const PREFLIGHT_CHANGED_EVENT = "autoclipper:preflight-changed";
+
 const SETUP_POLL_BASE_MS = 1000;
 const SETUP_POLL_MAX_BACKOFF_MS = 8000;
 const SETUP_POLL_MAX_FAILURES = 4;
@@ -101,6 +104,10 @@ function stageAnnouncement(setup: ToolSetupStatus | null): string {
 export interface PreflightSetup {
   /** True in browser mock mode, where there's no server to check. */
   browserMock: boolean;
+  /** The latest checks, or null until they load. */
+  report: PreflightReport | null;
+  /** The checks couldn't be loaded (the server is down, or too old). */
+  loadFailed: boolean;
   problems: PreflightCheck[];
   missingTools: ToolSetupName[];
   setup: ToolSetupStatus | null;
@@ -117,6 +124,8 @@ export interface PreflightSetup {
   /** Stage-only text for a polite live region (byte counts stay quiet). */
   announcement: string;
   startDownload: () => Promise<void>;
+  /** Show checks fetched elsewhere (`PUT /settings/twitch` answers with fresh ones). */
+  applyReport: (report: PreflightReport) => void;
 }
 
 /**
@@ -126,6 +135,7 @@ export interface PreflightSetup {
 export function usePreflightSetup(): PreflightSetup {
   const browserMock = isMockMode();
   const [report, setReport] = useState<PreflightReport | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [setup, setSetup] = useState<ToolSetupStatus | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [pollLost, setPollLost] = useState(false);
@@ -153,7 +163,9 @@ export function usePreflightSetup(): PreflightSetup {
         if (!cancelled) setReport(result);
       })
       .catch(() => {
-        // Ignore reachability or older-backend errors here; form submission reports them.
+        // Reachability or older-backend errors: the top bar stays quiet (form submission
+        // reports them); the first-run screen says the checks didn't load.
+        if (!cancelled) setLoadFailed(true);
       });
     const initialSetup = api.getToolSetup?.();
     if (initialSetup) {
@@ -172,8 +184,22 @@ export function usePreflightSetup(): PreflightSetup {
           // Older backend without /tools/setup: the checks still work.
         });
     }
+    // Check again when the welcome screen (or anything else) changed the setup.
+    const refresh = () => {
+      api
+        .getPreflight()
+        .then((result) => {
+          if (!cancelled) {
+            setReport(result);
+            setLoadFailed(false);
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener(PREFLIGHT_CHANGED_EVENT, refresh);
     return () => {
       cancelled = true;
+      window.removeEventListener(PREFLIGHT_CHANGED_EVENT, refresh);
     };
   }, [browserMock]);
 
@@ -314,8 +340,15 @@ export function usePreflightSetup(): PreflightSetup {
     }
   }
 
+  function applyReport(next: PreflightReport) {
+    setReport(next);
+    setLoadFailed(false);
+  }
+
   return {
     browserMock,
+    report,
+    loadFailed,
     problems,
     missingTools,
     setup,
@@ -329,5 +362,6 @@ export function usePreflightSetup(): PreflightSetup {
     showInstallPanel,
     announcement: stageAnnouncement(setup),
     startDownload,
+    applyReport,
   };
 }

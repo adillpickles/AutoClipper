@@ -480,10 +480,7 @@ def test_run_preflight_desktop_gives_app_steps_not_developer_commands(
     }
     keys = by_name["twitch_credentials"]
     assert keys.status == "fail"
-    assert keys.fix == (
-        r"Add your Twitch keys to %LOCALAPPDATA%\AutoClipper\.env, "
-        "then close and reopen AutoClipper."
-    )
+    assert keys.fix == "Add your Twitch keys in Settings > Twitch keys."
     assert by_name["ffmpeg"].fix == "Use the download button above."
     assert "Modify" in (by_name["captions"].fix or "")
     for check in report.checks:

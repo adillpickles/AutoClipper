@@ -1531,12 +1531,16 @@ def serve(
 
     from autoclipper.api.app import create_app
     from autoclipper.api.service import MockService, SampleMedia, ensure_sample_media
+    from autoclipper.api.twitch_keys import TwitchKeyStore
     from autoclipper.preflight import format_preflight_summary, run_preflight
 
     settings = get_settings()
     if settings.desktop_session_token is not None and host not in {"127.0.0.1", "localhost", "::1"}:
         typer.echo("Error: desktop session authentication requires a loopback address.", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
+    # The Twitch keys can be saved from the app while it runs (#355); everything that needs
+    # them asks this store instead of `settings`.
+    twitch_keys = TwitchKeyStore(lambda: settings)
     report = run_preflight(settings, job_runner=jobs.value, desktop=desktop)
     typer.echo(format_preflight_summary(report))
     mock_media_dir = settings.artifacts_dir / "mock-media"
@@ -1582,7 +1586,7 @@ def serve(
                 built["missing_salt"] = str(exc)
             helix: HelixClient | None = None
             try:
-                helix = HelixClient(settings.require_twitch_credentials())
+                helix = HelixClient(twitch_keys.credentials())
             except MissingSettingError as exc:
                 built["missing_helix"] = str(exc)
             # AUTOCLIPPER_CHAT_PROGRESS=0 runs the chat tool without reading its progress (#333).
@@ -1649,10 +1653,13 @@ def serve(
     api = create_app(
         service,
         cors_origins=settings.cors_origins,
-        preflight=lambda: run_preflight(settings, job_runner=jobs.value, desktop=desktop),
+        preflight=lambda: run_preflight(
+            twitch_keys.settings(), job_runner=jobs.value, desktop=desktop
+        ),
         allowed_hosts=[part for part in allowed_hosts.split(",") if part.strip()],
         instance_id=instance_id.strip() or None,
         desktop_session_token=settings.desktop_session_token,
+        twitch_keys=twitch_keys,
     )
     from autoclipper.api.server_logging import quiet_connection_resets
 

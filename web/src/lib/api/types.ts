@@ -663,6 +663,12 @@ export interface UpdateSettingsRequest {
   output_folder: string | null;
 }
 
+/** `PUT /settings/twitch` (§ 9.11): the Twitch app's keys to check and save. */
+export interface SaveTwitchKeysRequest {
+  client_id: string;
+  client_secret: string;
+}
+
 export interface Health {
   status: "ok";
   schema_version: string;
