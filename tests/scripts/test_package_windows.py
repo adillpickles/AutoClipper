@@ -1970,24 +1970,53 @@ def _install_stub_window_host(tmp_path: Path, install_dir: Path) -> None:
     )
 
 
+def _dacl_sddl(path: Path) -> str:
+    """``path``'s DACL as SDDL, e.g. ``D:P(A;OICI;FA;;;S-1-5-21-...)`` (``P`` = protected)."""
+    advapi32 = ctypes.windll.advapi32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    descriptor = ctypes.c_void_p()
+    dacl_info = 4  # DACL_SECURITY_INFORMATION
+    err = advapi32.GetNamedSecurityInfoW(
+        ctypes.c_wchar_p(str(path)),
+        1,  # SE_FILE_OBJECT
+        dacl_info,
+        None,
+        None,
+        None,
+        None,
+        ctypes.byref(descriptor),
+    )
+    assert err == 0, f"GetNamedSecurityInfoW failed with {err}"
+    text = ctypes.c_wchar_p()
+    try:
+        ok = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, dacl_info, ctypes.byref(text), None
+        )
+        assert ok, "ConvertSecurityDescriptorToStringSecurityDescriptorW failed"
+        sddl = text.value or ""
+        kernel32.LocalFree(text)
+    finally:
+        kernel32.LocalFree(descriptor)
+    return sddl
+
+
+def _current_user_sid() -> str:
+    out = subprocess.run(
+        ["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True
+    ).stdout
+    return out.strip().rsplit(",", 1)[-1].strip().strip('"')
+
+
 def _acl_is_current_user_only(path: Path) -> bool:
     """Whether ``path``'s DACL is protected and grants only the current user."""
-    script = (
-        "$acl = Get-Acl -LiteralPath $env:ACL_PATH; "
-        "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
-        "$rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])); "
-        "$others = @($rules | Where-Object { $_.IdentityReference.Value -ne $me }); "
-        "if ($acl.AreAccessRulesProtected -and $rules.Count -ge 1 -and $others.Count -eq 0) "
-        "{ 'yes' } else { 'no' }"
+    sddl = _dacl_sddl(path)
+    aces = re.findall(r"\(([^)]*)\)", sddl)
+    me = _current_user_sid()
+    return (
+        sddl.startswith("D:P")
+        and len(aces) >= 1
+        and all(ace.split(";")[0] == "A" and ace.split(";")[-1] == me for ace in aces)
     )
-    result = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        env={**os.environ, "ACL_PATH": str(path)},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return result.stdout.strip() == "yes"
 
 
 def _wait_for_log(log: Path, pattern: str, proc: subprocess.Popen[bytes]) -> re.Match[str]:
@@ -2029,7 +2058,9 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
     ]
     # An existing folder with inherited permissions gets locked down too.
     (data_dir / "app-window").mkdir(parents=True)
-    assert not _acl_is_current_user_only(data_dir / "app-window")
+    assert not _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
+        data_dir / "app-window"
+    )
     proc = subprocess.Popen(cmd, env=env)
     try:
         ready = _wait_for_log(
@@ -2052,7 +2083,9 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         log_text = launcher_log.read_text(encoding="utf-8")
         assert "Using AutoClipper's own window (WebView2 runtime 1.2.3)." in log_text
         # The window's profile holds the session cookie: current user only, like edge-profile.
-        assert _acl_is_current_user_only(data_dir / "app-window")
+        assert _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
+            data_dir / "app-window"
+        )
         # --browser only picks the fallback: the browser never opened.
         assert "App-mode browsers to try" not in log_text
         assert not state_file.exists()
