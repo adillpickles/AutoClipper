@@ -2,7 +2,7 @@
 
 > **The living "what exists right now" document.** Every agent session reads it first. Update it **in the same PR** that changes the state. Don't mark anything done unless it's merged to `main` and tested.
 
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-15
 **Current phase:** Demo prep: feature freeze Wed Dec 2 ([roadmap](../product/roadmap.md))
 **Next milestone:** M5 Demo (M3 Model: the app ranks with the shipped LightGBM model since #47)
 **Key dates:** Feature freeze Wed Dec 2 · Demo of Demos Fri Dec 4 · dress rehearsal Fri Dec 11 · Demo Night Mon Dec 14, 2026
@@ -45,7 +45,7 @@ pre-registered) found 44.6% of the biggest clips (95% interval 35.5–55.5) agai
 rules' 25.8%: +18.8 points (+4.8 to +31.8), better on all four streamers. The #192 ranking rules
 lowered it by 2.7 points, so they stay off for the model.
 **That gain is a validation result on the 20 VODs the model was chosen on.** The one-time test on
-the reserved streamer (#49) did not repeat it: there the fallback rules found more of the biggest
+the reserved streamer ([exp-009](../../experiments/exp-009-held-out-test/README.md), #49) did not repeat it: there the fallback rules found more of the biggest
 clips. The model is not proven better than the rules on streamers it hasn't seen.
 
 Validation on the 4 non-test streamers (exp-008: 20 VODs, each rotation trains on 3 streamers and

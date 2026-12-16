@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. One window scorer; model progression: baselines → logistic regression → LightGBM. Training target: independent discovery/scoring ([data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md)). Metrics and matching: [evaluation](evaluation.md). |
-| **Last updated** | 2026-12-05 |
+| **Last updated** | 2026-12-15 |
 | **Related** | [Features](features.md) · [Evaluation](evaluation.md) · [Experiments](experiments.md) · [Scores and grades](scores-and-grades.md) · [Labeling](../data/labeling.md) |
 
 ## 0. The plan in plain English
@@ -63,7 +63,7 @@ The app's scorer is chosen by [evaluation § 3a](evaluation.md#3a-choosing-the-a
 
 **Decision (#47):** the app switches to untuned LightGBM, averaged over 5 seeds. [exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md), pre-registered, measured that average on the same 20 validation VODs: 44.6% top-clip recall@10 against the shipped rules' 25.8% (+18.8 points, 95% interval +4.8 to +31.8, better on 4 of 4 streamers). The #192 ranking rules lowered it by 2.7 points, so the model ranks without them.
 
-**Not proven better on new streamers.** Those 20 VODs are also the ones the model was chosen on. The one-time test on the reserved streamer (#49) did not repeat the gain: the fallback rules found more of the biggest clips there. Treat the model as a scorer that won validation, not as a measured improvement on streamers it hasn't seen.
+**Not proven better on new streamers.** Those 20 VODs are also the ones the model was chosen on. The one-time test on the reserved streamer ([exp-009](../../experiments/exp-009-held-out-test/README.md), #49) did not repeat the gain: the fallback rules found more of the biggest clips there. Treat the model as a scorer that won validation, not as a measured improvement on streamers it hasn't seen.
 
 **The shipped model** (`lightgbm-v1`): `scripts/build_app_model.py` trains the 5 seeds (0–4) with `train_on_validation` on all 4 non-test streamers of dataset v1 (the test streamer is still never read), averages their log-odds with `EnsembleScorer` (`autoclipper.models.ensemble`), and writes a deterministic ZIP with `MODEL_CARD.md`, `build.json` and `app.json`. It refuses a dirty checkout and checks the dataset manifest's hash. The app downloads that ZIP from a GitHub release, verifies a pinned SHA-256 and falls back to `chat_loudness` plus the ranking rules whenever it can't use it (`autoclipper.models.app_model`, [setup](../development/setup.md#the-apps-scorer)). Its 0–100 number is the model's rating within the VOD ([scores and grades § 3a](scores-and-grades.md#3a-with-the-trained-model-the-models-rating-within-the-stream)). The model card lists its limits: five big English-speaking streamers only, noisy labels, an English chat lexicon.
 

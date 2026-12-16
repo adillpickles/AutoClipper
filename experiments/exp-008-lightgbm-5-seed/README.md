@@ -167,7 +167,7 @@ is +12.2 points.
 
 ## Notes and caveats
 
-- **Added after the held-out test (#49), wording only:** these 20 VODs are the ones exp-007 used
+- **Added after the held-out test ([exp-009](../exp-009-held-out-test/README.md)), wording only:** these 20 VODs are the ones exp-007 used
   to choose this model, so this run measures the choice and does not confirm it independently.
   The one-time test on the reserved streamer did not repeat the gain: the fallback rules found
   more of the biggest clips there.
