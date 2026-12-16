@@ -123,6 +123,8 @@ typeCheckingMode = "standard"
 [tool.pytest]
 minversion = "9.0"
 testpaths = ["tests"]
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "2"
 # Live tests are deselected by tests/conftest.py unless `-m` names `live`. importlib mode lets
 # test files mirror the package layout (e.g. tests/ingest/test_chat.py and
 # tests/features/test_chat.py) without __init__.py files.
