@@ -167,6 +167,10 @@ is +12.2 points.
 
 ## Notes and caveats
 
+- **Added after the held-out test ([exp-009](../exp-009-held-out-test/README.md)), wording only:** these 20 VODs are the ones exp-007 used
+  to choose this model, so this run measures the choice and does not confirm it independently.
+  The one-time test on the reserved streamer did not repeat the gain: the fallback rules found
+  more of the biggest clips there.
 - **What live analysis adds is not measured here** (viewer-clip moments, pause snapping), as in
   exp-007.
 - **The shipped model trains on all 4 non-test streamers**; every validation model here trained

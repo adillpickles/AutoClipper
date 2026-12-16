@@ -41,7 +41,7 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio.
 2. **Windows.** Cut the stream into 10-second time windows.
 3. **Features.** Measure each window's signals: how fast chat moves, how much it laughs, and how loud the stream is.
-4. **Scoring.** Rate every window with a LightGBM model (machine learning), five copies trained on viewers' own clips with different seeds and averaged. It reads only chat and audio, so it works on a stream nobody has clipped. If the model can't be used, the app falls back to chat plus loudness, with rules that play down silence and the stream's first and last minutes.
+4. **Scoring.** Rate every window with a LightGBM model (machine learning), five copies trained on viewers' own clips with different seeds and averaged. It reads only chat and audio, so it works on a stream nobody has clipped. If the model can't be used, the app falls back to chat plus loudness, with rules that play down silence and the stream's first and last minutes. The model isn't proven better than those rules: it found more of the biggest clips in validation, and the rules found more on the held-out streamer ([results](#evaluation-results)).
 5. **Top 10.** Pick the 10 best moments. Moments viewers clipped join the shortlist, and clip edges move to nearby pauses.
 6. **Clips.** FFmpeg cuts each moment and reframes it to 9:16. faster-whisper (speech-to-text) writes the captions.
 7. **Highlights.** On request, join the top moments into one 16:9 video with short fades.
