@@ -11,6 +11,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 from zipfile import ZipFile
 
 import pytest
@@ -2004,7 +2006,11 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
             proc,
         )
         hwnd = int(ready.group(1))
-        assert ready.group(2) == f"http://127.0.0.1:{web_port}"
+        # The window signs in like the browser: it opens the launcher's one-time handoff file.
+        handoff = Path(url2pathname(urlparse(ready.group(2)).path))
+        assert ready.group(2).startswith("file:///")
+        assert handoff.name.endswith(".html")
+        assert f"http://127.0.0.1:{web_port}" in handoff.read_text(encoding="utf-8")
         assert Path(ready.group(3).strip()) == data_dir / "app-window"
         assert Path(ready.group(4).strip()) == data_dir / "app-window" / "placement.txt"
         log_text = launcher_log.read_text(encoding="utf-8")
