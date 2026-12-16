@@ -16,10 +16,10 @@ test("explains a finished analysis at 375 px", async ({ page }) => {
   await page.goto("/settings");
   await page
     .getByRole("navigation", { name: "Settings groups" })
-    .getByRole("link", { name: "Help" })
+    .getByRole("link", { name: "Help", exact: true })
     .click();
   const howItWorks = page
-    .getByRole("region", { name: "Help" })
+    .getByRole("region", { name: "Help", exact: true })
     .getByRole("link", { name: /How it works/ });
   await expect(howItWorks).toBeInViewport();
   await howItWorks.click();

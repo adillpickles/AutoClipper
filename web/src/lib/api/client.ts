@@ -22,6 +22,8 @@ import { TOP_CLIPS } from "@/lib/top-clips";
 import type {
   AnalysisResult,
   ArchiveKind,
+  AiHelperSettings,
+  AiKeyCheck,
   AppSettings,
   CandidateMedia,
   ChannelVodsResponse,
@@ -51,6 +53,8 @@ import type {
   UpdateProfilesRequest,
   UploadVideoOptions,
   VideoUpload,
+  CheckAiKeyRequest,
+  UpdateAiHelperRequest,
   UpdateSettingsRequest,
   VodInfo,
 } from "@/lib/api/types";
@@ -70,6 +74,12 @@ export interface ApiClient {
   getSettings(): Promise<AppSettings>;
   /** `PUT /settings`: set or clear the output folder (422 `invalid_output_folder`). */
   updateSettings(request: UpdateSettingsRequest): Promise<AppSettings>;
+  /** `GET /ai-helper`: the optional AI helper's settings, never the key (§ 9.11). */
+  getAiHelper(): Promise<AiHelperSettings>;
+  /** `PUT /ai-helper`: turn it on or off and set, keep or remove the key (§ 9.11). */
+  updateAiHelper(request: UpdateAiHelperRequest): Promise<AiHelperSettings>;
+  /** `POST /ai-helper/test`: whether the provider accepts the key; saves nothing (§ 9.11). */
+  checkAiKey(request: CheckAiKeyRequest): Promise<AiKeyCheck>;
   /** `GET /profiles`: the saved job option profiles, or the built-ins (§ 9.10). */
   getProfiles(): Promise<ProfileSettings>;
   /** `PUT /profiles`: replace the profiles (422 `invalid_profiles` names the broken rule). */

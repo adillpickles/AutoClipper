@@ -248,6 +248,10 @@ By default `autoclipper serve` jobs and a plain `autoclipper analyze <vod>` rank
 - **Check which ranked a result:** its `scorer` field reads `{"kind": "trained_model", "name": "lightgbm_5seed", "run_id": "lightgbm-v1"}` for the model and `{"kind": "heuristic", "name": "chat_loudness", ...}` after a fallback. `analyze` prints the name in its `analyzed ... scorer=` log line.
 - **Rebuilding the bundle** needs the frozen dataset v1 and a clean checkout: `uv run python scripts/build_app_model.py --data-dir <frozen data root>` writes `artifacts/app-model/lightgbm-v1.zip` and prints its SHA-256. The same commit and data give the same bytes; the bundle records its commit (`build.json`), so to reproduce the pinned `lightgbm-v1` check out that commit (`91d84df`). A new bundle means a new release tag and model ID and a new pinned checksum.
 
+### The AI helper
+
+The optional AI helper (#385) is **off by default** and needs no `.env` setting: turn it on in the app's **Settings → AI helper** with your own DeepSeek API key (from the DeepSeek platform's API keys page). **Test key** checks the key by listing DeepSeek's models, which costs nothing; **Save and turn on** saves it and switches the helper on for new analyses. Each analysis then sends the text of its top 10 clips (chat messages and any cached transcript, never audio or video) in at most 2 requests and waits at most 35 s; DeepSeek bills those requests to your account. The key is saved only in `ai-helper.json` next to the library database (`<artifacts dir>/` with `autoclipper serve`, the app's data folder in the downloaded app); delete that file, or press **Remove key**, to forget it. What exactly is sent: [data handling § 2](../data/data-governance.md#2-chat). If a call fails, the results show the usual reasons and say why.
+
 ## Twitch credentials
 
 1. Log in at <https://dev.twitch.tv/console> (two-factor auth must be enabled on the account).

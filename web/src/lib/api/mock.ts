@@ -11,6 +11,8 @@ import emptyResult from "@/lib/api/fixtures/result-empty.json";
 import exampleResult from "@/lib/api/fixtures/result-example.json";
 import noClips from "@/lib/api/fixtures/result-no-clips.json";
 import type {
+  AiHelperSettings,
+  AiProvider,
   AnalysisResult,
   AnalysisWarning,
   ApiError,
@@ -48,6 +50,7 @@ import type {
   Progress,
   Rect,
   State,
+  UpdateAiHelperRequest,
   UpdateProfilesRequest,
   UploadVideoOptions,
   VideoSource,
@@ -1633,6 +1636,14 @@ export function createMockClient(
   // automatic outputs, as the server queues them the moment a job finishes.
   const current = (): Store =>
     settleAutomaticOutputs(load(), now(), autoExportTop, maxQueuedAutoRenders);
+  // The AI helper's settings (#385), in memory only: the mock never calls a provider, and it
+  // keeps only whether a key was given, never the key.
+  let aiHelper: AiHelperSettings = {
+    enabled: false,
+    provider: "deepseek",
+    key_saved: false,
+    providers: [...MOCK_AI_PROVIDERS],
+  };
   const client = {
     async getHealth() {
       return {
@@ -1676,6 +1687,39 @@ export function createMockClient(
         message: "Connect to the local backend to choose an output folder.",
         details: null,
       });
+    },
+
+    async getAiHelper() {
+      return structuredClone(aiHelper);
+    },
+
+    async updateAiHelper(request: UpdateAiHelperRequest) {
+      // Like the server (§ 9.11): left out keeps the key, blank removes it.
+      const keySaved =
+        request.api_key == null
+          ? aiHelper.key_saved
+          : request.api_key.trim() !== "";
+      if (request.enabled && !keySaved) {
+        throw new ApiRequestError(422, {
+          code: "ai_helper_key_missing",
+          message: "Add an API key to turn the AI helper on.",
+          details: null,
+        });
+      }
+      aiHelper = {
+        ...aiHelper,
+        enabled: request.enabled,
+        provider: request.provider,
+        key_saved: keySaved,
+      };
+      return structuredClone(aiHelper);
+    },
+
+    async checkAiKey() {
+      return {
+        ok: false,
+        message: "Connect to the local backend to check a key.",
+      };
     },
 
     async startToolSetup() {
@@ -2970,6 +3014,15 @@ export const DEFAULT_JOB_OPTIONS: JobOptions = {
   caption_style: null,
   captions: null,
 };
+
+/** The providers the mock's AI helper settings list, like the server's (§ 9.11). */
+const MOCK_AI_PROVIDERS: readonly AiProvider[] = [
+  {
+    provider: "deepseek",
+    label: "DeepSeek",
+    model_label: "DeepSeek V4.1 Flash",
+  },
+];
 
 /** What the mock's `Health.layouts` lists; job and profile layouts must be one of them. */
 const LAYOUTS: readonly string[] = [

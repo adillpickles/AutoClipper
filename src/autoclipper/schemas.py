@@ -24,6 +24,10 @@ from autoclipper.analysis import (
 )
 
 __all__ = [
+    "AiHelperSettings",
+    "AiKeyCheck",
+    "AiProvider",
+    "AiProviderId",
     "AnalysisResult",
     "AnalysisWarning",
     "ApiError",
@@ -39,6 +43,7 @@ __all__ = [
     "ChannelInfo",
     "ChannelVod",
     "ChannelVodsResponse",
+    "CheckAiKeyRequest",
     "ClipLength",
     "ClipTimeline",
     "CreateExportRequest",
@@ -79,6 +84,7 @@ __all__ = [
     "ToolSetupRequest",
     "ToolSetupState",
     "ToolSetupStatus",
+    "UpdateAiHelperRequest",
     "UpdateProfilesRequest",
     "UpdateSettingsRequest",
     "VideoUpload",
@@ -846,6 +852,52 @@ class UpdateSettingsRequest(_Request):
     """``PUT /api/v1/settings``: ``output_folder`` null or blank turns copying off."""
 
     output_folder: Annotated[str, Field(max_length=4096)] | None
+
+
+type AiProviderId = Literal["deepseek"]
+"""The AI helper's providers (#385, § 9.11); `autoclipper.models.ai_helper.PROVIDERS`."""
+
+
+class AiProvider(_Response):
+    """One provider the AI helper can use (§ 9.11)."""
+
+    provider: AiProviderId
+    label: str
+    model_label: str
+
+
+class AiHelperSettings(_Response):
+    """``GET``/``PUT /api/v1/ai-helper`` (§ 9.11). Never includes the key itself."""
+
+    enabled: bool
+    provider: AiProviderId
+    key_saved: bool
+    providers: tuple[AiProvider, ...]
+
+
+class UpdateAiHelperRequest(_Request):
+    """``PUT /api/v1/ai-helper``: a left-out (or null) ``api_key`` keeps the saved key.
+
+    A blank ``api_key`` removes it.
+    """
+
+    enabled: bool
+    provider: AiProviderId
+    api_key: Annotated[str, Field(max_length=1024)] | None = None
+
+
+class CheckAiKeyRequest(_Request):
+    """``POST /api/v1/ai-helper/test``: checks ``api_key``, or the saved key when it's left out."""
+
+    provider: AiProviderId
+    api_key: Annotated[str, Field(max_length=1024)] | None = None
+
+
+class AiKeyCheck(_Response):
+    """The answer to ``POST /api/v1/ai-helper/test``: whether the provider accepted the key."""
+
+    ok: bool
+    message: str
 
 
 class ToolSetupItem(_Response):
