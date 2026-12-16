@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import hmac
 import inspect
 import io
 import itertools
@@ -704,7 +705,7 @@ def test_a_failed_analysis_or_a_lost_result_is_analyzed_again(
 # --- Re-analysis and auto-queued exports (#187) -------------------------------------------------
 
 
-def test_reanalyze_always_creates_a_new_job_that_the_library_shows(
+def test_reanalyze_creates_a_new_job_after_completion_that_the_library_shows(
     make_client: Callable[..., tuple[TestClient, MockService]],
 ) -> None:
     client, _ = make_client()
@@ -1206,6 +1207,142 @@ def test_without_allowed_hosts_any_host_is_answered(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert "x-autoclipper-instance" not in response.headers
+
+
+DESKTOP_TOKEN = "desktop-test-token-" + "1" * 32
+DESKTOP_ORIGIN = "http://127.0.0.1:47300"
+
+
+@pytest.fixture
+def desktop_client(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> Iterator[TestClient]:
+    _, service = make_client()
+    app = create_app(
+        service,
+        cors_origins=(DESKTOP_ORIGIN,),
+        allowed_hosts=("127.0.0.1:47301",),
+        instance_id="desktop-test",
+        desktop_session_token=SecretStr(DESKTOP_TOKEN),
+    )
+    with TestClient(app, base_url="http://127.0.0.1:47301") as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/health"),
+        ("GET", "/jobs"),
+        ("GET", "/media/med_test"),
+        ("GET", "/exports/exp_test/file"),
+        ("GET", "/highlights/hl_test/file"),
+        ("GET", "/jobs/job_test/archives/clips/file"),
+        ("POST", "/uploads?filename=test.mp4"),
+        ("DELETE", "/jobs/job_test"),
+    ],
+)
+def test_desktop_routes_require_a_session(
+    desktop_client: TestClient, method: str, path: str
+) -> None:
+    response = desktop_client.request(method, API + path)
+    assert response.status_code == 401
+    assert error_code(response) == "desktop_session_required"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_desktop_bearer_readiness_and_preflight(desktop_client: TestClient) -> None:
+    headers = {"Authorization": f"Bearer {DESKTOP_TOKEN}"}
+    assert desktop_client.get(f"{API}/health", headers=headers).status_code == 200
+    assert (
+        desktop_client.get(f"{API}/health", headers={"Authorization": "Bearer wrong"}).status_code
+        == 401
+    )
+    rejected = desktop_client.get(f"{API}/health", headers={**headers, "Host": "wrong.example"})
+    assert rejected.status_code == 421
+    challenge = "1" * 32
+    response = desktop_client.get(
+        f"{API}/health", headers={"X-AutoClipper-Readiness-Challenge": challenge}
+    )
+    assert response.status_code == 401
+    assert (
+        response.headers["X-AutoClipper-Readiness-Proof"]
+        == hmac.digest(DESKTOP_TOKEN.encode(), f"readiness:{challenge}".encode(), "sha256").hex()
+    )
+    assert "X-AutoClipper-Readiness-Proof" not in desktop_client.get(f"{API}/health").headers
+    preflight = desktop_client.options(
+        f"{API}/uploads",
+        headers={
+            "Origin": DESKTOP_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Content-Type, Authorization",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == DESKTOP_ORIGIN
+    assert preflight.headers["access-control-allow-credentials"] == "true"
+
+
+def _desktop_ticket(expiry: int, nonce: str) -> str:
+    payload = f"{expiry}.{nonce}"
+    signature = hmac.digest(DESKTOP_TOKEN.encode(), f"bootstrap:{payload}".encode(), "sha256").hex()
+    return f"{payload}.{signature}"
+
+
+def test_desktop_bootstrap_and_native_media_downloads(desktop_client: TestClient) -> None:
+    now = int(time.time())
+    ticket = _desktop_ticket(now + 90, "a" * 32)
+    form = {"ticket": ticket, "destination": DESKTOP_ORIGIN}
+    wrong_origin = desktop_client.post(
+        "/desktop-session", data=form, headers={"Origin": "https://wrong.example"}
+    )
+    assert wrong_origin.status_code == 403
+    for changes in (
+        {"destination": "http://wrong.example"},
+        {"ticket": _desktop_ticket(now - 1, "b" * 32)},
+        {"ticket": ticket + "0"},
+    ):
+        response = desktop_client.post("/desktop-session", data={**form, **changes})
+        assert response.status_code == 401
+        assert "set-cookie" not in response.headers
+
+    signed_in = desktop_client.post(
+        "/desktop-session", data=form, headers={"Origin": "null"}, follow_redirects=False
+    )
+    assert signed_in.status_code == 303
+    assert signed_in.headers["location"] == DESKTOP_ORIGIN + "/"
+    cookie = signed_in.headers["set-cookie"]
+    assert {"path=/api/v1", "httponly", "samesite=strict"} <= {
+        attribute.strip().lower() for attribute in cookie.split(";")[1:]
+    }
+    assert DESKTOP_TOKEN not in cookie
+    assert desktop_client.post("/desktop-session", data=form).status_code == 401
+    assert desktop_client.get(f"{API}/jobs").status_code == 200
+    assert (
+        desktop_client.get(f"{API}/jobs", headers={"Sec-Fetch-Site": "cross-site"}).status_code
+        == 403
+    )
+    path = f"{API}/jobs"
+    job_request = {"vod": "9000000001"}
+    assert desktop_client.post(path, json=job_request).status_code == 403
+    posted = desktop_client.post(path, json=job_request, headers={"Origin": DESKTOP_ORIGIN})
+    assert posted.status_code == 201
+    job_id = posted.json()["job_id"]
+    media = desktop_client.get(f"{path}/{job_id}/candidates/c001/media").json()
+    preview = desktop_client.get(media["preview"]["url"], headers={"Range": "bytes=0-8"})
+    assert preview.status_code == 206
+    assert preview.content == b"preview.m"
+    assert preview.headers["cache-control"] == "no-store"
+    rendered = desktop_client.post(
+        f"{API}/exports", json=export_body(job_id), headers={"Origin": DESKTOP_ORIGIN}
+    )
+    export_id = rendered.json()["export_id"]
+    clip = desktop_client.get(f"{API}/exports/{export_id}/file")
+    archive = desktop_client.get(f"{path}/{job_id}/archives/clips/file")
+    assert clip.content == b"rendered clip"
+    assert "attachment" in clip.headers["content-disposition"]
+    with open_zip(archive) as zip_file:
+        assert zip_file.read(zip_file.namelist()[0]) == clip.content
 
 
 def test_media_of_9000000007_is_unavailable(client: TestClient) -> None:
@@ -3646,6 +3783,74 @@ def gated_pipeline_client(
 
 def job_state(client: TestClient, job_id: str) -> str:
     return client.get(f"{API}/jobs/{job_id}").json()["state"]
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_reanalyze_flag_reuses_an_active_job_and_creates_one_after_completion(
+    state: str,
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=1)
+    request = {"vod": "9000000101", "reanalyze": True}
+    try:
+        if state == "queued":
+            blocker = client.post(f"{API}/jobs", json={"vod": "9000000102"}).json()["job_id"]
+            wait_until(lambda: job_state(client, blocker) == "running")
+
+        first = client.post(f"{API}/jobs", json=request)
+        assert first.status_code == 201
+        job_id = first.json()["job_id"]
+        wait_until(lambda: job_state(client, job_id) == state)
+
+        duplicate = client.post(
+            f"{API}/jobs", json={**request, "vod": "https://www.twitch.tv/videos/9000000101"}
+        )
+        assert (duplicate.status_code, duplicate.json()["job_id"]) == (200, job_id)
+        assert "location" not in duplicate.headers
+        assert duplicate.json()["state"] == state
+    finally:
+        analysis.release.set()
+
+    wait_until(lambda: job_state(client, job_id) == "done")
+    fresh = client.post(f"{API}/jobs", json=request)
+    assert fresh.status_code == 201
+    assert fresh.json()["job_id"] != job_id
+
+
+def test_library_shows_running_job_but_active_counts_include_legacy_duplicate(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analysis = GatedAnalysis()
+    client, service = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=1)
+    request = {"vod": "9000000101", "reanalyze": True}
+    try:
+        running_id = client.post(f"{API}/jobs", json=request).json()["job_id"]
+        wait_until(lambda: job_state(client, running_id) == "running")
+        # Reproduce a duplicate created by the old POST /jobs behavior.
+        with monkeypatch.context() as old_server:
+            old_server.setattr(service, "_active_job", lambda key: None)
+            duplicate = client.post(f"{API}/jobs", json=request)
+        assert duplicate.status_code == 201
+        assert job_state(client, duplicate.json()["job_id"]) == "queued"
+
+        listed = client.get(f"{API}/jobs").json()
+        assert listed["total"] == 1
+        assert [(j["job_id"], j["state"]) for j in listed["items"]] == [(running_id, "running")]
+        assert client.post(f"{API}/jobs", json=request).json()["job_id"] == running_id
+        counts = client.get(f"{API}/jobs/active-counts")
+        assert counts.status_code == 200
+        assert counts.headers["cache-control"] == "no-store"
+        assert counts.json() == {"running": 1, "queued": 1}
+        status = client.post(
+            f"{API}/jobs/status", json={"job_ids": [duplicate.json()["job_id"]]}
+        ).json()[0]
+        assert status["library_row_job_id"] == running_id
+    finally:
+        analysis.release.set()
 
 
 def test_two_analysis_workers_run_two_vods_at_once_and_a_third_waits(

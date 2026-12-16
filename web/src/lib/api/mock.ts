@@ -1148,31 +1148,57 @@ function compareJobsNewestFirst(
 }
 
 /**
- * One Library row per VOD and source (§ 3.7, #186, #187): the newest job that hasn't failed
- * (a re-analysis replaces the analysis before it), else the newest job. Older duplicates are
- * hidden, not deleted.
+ * One Library row per analysis key (§ 3.7): prefer the running job, then the newest job that
+ * hasn't failed, then the newest job.
  */
 function libraryRows(
   jobs: StoredJob[],
   at: number,
   starts: Map<string, number>,
 ): StoredJob[] {
-  const best = new Map<string, { stored: StoredJob; usable: boolean }>();
+  const best = new Map<string, { stored: StoredJob; priority: number }>();
   for (const stored of jobs) {
     const key = jobSourceKey(stored);
-    const usable =
-      jobAt(stored, at, starts.get(stored.job_id)).state !== "failed";
+    const state = jobAt(stored, at, starts.get(stored.job_id)).state;
+    const priority = state === "running" ? 2 : state === "failed" ? 0 : 1;
     const current = best.get(key);
     if (
       !current ||
-      (usable && !current.usable) ||
-      (usable === current.usable &&
+      priority > current.priority ||
+      (priority === current.priority &&
         compareJobsNewestFirst(stored, current.stored) < 0)
     ) {
-      best.set(key, { stored, usable });
+      best.set(key, { stored, priority });
     }
   }
   return [...best.values()].map((entry) => entry.stored);
+}
+
+/** Find a job for the same input, skipping completed jobs on a re-analysis (§ 3.1, § 3.9). */
+function findReusableJob(
+  store: Store,
+  source: JobSource,
+  at: number,
+  activeOnly: boolean,
+): { stored: StoredJob; state: State } | null {
+  const key = jobSourceKey(source);
+  const starts = schedule(store.jobs);
+  let reusable: { stored: StoredJob; state: State } | null = null;
+  for (const stored of Object.values(store.jobs)) {
+    if (jobSourceKey(stored) !== key) continue;
+    const state = jobAt(stored, at, starts.get(stored.job_id)).state;
+    if (state === "failed" || (activeOnly && state === "done")) continue;
+    if (reusable) {
+      // Older stores can contain both a queued and running copy of the same analysis.
+      if (activeOnly && state !== reusable.state) {
+        if (state !== "running") continue;
+      } else if (compareJobsNewestFirst(stored, reusable.stored) >= 0) {
+        continue;
+      }
+    }
+    reusable = { stored, state };
+  }
+  return reusable;
 }
 
 /** Add a new job for `source` to the store (§ 3.1). */
@@ -1828,11 +1854,15 @@ export function createMockClient(
         job: Job;
         result: AnalysisResult | null;
       }> = [];
+      const rows = libraryRows(Object.values(store.jobs), at, jobStarts);
+      const rowIds = jobIds
+        ? new Map(rows.map((row) => [jobSourceKey(row), row.job_id]))
+        : null;
       const jobs = jobIds
         ? [...new Set(jobIds)]
             .filter((id) => Object.hasOwn(store.jobs, id))
             .map((id) => store.jobs[id])
-        : libraryRows(Object.values(store.jobs), at, jobStarts);
+        : rows;
       for (const stored of jobs) {
         const job = jobAt(
           stored,
@@ -1949,8 +1979,10 @@ export function createMockClient(
             };
           });
 
+        const rowId = rowIds?.get(jobSourceKey(stored));
         return {
           job_id: job.job_id,
+          library_row_job_id: rowId && rowId !== job.job_id ? rowId : null,
           video_id: job.video_id,
           video_path: job.video_path,
           state: job.state,
@@ -1997,6 +2029,18 @@ export function createMockClient(
             ? `${iso(tail.created_ms)}|${tail.seq ?? 0}|${tail.job_id}`
             : null,
       };
+    },
+
+    async getJobCounts() {
+      const { jobs } = current();
+      const at = now();
+      const starts = schedule(jobs);
+      const counts = { running: 0, queued: 0 };
+      for (const stored of Object.values(jobs)) {
+        const { state } = jobAt(stored, at, starts.get(stored.job_id));
+        if (state === "running" || state === "queued") counts[state]++;
+      }
+      return counts;
     },
 
     async getJobStatuses(jobIds: string[]): Promise<JobSummary[]> {
@@ -2102,64 +2146,53 @@ export function createMockClient(
         upload_id: uploadId,
         options,
       };
-      // Reuse the newest analysis of the same VOD and source that hasn't failed (§ 3.1, #186),
-      // unless the request asks for a fresh one (#187). Failed jobs are retried.
-      if (!request.reanalyze) {
-        const starts = schedule(store.jobs);
-        let reusable: { job: Job; stored: StoredJob } | null = null;
-        for (const stored of Object.values(store.jobs)) {
-          if (jobSourceKey(stored) !== jobSourceKey(source)) continue;
-          const job = jobAt(stored, at, starts.get(stored.job_id));
-          if (job.state === "failed") continue;
-          if (
-            reusable === null ||
-            compareJobsNewestFirst(stored, reusable.stored) < 0
-          ) {
-            reusable = { job, stored };
-          }
-        }
-        if (reusable) {
-          // The analysis is shared; outputs asked for now are added to the job's (#259).
-          const kept = reusable.stored.options ?? DEFAULT_JOB_OPTIONS;
-          const outputs = {
-            clips: kept.outputs.clips || options.outputs.clips,
-            highlights: kept.outputs.highlights || options.outputs.highlights,
+      const reusable = findReusableJob(
+        store,
+        source,
+        at,
+        request.reanalyze ?? false,
+      );
+      if (reusable) {
+        // The analysis is shared; outputs asked for now are added to the job's (#259).
+        const kept = reusable.stored.options ?? DEFAULT_JOB_OPTIONS;
+        const outputs = {
+          clips: kept.outputs.clips || options.outputs.clips,
+          highlights: kept.outputs.highlights || options.outputs.highlights,
+        };
+        let next = store;
+        if (
+          outputs.clips !== kept.outputs.clips ||
+          outputs.highlights !== kept.outputs.highlights
+        ) {
+          const updated = {
+            ...reusable.stored,
+            options: { ...kept, outputs },
           };
-          let next = store;
-          if (
-            outputs.clips !== kept.outputs.clips ||
-            outputs.highlights !== kept.outputs.highlights
-          ) {
-            const updated = {
-              ...reusable.stored,
-              options: { ...kept, outputs },
-            };
-            next = {
-              ...store,
-              jobs: { ...store.jobs, [updated.job_id]: updated },
-            };
-            // A finished job queues the outputs it gained now (#268); a queued or running one
-            // makes them all when it finishes.
-            if (reusable.job.state === "done" && autoExportTop > 0) {
-              next = queueAutomaticOutputs(
-                next,
-                updated,
-                at,
-                autoExportTop,
-                {
-                  clips: outputs.clips && !kept.outputs.clips,
-                  highlights: outputs.highlights && !kept.outputs.highlights,
-                },
-                maxQueuedAutoRenders,
-              );
-            }
-            save(next);
-          }
-          return {
-            job: jobNow(next, reusable.stored.job_id, at) as Job,
-            created: false,
+          next = {
+            ...store,
+            jobs: { ...store.jobs, [updated.job_id]: updated },
           };
+          // A finished job queues the outputs it gained now (#268); a queued or running one
+          // makes them all when it finishes.
+          if (reusable.state === "done" && autoExportTop > 0) {
+            next = queueAutomaticOutputs(
+              next,
+              updated,
+              at,
+              autoExportTop,
+              {
+                clips: outputs.clips && !kept.outputs.clips,
+                highlights: outputs.highlights && !kept.outputs.highlights,
+              },
+              maxQueuedAutoRenders,
+            );
+          }
+          save(next);
         }
+        return {
+          job: jobNow(next, reusable.stored.job_id, at) as Job,
+          created: false,
+        };
       }
       return { job: insertJob(store, source, at), created: true };
     },
@@ -2169,19 +2202,7 @@ export function createMockClient(
       const original = store.jobs[jobId];
       if (!original) throw JOB_NOT_FOUND();
       const at = now();
-      const starts = schedule(store.jobs);
-      // An analysis of the same source already under way is the re-analysis (§ 3.9).
-      let active: { job: Job; stored: StoredJob } | null = null;
-      for (const stored of Object.values(store.jobs)) {
-        if (jobSourceKey(stored) !== jobSourceKey(original)) continue;
-        const job = jobAt(stored, at, starts.get(stored.job_id));
-        if (job.state !== "queued" && job.state !== "running") continue;
-        if (
-          active === null ||
-          compareJobsNewestFirst(stored, active.stored) < 0
-        )
-          active = { job, stored };
-      }
+      const active = findReusableJob(store, original, at, true);
       if (active) {
         return {
           job: jobNow(store, active.stored.job_id, at) as Job,

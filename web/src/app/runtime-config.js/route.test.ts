@@ -12,6 +12,7 @@ describe("GET /runtime-config.js", () => {
   const originalInstanceId = process.env.AUTOCLIPPER_RUNTIME_INSTANCE_ID;
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalOrigin === undefined) {
       delete process.env.AUTOCLIPPER_RUNTIME_API_ORIGIN;
     } else {
@@ -68,5 +69,16 @@ describe("GET /runtime-config.js", () => {
     const response = await GET();
     expect(response.headers.get("X-AutoClipper-Instance")).toBeNull();
     expect(await response.text()).toBe("/* default */\n");
+  });
+
+  it("exposes the desktop opt-in without serializing any credential", async () => {
+    vi.stubEnv("AUTOCLIPPER_RUNTIME_API_ORIGIN", "http://127.0.0.1:47301");
+    vi.stubEnv("AUTOCLIPPER_RUNTIME_API_MODE", "http");
+    vi.stubEnv("AUTOCLIPPER_RUNTIME_DESKTOP_SESSION", "1");
+    vi.stubEnv("AUTOCLIPPER_DESKTOP_SESSION_TOKEN", "secret-test-token");
+
+    const text = await (await GET()).text();
+    expect(text).toContain('"desktopSession":true');
+    expect(text).not.toContain("secret-test-token");
   });
 });

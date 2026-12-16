@@ -15,6 +15,7 @@ export interface ApiClientConfig {
 export interface RuntimeApiConfig {
   apiOrigin?: string;
   apiMode?: string;
+  desktopSession?: boolean;
 }
 
 declare global {
@@ -70,6 +71,15 @@ export function resolveApiOrigin(config?: ApiClientConfig): string | null {
   if (apiMode(config) !== "http") return null;
   const origin = configuredOrigin(config);
   return origin.length > 0 ? origin : null;
+}
+
+/** Attach the browser cookie only to the API selected by the desktop launcher. */
+export function usesDesktopSession(config?: ApiClientConfig): boolean {
+  const runtime = runtimeConfig();
+  return (
+    runtime?.desktopSession === true &&
+    resolveApiOrigin(config) === runtime.apiOrigin
+  );
 }
 
 /** Whether the app serves the read-only sample analyses (#347). */

@@ -527,7 +527,7 @@ export function SetupView() {
       }
       setPhase({ kind: "creating" });
       try {
-        // Re-analyze asks for a new analysis with what this page shows (range, options, file);
+        // Re-analyze asks for a fresh analysis with these settings, or joins one already active;
         // Find moments reuses a finished one of the same analysis (§ 3.1).
         const { job } = await getApiClient().createJob({
           ...jobRequest({

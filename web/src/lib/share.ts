@@ -3,6 +3,8 @@
 // `components/share-menu.tsx`; everything here is plain functions so it can be tested
 // without a browser.
 
+import { resolveApiOrigin, usesDesktopSession } from "@/lib/api/mode";
+
 /** Files larger than this are shared as text and a link instead of being loaded into memory. */
 export const MAX_SHARE_FILE_BYTES = 200 * 1024 * 1024;
 
@@ -69,6 +71,7 @@ export interface ShareEnvironment {
 
 export function browserShareEnvironment(): ShareEnvironment {
   if (typeof navigator === "undefined") return {};
+  const desktopOrigin = usesDesktopSession() ? resolveApiOrigin() : null;
   return {
     share:
       typeof navigator.share === "function"
@@ -82,7 +85,19 @@ export function browserShareEnvironment(): ShareEnvironment {
       typeof navigator.clipboard?.writeText === "function"
         ? (text) => navigator.clipboard.writeText(text)
         : undefined,
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch:
+      typeof fetch === "function"
+        ? (input, init) => {
+            const url = input instanceof Request ? input.url : input;
+            const includeCookie =
+              desktopOrigin &&
+              new URL(url, window.location.href).origin === desktopOrigin;
+            return fetch(
+              input,
+              includeCookie ? { ...init, credentials: "include" } : init,
+            );
+          }
+        : undefined,
   };
 }
 
