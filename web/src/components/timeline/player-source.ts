@@ -17,6 +17,8 @@
 // are real, but the page stays free of third-party players, and the video around each moment
 // is in the sample.
 
+import { isYouTubeVideoId } from "@/lib/api/vod";
+
 import { coversWholeVod, type PreviewSource } from "./use-preview-media";
 
 /** Who answers the app's requests: `pending` until known. */
@@ -68,6 +70,7 @@ export const TWITCH_REASONS = {
   timeout:
     "Twitch didn't open this VOD (it may be deleted, expired or subscriber-only)",
   noVideoId: "Couldn't look up this VOD on Twitch",
+  youtube: "The downloaded copy of this YouTube video can't play here",
   unreachable: "The server didn't answer",
   slow: "The video is taking too long to load",
 } as const;
@@ -101,6 +104,8 @@ function twitchBlocked({
   gaveUp = false,
 }: PlayerInputs): string | null {
   if (runner === "unreachable") return TWITCH_REASONS.unreachable;
+  // A YouTube video (#376) plays from the copy its analysis downloaded, never in Twitch's player.
+  if (isYouTubeVideoId(videoId)) return TWITCH_REASONS.youtube;
   if (runner === "pending") return gaveUp ? TWITCH_REASONS.unreachable : null;
   if (!online) return TWITCH_REASONS.offline;
   if (twitch === "failed") return TWITCH_REASONS.failed;
@@ -163,6 +168,7 @@ export function playerMode(inputs: PlayerInputs): PlayerMode {
     runner === "pipeline" &&
     online &&
     videoId &&
+    !isYouTubeVideoId(videoId) &&
     (twitch === "loading" || twitch === "ready")
   ) {
     return { kind: "twitch", videoId };

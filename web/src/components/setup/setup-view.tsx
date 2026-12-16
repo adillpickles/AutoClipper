@@ -48,7 +48,7 @@ import type {
   ProfileSettings,
   VodInfo,
 } from "@/lib/api/types";
-import { parseVod } from "@/lib/api/vod";
+import { isYouTubeVideoId, parseVod } from "@/lib/api/vod";
 import { formatBroadcastDate, localFileName } from "@/lib/format";
 import {
   loadProfiles,
@@ -102,7 +102,7 @@ const INVALID_LINK = {
   error: {
     code: "invalid_vod_link",
     message:
-      "That isn't a Twitch VOD link. Go back and paste a twitch.tv/videos/… link.",
+      "That isn't a stream or video link. Go back and paste a Twitch VOD (twitch.tv/videos/…) or YouTube video link.",
     details: null,
   },
 } as const satisfies Load;
@@ -592,18 +592,31 @@ export function SetupView() {
 
           <div className="flex min-w-0 flex-col gap-6 lg:pt-1">
             <div className="flex min-w-0 flex-col gap-3">
-              <Link
-                href={`/channels?channel=${encodeURIComponent(info.broadcaster_login)}`}
-                className={`inline-flex items-center gap-2 self-start rounded-pill pr-2 text-sm font-medium text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
-              >
-                <Avatar
-                  src={info.profile_image_url}
-                  name={info.broadcaster_display_name}
-                  size="sm"
-                  decorative
-                />
-                {info.broadcaster_display_name}
-              </Link>
+              {isYouTubeVideoId(info.video_id) ? (
+                // The Channels page is Twitch's only (#376): a YouTube channel isn't a link.
+                <span className="inline-flex items-center gap-2 self-start pr-2 text-sm font-medium text-ink-secondary">
+                  <Avatar
+                    src={info.profile_image_url}
+                    name={info.broadcaster_display_name}
+                    size="sm"
+                    decorative
+                  />
+                  {info.broadcaster_display_name}
+                </span>
+              ) : (
+                <Link
+                  href={`/channels?channel=${encodeURIComponent(info.broadcaster_login)}`}
+                  className={`inline-flex items-center gap-2 self-start rounded-pill pr-2 text-sm font-medium text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
+                >
+                  <Avatar
+                    src={info.profile_image_url}
+                    name={info.broadcaster_display_name}
+                    size="sm"
+                    decorative
+                  />
+                  {info.broadcaster_display_name}
+                </Link>
+              )}
               <h1 className="line-clamp-4 text-[clamp(1.375rem,2.2vw,2rem)] leading-tight font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary">
                 {info.title}
               </h1>

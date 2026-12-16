@@ -338,3 +338,29 @@ describe("announcements of a two-stage step", () => {
     expect(at("ranking")).toBe("Analyze: finding the moments that stand out");
   });
 });
+
+describe("a YouTube video's steps (#376)", () => {
+  it("says what each stage does for a YouTube video", () => {
+    const youtube = { youtube: true };
+    expect(locate(progress("downloading_chat"), youtube)?.activity).toMatch(
+      /YouTube has no replay/,
+    );
+    expect(locate(progress("downloading_audio"), youtube)?.activity).toBe(
+      "Downloading the video",
+    );
+    expect(
+      announcement({
+        state: "running",
+        progress: progress("downloading_audio"),
+        queue_position: null,
+        video_id: "yt-AbCdEfGhIjK",
+      }),
+    ).toBe("Audio: downloading the video");
+  });
+
+  it("leaves a Twitch VOD's words alone", () => {
+    expect(locate(progress("downloading_chat"))?.activity).not.toMatch(
+      /YouTube/,
+    );
+  });
+});

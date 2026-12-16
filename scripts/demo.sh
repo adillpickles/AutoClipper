@@ -8,8 +8,8 @@
 # `autoclipper serve` and the Next.js dev server, waits for both and opens the browser. Ctrl+C
 # stops both servers. Re-running it is safe: finished steps are skipped.
 #
-# Without Twitch credentials in .env it starts the backend in mock mode (built-in sample jobs,
-# no Twitch access), so the UI can always be shown.
+# Without Twitch credentials in .env it still starts real analysis: YouTube links work, and a
+# Twitch link says it needs the credentials. --mock starts the built-in sample jobs instead.
 #
 # Works with the bash 3.2 that ships with macOS and with Linux; uses only POSIX sed/awk/grep.
 # scripts/demo.ps1 is the Windows equivalent.
@@ -256,8 +256,7 @@ if [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_ID)" ] ||
     [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_SECRET)" ]; then
     if [ "$MOCK" -eq 0 ]; then
         warn "TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET are empty in .env."
-        warn "Add the team's shared Twitch app credentials (or your own from https://dev.twitch.tv/console) for real analysis. Starting in MOCK mode for now."
-        MOCK=1
+        warn "YouTube links work without them. For Twitch VODs, add the team's shared Twitch app credentials (or your own from https://dev.twitch.tv/console). Use --mock for the built-in sample jobs."
     fi
 fi
 if [ "$MOCK" -eq 1 ]; then JOBS=mock; else JOBS=pipeline; fi
@@ -452,11 +451,18 @@ mock_banner() {
     printf '  Running in MOCK mode: built-in fake jobs, no real analysis.  %s\n' "$C_OFF"
     if [ "$JOBS" = pipeline ]; then
         warn "  The backend already running uses mock jobs. Stop it and run this again for real analysis."
-    elif [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_ID)" ] ||
-        [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_SECRET)" ]; then
-        warn "  Add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET to .env, then run this again for real analysis."
     else
         warn "  --mock was given. Run without it for real analysis."
+    fi
+}
+# Real analysis without Twitch keys: YouTube links work, Twitch links (the demo VOD too) don't.
+twitch_keys_note() {
+    [ "$RUNNING_JOBS" = pipeline ] || return 0
+    if [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_ID)" ] ||
+        [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_SECRET)" ]; then
+        echo
+        warn "  Twitch links need keys: add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET to .env and run"
+        warn "  this again. YouTube links work now; --mock shows the built-in sample jobs."
     fi
 }
 
@@ -471,6 +477,7 @@ else
 fi
 echo "  Logs:     $API_LOG, $WEB_LOG"
 mock_banner
+twitch_keys_note
 if [ -z "$PIDS" ]; then
     echo "Both servers were already running; nothing to stop."
     trap - EXIT

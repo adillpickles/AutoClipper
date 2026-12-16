@@ -42,7 +42,7 @@ export function PreflightStatus() {
       ? "Setup issues need attention"
       : "Optional setup items missing";
   const summary = showCompleted
-    ? "Pinned FFmpeg/FFprobe and TwitchDownloaderCLI builds were verified and installed. AutoClipper is ready."
+    ? "Pinned FFmpeg/FFprobe, TwitchDownloaderCLI and Deno builds were verified and installed. AutoClipper is ready."
     : hasFailure
       ? "Some required local tools or credentials are missing before real VOD analysis can run."
       : "AutoClipper can run, but some optional features are currently unavailable.";
@@ -121,8 +121,8 @@ function ToolDownload({ preflight }: { preflight: PreflightSetup }) {
           </span>
           <InfoTip label="About the automatic tool setup" side="bottom">
             Downloads pinned upstream builds (FFmpeg/FFprobe GPL-3.0,
-            TwitchDownloaderCLI MIT) into your AutoClipper tools folder with
-            SHA-256 verification.
+            TwitchDownloaderCLI MIT, Deno MIT for YouTube links) into your
+            AutoClipper tools folder with SHA-256 verification.
           </InfoTip>
         </div>
         <Button

@@ -27,6 +27,7 @@ from autoclipper.tools.discovery import (
     ConfiguredToolError,
     effective_tools_dir,
     resolve_tool,
+    youtube_runtime,
 )
 from autoclipper.tools.installer import (
     ChecksumMismatchError,
@@ -53,6 +54,7 @@ _JSON_TYPE: Final = "application/json; charset=utf-8"
 _TOOL_LABELS: Final[dict[ToolSetupName, str]] = {
     "ffmpeg": "FFmpeg & FFprobe",
     "twitch_downloader": "TwitchDownloaderCLI",
+    "deno": "Deno",
 }
 
 type SingleToolInstaller = Callable[
@@ -86,6 +88,11 @@ def _default_missing_tools(settings: Settings) -> tuple[ToolSetupName, ...]:
             missing.append("twitch_downloader")
     except ConfiguredToolError:
         pass
+
+    # An explicit AUTOCLIPPER_DENO_PATH wins over the managed copy, so a broken one is not
+    # fixed by installing Deno; preflight names the setting instead.
+    if settings.deno_path is None and youtube_runtime(settings) is None:
+        missing.append("deno")
 
     return tuple(missing)
 

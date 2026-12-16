@@ -12,8 +12,9 @@
     it is safe: finished steps are skipped. An AutoClipper server already running from
     another folder, or in the other job mode, is shown and can be stopped.
 
-    Without Twitch credentials in .env it starts the backend in mock mode (built-in sample
-    jobs, no Twitch access), so the UI can always be shown, and says so at the end.
+    Without Twitch credentials in .env it still starts real analysis: YouTube links work,
+    and a Twitch link (the demo VOD too) says it needs the credentials, as the summary at
+    the end repeats. -Mock starts the built-in sample jobs.
 
 .PARAMETER Mock
     Force mock mode: sample jobs instead of real analysis.
@@ -193,8 +194,7 @@ if (-not (Get-EnvValue $EnvFile "AUTOCLIPPER_CHAT_HASH_SALT")) {
 $HasTwitch = (Get-EnvValue $EnvFile "TWITCH_CLIENT_ID") -and (Get-EnvValue $EnvFile "TWITCH_CLIENT_SECRET")
 if (-not $HasTwitch -and -not $Mock) {
     Write-Host "TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET are empty in .env." -ForegroundColor Yellow
-    Write-Host "Add the team's shared Twitch app credentials (or your own from https://dev.twitch.tv/console) for real analysis. Starting in MOCK mode for now." -ForegroundColor Yellow
-    $Mock = $true
+    Write-Host "YouTube links work without them. For Twitch VODs, add the team's shared Twitch app credentials (or your own from https://dev.twitch.tv/console). Use -Mock for the built-in sample jobs." -ForegroundColor Yellow
 }
 $Jobs = if ($Mock) { "mock" } else { "pipeline" }
 
@@ -387,11 +387,16 @@ Write-Host "Close the two AutoClipper windows to stop it."
 if ($RunningJobs -eq "mock") {
     Write-Host ""
     Write-Host "  Running in MOCK mode: built-in fake jobs, no real analysis.  " -ForegroundColor Black -BackgroundColor Yellow
-    if (-not $HasTwitch) {
-        Write-Host "  Add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET to .env, then run this again for real analysis." -ForegroundColor Yellow
-    } elseif ($Jobs -eq "mock") {
+    if ($Jobs -eq "mock") {
         Write-Host "  -Mock was given. Run without it for real analysis." -ForegroundColor Yellow
     } else {
         Write-Host "  The backend you kept running uses mock jobs. Stop it and run this again for real analysis." -ForegroundColor Yellow
     }
+}
+
+if ($RunningJobs -eq "pipeline" -and -not $HasTwitch) {
+    # Real analysis without Twitch keys: YouTube links work, Twitch links (the demo VOD too) don't.
+    Write-Host ""
+    Write-Host "  Twitch links need keys: add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET to .env and run" -ForegroundColor Yellow
+    Write-Host "  this again. YouTube links work now; -Mock shows the built-in sample jobs." -ForegroundColor Yellow
 }

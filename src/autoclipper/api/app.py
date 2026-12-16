@@ -35,6 +35,7 @@ from autoclipper.api.tools import ToolSetupManager, create_tools_router
 from autoclipper.api.twitch_keys import TwitchKeyStore, create_twitch_keys_router
 from autoclipper.api.uploads import create_uploads_router
 from autoclipper.export.archive import stream_archive
+from autoclipper.ingest.youtube import InfoFetcher
 from autoclipper.preflight import run_preflight
 from autoclipper.schemas import (
     AiHelperSettings,
@@ -215,6 +216,7 @@ def create_app(
     tool_setup: ToolSetupManager | None = None,
     allowed_hosts: Sequence[str] = (),
     instance_id: str | None = None,
+    youtube_info: InfoFetcher | None = None,
     desktop_session_token: SecretStr | None = None,
     twitch_keys: TwitchKeyStore | None = None,
 ) -> FastAPI:
@@ -638,6 +640,7 @@ def create_app(
         service,
         api_prefix=API_PREFIX,
         helix_factory=helix_factory,
+        youtube_info=youtube_info,
         credentials_provider=keys.credentials,
     )
 

@@ -133,15 +133,17 @@ describe("OnboardingLayer", () => {
   it("is dismissed with Escape or Skip setup, remembered either way", async () => {
     const view = render(<OnboardingLayer />);
     await screen.findByRole("dialog");
+    // Let the dialog's effects (its Escape listener) attach before pressing the key.
+    await act(async () => {});
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(onboardingDone()).toBe(true);
     view.unmount();
 
     window.localStorage.clear();
     render(<OnboardingLayer />);
     fireEvent.click(await screen.findByRole("button", { name: "Skip setup" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(onboardingDone()).toBe(true);
   });
 

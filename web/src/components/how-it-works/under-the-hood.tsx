@@ -12,7 +12,7 @@ import { useId, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChevronDownIcon } from "@/components/ui/icons";
-import type { Explanation } from "@/lib/how-it-works";
+import { scoresAddUpSignals, type Explanation } from "@/lib/how-it-works";
 import {
   MODEL_ROWS,
   MODEL_RUNS,
@@ -155,6 +155,7 @@ function rankedWith(e: Explanation): string {
     chat: "chat alone",
     voice: "loudness alone",
     random: "random scores",
+    most_replayed: "YouTube’s Most replayed data",
   }[e.scoredFrom];
 }
 
@@ -340,12 +341,11 @@ export function UnderTheHood({
       ? pieceMath(explanation.trace, first.peakIndex, explanation.durationS)
       : null;
   const trained = explanation?.trainedModel ?? false;
+  // A YouTube video ranked by how often viewers replayed each part (#376): no chat or loudness sum.
+  const replayed = explanation?.scoredFrom === "most_replayed";
   // The walk needs a sum-of-signals scorer (the fallback's kind) and its saved numbers.
   const walk =
-    explanation &&
-    !trained &&
-    explanation.scoredFrom !== "random" &&
-    hasSignals(math)
+    explanation && scoresAddUpSignals(explanation) && hasSignals(math)
       ? math
       : null;
   const modelScore = first ? (math?.base ?? first.rankScore) : null;
@@ -369,12 +369,21 @@ export function UnderTheHood({
       <div id={panelId} hidden={!open} className="flex flex-col gap-4">
         {explanation && (
           <p className="text-sm text-ink-secondary" data-testid="ranked-with">
-            This stream was ranked with {rankedWith(explanation)}.
+            This {replayed ? "video" : "stream"} was ranked with{" "}
+            {rankedWith(explanation)}.
           </p>
         )}
         {trained && <ModelMath score={modelScore} />}
         {walk && explanation && <Walkthrough e={explanation} math={walk} />}
-        {!trained && !walk && (
+        {replayed && (
+          <p
+            className="rounded-large bg-surface-panel p-4 text-sm text-ink-primary sm:p-5"
+            data-testid="score-formula"
+          >
+            score = how often viewers replayed that part of the video
+          </p>
+        )}
+        {!trained && !walk && !replayed && (
           <div className="flex flex-col gap-2 rounded-large bg-surface-panel p-4 sm:p-5">
             <p
               className="font-mono text-label text-ink-primary"

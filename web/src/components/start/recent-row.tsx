@@ -20,6 +20,7 @@ import {
   requestErrorMessage,
 } from "@/lib/api/client";
 import type { JobSummary, Progress } from "@/lib/api/types";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 import { formatTime, localFileName } from "@/lib/format";
 import { schedulePoll } from "@/lib/poll";
 import { blockInSample } from "@/lib/sample-mode";
@@ -89,7 +90,7 @@ function isActive(job: JobSummary): boolean {
 
 /**
  * The cover of a job without a thumbnail (an older link job, a local file): the channel's
- * avatar, or "Twitch VOD" / "Your file", on a wash of the color of what the job makes. Without
+ * avatar, or "Twitch VOD" / "YouTube video" / "Your file", on a wash of the color of what the job makes. Without
  * `emblem` (a status pill sits in the middle) only the wash, so nothing peeks out around the pill.
  */
 function FallbackCover({ job, emblem }: { job: JobSummary; emblem: boolean }) {
@@ -113,7 +114,11 @@ function FallbackCover({ job, emblem }: { job: JobSummary; emblem: boolean }) {
           />
         ) : (
           <span className="text-label font-medium text-ink-secondary">
-            {localFileName(job.video_path) ? "Your file" : "Twitch VOD"}
+            {localFileName(job.video_path)
+              ? "Your file"
+              : isYouTubeVideoId(job.video_id)
+                ? "YouTube video"
+                : "Twitch VOD"}
           </span>
         ))}
     </span>

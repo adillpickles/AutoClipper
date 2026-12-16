@@ -1,22 +1,83 @@
-// Client-side check of a VOD link (api-contract.md § 3.1). The server is authoritative; this
-// only gives instant feedback. Matching is case-insensitive after trimming whitespace.
+// Client-side check of a stream or video link (api-contract.md § 3.1). The server is
+// authoritative; this only gives instant feedback. Hosts match without case after trimming
+// whitespace; a YouTube ID keeps its case.
 
 const VOD_PATTERN =
   /^(?:(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\/videos\/([0-9]+)\/?(?:[?#].*)?|([0-9]+))$/i;
 
-/** The video ID in a Twitch VOD link or bare ID, or `null` if it isn't one. */
+// A YouTube video (#376): watch, youtu.be and live links, and the stored `yt-<id>` form.
+const YOUTUBE_ID = "([A-Za-z0-9_-]{11})";
+const YOUTUBE_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    String.raw`^(?:https?://)?(?:(?:www|m|music)\.)?youtube\.com/watch/?\?(?:[^#]*&)?v=${YOUTUBE_ID}(?:[&#].*)?$`,
+    "i",
+  ),
+  new RegExp(
+    String.raw`^(?:https?://)?youtu\.be/${YOUTUBE_ID}/?(?:[?#].*)?$`,
+    "i",
+  ),
+  new RegExp(
+    String.raw`^(?:https?://)?(?:(?:www|m)\.)?youtube\.com/live/${YOUTUBE_ID}/?(?:[?#].*)?$`,
+    "i",
+  ),
+  new RegExp(`^yt-${YOUTUBE_ID}$`),
+];
+const YOUTUBE_SHORTS =
+  /^(?:https?:\/\/)?(?:(?:www|m)\.)?youtube\.com\/shorts\//i;
+
+/** A YouTube video's ID: `yt-` and its 11-character YouTube ID (#376). */
+export const YOUTUBE_PREFIX = "yt-";
+
+/**
+ * The video ID in a Twitch VOD link or bare ID (its digits), or in a YouTube link
+ * (`yt-<YouTube ID>`), or `null` if it isn't one.
+ */
 export function parseVod(text: string): string | null {
-  const match = VOD_PATTERN.exec(text.trim());
-  if (!match) return null;
-  return match[1] ?? match[2] ?? null;
+  const trimmed = text.trim();
+  const match = VOD_PATTERN.exec(trimmed);
+  if (match) return match[1] ?? match[2] ?? null;
+  for (const pattern of YOUTUBE_PATTERNS) {
+    const youtube = pattern.exec(trimmed);
+    if (youtube?.[1]) return `${YOUTUBE_PREFIX}${youtube[1]}`;
+  }
+  return null;
+}
+
+/** Whether `videoId` is a YouTube video's (`yt-<id>`), not a Twitch VOD's. */
+export function isYouTubeVideoId(videoId: string | null | undefined): boolean {
+  return typeof videoId === "string" && /^yt-[A-Za-z0-9_-]{11}$/.test(videoId);
+}
+
+/** The page to watch a video on: its YouTube page or its Twitch VOD page. */
+export function videoPageUrl(videoId: string): string {
+  return isYouTubeVideoId(videoId)
+    ? `https://www.youtube.com/watch?v=${videoId.slice(YOUTUBE_PREFIX.length)}`
+    : `https://www.twitch.tv/videos/${videoId}`;
+}
+
+/** Where a video can be watched: its page and the site's name, or null for a made-up ID. */
+export function watchPage(
+  videoId: string | null | undefined,
+): { url: string; site: "Twitch" | "YouTube" } | null {
+  if (isYouTubeVideoId(videoId)) {
+    return { url: videoPageUrl(videoId as string), site: "YouTube" };
+  }
+  if (typeof videoId === "string" && /^\d+$/.test(videoId)) {
+    return { url: videoPageUrl(videoId), site: "Twitch" };
+  }
+  return null;
 }
 
 /** Message the server sends for `invalid_vod_link` (§ 3.6). */
 export const INVALID_VOD_MESSAGE =
-  "That isn't a Twitch VOD link. Paste a link like twitch.tv/videos/<id> or just the numeric ID.";
+  "That isn't a stream or video link. Paste a Twitch VOD link (twitch.tv/videos/<id>) or a YouTube video link.";
+
+/** The server's message for a YouTube Shorts link (§ 3.6). */
+export const YOUTUBE_SHORTS_MESSAGE =
+  "YouTube Shorts aren't supported: they're already short clips. Paste a longer YouTube video or a Twitch VOD.";
 
 const EMPTY_VOD_MESSAGE =
-  "Paste a Twitch VOD link, like twitch.tv/videos/2345678901, or just the numeric ID.";
+  "Paste a Twitch VOD link, like twitch.tv/videos/2345678901, or a YouTube video link.";
 
 export const CLIP_LINK_MESSAGE =
   "That's a clip link. Paste the VOD it came from — twitch.tv/videos/<id> — or just the numeric ID.";
@@ -27,8 +88,9 @@ const CHANNEL_PAGE_MESSAGE =
 export const PLAYER_EMBED_MESSAGE =
   "That's a Twitch player embed. Paste the VOD link (twitch.tv/videos/<id>) or just the numeric ID.";
 
-export const OTHER_PLATFORM_MESSAGE =
-  "AutoClipper reads Twitch VODs. Paste a link like twitch.tv/videos/<id> or just the numeric ID.";
+/** A YouTube link that isn't one video: a channel, a playlist, a search. */
+export const YOUTUBE_NOT_VIDEO_MESSAGE =
+  "That YouTube link isn't a single video. Paste a video's link, like youtube.com/watch?v=… or youtu.be/….";
 
 /** Placeholder shapes shown on the start form. They are not a VOD the user chose. */
 export const VOD_FORMAT_EXAMPLES = [
@@ -95,12 +157,13 @@ export function vodInputMessage(text: string): string | null {
   if (host === "clips.twitch.tv" || (isTwitchHost && /\/clip\//i.test(path))) {
     return CLIP_LINK_MESSAGE;
   }
+  if (YOUTUBE_SHORTS.test(trimmed)) return YOUTUBE_SHORTS_MESSAGE;
   if (
-    host === "youtube.com" ||
     host === "youtu.be" ||
+    host === "youtube.com" ||
     host.endsWith(".youtube.com")
   ) {
-    return OTHER_PLATFORM_MESSAGE;
+    return YOUTUBE_NOT_VIDEO_MESSAGE;
   }
   if (host === "player.twitch.tv") return PLAYER_EMBED_MESSAGE;
   if (isTwitchHost) {

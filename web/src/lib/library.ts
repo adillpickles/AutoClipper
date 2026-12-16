@@ -5,6 +5,7 @@ import { ordinal } from "@/components/ui/progress-pill";
 import type { Status } from "@/components/ui/status";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
 import {
+  channelKey as jobChannelKey,
   isYouTubeJob,
   NO_CHANNEL,
   YOUTUBE_CHANNEL_PREFIX,
@@ -279,6 +280,18 @@ export {
   NO_CHANNEL,
   YOUTUBE_CHANNEL_PREFIX,
 } from "@/lib/api/job-channels";
+
+/**
+ * The `?channel=` value that names a job's channel: a Twitch channel's login, a YouTube
+ * channel's `yt:` key, or null when neither is known (#376).
+ */
+export function channelParam(job: JobSummary): string | null {
+  if (isYouTubeJob(job)) {
+    const key = jobChannelKey(job);
+    return key === NO_CHANNEL ? null : key;
+  }
+  return job.broadcaster_login?.trim() || null;
+}
 
 export interface ChannelGroup {
   key: string;

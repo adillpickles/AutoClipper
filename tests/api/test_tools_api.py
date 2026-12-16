@@ -317,3 +317,53 @@ def test_close_cancels_remaining_tools_and_aborts_progress(tmp_path: Path) -> No
     assert final.state == "failed"
     assert final.error is not None
     assert final.error.code == "setup_cancelled"
+
+
+def test_post_tools_setup_installs_deno_by_name(tmp_path: Path) -> None:
+    calls: list[ToolGroup] = []
+
+    def fake_install(
+        tool: ToolGroup,
+        tools_dir: Path,
+        force: bool,
+        on_progress: ProgressCallback | None,
+    ) -> ToolInstallOutcome:
+        del force, on_progress
+        calls.append(tool)
+        return ToolInstallOutcome(
+            tool=tool,
+            label="Deno",
+            version="2.9.8",
+            status="installed",
+            source_name="Fake",
+            license="MIT",
+            binaries=(tools_dir / "bin" / "deno.exe",),
+        )
+
+    manager = ToolSetupManager(settings_provider=lambda: Settings(), install_one_fn=fake_install)
+    with TestClient(create_app(_dummy_service(tmp_path), tool_setup=manager)) as client:
+        resp = client.post(f"{API_PREFIX}/tools/setup", json={"tools": ["deno"]})
+        assert resp.status_code == 202
+        final = _wait_for_terminal(client)
+
+    assert final["state"] == "done"
+    assert calls == ["deno"]
+    assert [item["label"] for item in final["items"]] == ["Deno"]  # type: ignore[union-attr]
+
+
+def test_a_missing_javascript_runtime_puts_deno_in_the_default_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.api import tools as api_tools
+
+    missing_tools = api_tools._default_missing_tools  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.delenv("AUTOCLIPPER_DENO_PATH", raising=False)
+    monkeypatch.setattr(api_tools, "youtube_runtime", lambda _s: None)
+    assert "deno" in missing_tools(Settings())
+    # A configured (even broken) Deno path wins over the managed copy: nothing to install.
+    monkeypatch.setenv("AUTOCLIPPER_DENO_PATH", str(tmp_path / "deno.exe"))
+    assert "deno" not in missing_tools(Settings())
+    monkeypatch.delenv("AUTOCLIPPER_DENO_PATH")
+
+    monkeypatch.setattr(api_tools, "youtube_runtime", lambda _s: object())
+    assert "deno" not in missing_tools(Settings())

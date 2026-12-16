@@ -14,6 +14,7 @@ import type {
 } from "@/lib/api/types";
 import { ordinal } from "@/components/ui/progress-pill";
 import { JOB_STAGES } from "@/lib/api/stages";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
 export type StepKey = "fetch" | "chat" | "audio" | "analyze" | "render";
@@ -61,6 +62,31 @@ const STAGES: Readonly<Record<string, { step: StepKey; activity: string }>> = {
   ranking: { step: "analyze", activity: "Ranking the moments that stand out" },
 };
 
+/**
+ * A YouTube video's analysis (#376) runs the same stages, but it has no viewer clips or chat
+ * replay (those stages pass straight over) and downloads the whole video in the audio stage.
+ */
+const YOUTUBE_ACTIVITY: Readonly<Record<string, string>> = {
+  resolving_vod: "Looking up the video",
+  fetching_clips: "Skipping viewer clips (YouTube has none)",
+  downloading_chat: "Skipping chat (YouTube has no replay)",
+  downloading_audio: "Downloading the video",
+  computing_features: "Measuring the video's audio",
+};
+
+/** What each step covers for a YouTube video (`StepList`'s `about`). */
+export const YOUTUBE_ABOUT: Readonly<Partial<Record<StepKey, string>>> = {
+  fetch: "Video details and Most replayed data",
+  chat: "YouTube has no chat replay",
+  audio: "The video and its audio",
+  analyze: "Most replayed data and audio",
+};
+
+/** Whether a job analyzes a YouTube video (`yt-<id>`). */
+export function isYouTubeJob(job: { video_id?: string | null }): boolean {
+  return isYouTubeVideoId(job.video_id);
+}
+
 /** The contract stages each step spans, in order. */
 const STEP_STAGES: Readonly<Record<StepKey, readonly string[]>> = {
   fetch: ["resolving_vod", "fetching_clips"],
@@ -94,17 +120,25 @@ export function hasOwnVideo(job: { video_path?: string | null }): boolean {
  */
 export function locate(
   progress: Progress | null,
-  { ownVideo = false }: { ownVideo?: boolean } = {},
+  {
+    ownVideo = false,
+    youtube = false,
+  }: { ownVideo?: boolean; youtube?: boolean } = {},
 ): StepPosition | null {
   if (!progress) return null;
   const known = STAGES[progress.stage];
   if (known) {
+    const youtubeActivity =
+      youtube && !(ownVideo && progress.stage === "downloading_audio")
+        ? YOUTUBE_ACTIVITY[progress.stage]
+        : undefined;
     return {
       index: STEPS.findIndex((step) => step.key === known.step),
       activity:
-        progress.stage === "downloading_audio"
+        youtubeActivity ??
+        (progress.stage === "downloading_audio"
           ? audioActivity(progress.message, ownVideo)
-          : known.activity,
+          : known.activity),
     };
   }
   // A stage this client doesn't know: place it by its share of the server's stages.
@@ -209,16 +243,18 @@ const STEP_ANNOUNCEMENTS: Readonly<Record<StepKey, string>> = {
 export function announcement(
   job: Pick<Job, "state" | "progress" | "queue_position"> & {
     video_path?: string | null;
+    video_id?: string | null;
   },
 ): string {
   if (job.state === "queued") return queueLine(job.queue_position);
-  const at = locate(job.progress, { ownVideo: hasOwnVideo(job) });
+  const youtube = isYouTubeJob(job);
+  const at = locate(job.progress, { ownVideo: hasOwnVideo(job), youtube });
   if (!at) return "Starting the analysis";
   const step = STEPS[at.index];
   // The audio step is one stage, so its own words (downloading or converting) can't change
   // within it.
   const doing =
-    job.progress?.stage === "downloading_audio"
+    job.progress?.stage === "downloading_audio" || youtube
       ? lowerFirst(at.activity)
       : STEP_ANNOUNCEMENTS[step.key];
   return `${step.label}: ${doing}`;

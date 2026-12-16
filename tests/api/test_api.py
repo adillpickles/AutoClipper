@@ -296,6 +296,7 @@ def test_preflight_returns_readiness_checks_with_no_store(
     assert [c["name"] for c in body["checks"]] == [
         "ffmpeg",
         "twitch_downloader",
+        "deno",
         "chat_hash_salt",
         "captions",
         "twitch_credentials",
@@ -332,7 +333,7 @@ def test_preflight_uses_pipeline_severity_and_accepts_custom_provider(
     with TestClient(default_app) as pipeline_http:
         report = pipeline_http.get(f"{API}/preflight").json()
         by_name = {c["name"]: c["status"] for c in report["checks"]}
-        assert by_name["twitch_credentials"] == "fail"
+        assert by_name["twitch_credentials"] == "warn"  # YouTube links still work (#376)
         assert by_name["chat_hash_salt"] == "warn"
 
     custom = PreflightReport(
@@ -3499,9 +3500,9 @@ def test_serve_starts_the_pipeline_app_and_names_missing_credentials(
     assert "TWITCH_CLIENT_ID" in result.output  # the missing-credentials note
     assert "(mock jobs) on http" not in result.output  # no longer branded mock-only
     assert len(preflight_seen) == 1
-    assert preflight_seen[0]["status"] == "fail"
+    assert preflight_seen[0]["status"] != "ok"
     by_name = {c["name"]: c["status"] for c in preflight_seen[0]["checks"]}
-    assert by_name["twitch_credentials"] == "fail"
+    assert by_name["twitch_credentials"] == "warn"  # YouTube links still work (#376)
     assert by_name["chat_hash_salt"] == "warn"
 
 

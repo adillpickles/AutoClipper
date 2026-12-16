@@ -1,8 +1,9 @@
 "use client";
 
 // What the timeline's player needs to choose its source (#309): who runs the jobs (the browser
-// mock, a `--jobs mock` server or the real pipeline, from `GET /health`), the job's Twitch video
-// ID and whether it was given a local file (`video_path`, from `GET /jobs/{id}`), and whether the
+// mock, a `--jobs mock` server or the real pipeline, from `GET /health`), the job's video ID and
+// whether it plays from a file on the server (`video_path`, or a YouTube video the analysis
+// downloaded; from `GET /jobs/{id}`), and whether the
 // browser is online. Nothing third-party is touched here; `player-source.ts` decides from these
 // answers. `retry` asks again about whatever failed.
 
@@ -10,6 +11,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { getApiClient, isMockMode } from "@/lib/api/client";
 import { isSampleMode } from "@/lib/api/mode";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 
 import type { Runner } from "./player-source";
 
@@ -103,7 +105,9 @@ export function useVodSource(jobId: string): VodSource {
           setLookup({
             jobId,
             videoId: job.video_id || null,
-            localFile: hasOwnVideo(job),
+            // A YouTube video plays from the copy the analysis downloaded, never in Twitch's
+            // player.
+            localFile: hasOwnVideo(job) || isYouTubeVideoId(job.video_id),
             failed: false,
           });
         }

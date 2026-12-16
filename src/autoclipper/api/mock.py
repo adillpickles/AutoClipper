@@ -535,6 +535,16 @@ LOCAL_AUDIO_MESSAGE: Final = "Converting the video's audio"
 upload, #302): nothing is downloaded, the file's audio is converted (§ 3.4)."""
 
 
+YOUTUBE_STAGE_MESSAGES: Final[dict[str, str]] = {
+    "resolving_vod": "Looking up the video",
+    "fetching_clips": "Skipping viewer clips (YouTube has none)",
+    "downloading_chat": "Skipping chat (YouTube has no replay)",
+    "downloading_audio": "Downloading the video",
+    "computing_features": "Computing audio features",
+}
+"""The stage messages of a YouTube video's analysis (#376); the stages are the same."""
+
+
 def stage_progress(
     index: int,
     fraction: float | None = None,
@@ -542,13 +552,17 @@ def stage_progress(
     overall_fraction: float | None = None,
     eta_s: float | None = None,
     local_audio: bool = False,
+    youtube: bool = False,
 ) -> Progress:
     """`Progress` for the 1-based analysis stage `index`.
 
     With `local_audio` (the job has its own video file), ``downloading_audio`` says it converts
-    the file's audio instead of downloading it.
+    the file's audio instead of downloading it. With `youtube` (#376), the messages say what a
+    YouTube video's analysis does (`YOUTUBE_STAGE_MESSAGES`).
     """
     stage, message = JOB_STAGES[index - 1]
+    if youtube:
+        message = YOUTUBE_STAGE_MESSAGES.get(stage, message)
     if local_audio and stage == "downloading_audio":
         message = LOCAL_AUDIO_MESSAGE
     return Progress(

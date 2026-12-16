@@ -9,7 +9,12 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { CloseIcon } from "@/components/ui/icons";
 import { formatTime } from "@/lib/format";
-import { pickWhy, type ClipPick, type Explanation } from "@/lib/how-it-works";
+import {
+  pickWhy,
+  scoresAddUpSignals,
+  type ClipPick,
+  type Explanation,
+} from "@/lib/how-it-works";
 import {
   factorWords,
   fixed,
@@ -64,7 +69,7 @@ function pointsExplain(
   e: Explanation,
   math: PieceMath | null,
 ): math is PieceMath {
-  return !e.trainedModel && e.scoredFrom !== "random" && hasSignals(math);
+  return scoresAddUpSignals(e) && hasSignals(math);
 }
 
 /** The score in words, for scores that aren't a sum of the saved signals. */
@@ -75,6 +80,8 @@ function scoreLine(
 ): string {
   if (e.scoredFrom === "random")
     return `A random score: ${fixed(pick.rankScore)}.`;
+  if (e.scoredFrom === "most_replayed")
+    return `How often YouTube viewers replayed it: ${fixed(pick.rankScore)} (1 is the most replayed part).`;
   if (e.trainedModel)
     return `A trained model scored it ${fixed(math?.base ?? pick.rankScore)}.`;
   return `It scored ${fixed(pick.rankScore)}.`;

@@ -15,6 +15,9 @@ from autoclipper.ingest.chat import (
 )
 from autoclipper.schemas import PreflightCheck, PreflightReport, PreflightStatus
 from autoclipper.tools.discovery import (
+    ALL_TOOL_NAMES,
+    MIN_DENO_VERSION,
+    MIN_NODE_MAJOR,
     TOOL_COMMANDS,
     ConfiguredToolError,
     ResolvedTool,
@@ -23,6 +26,7 @@ from autoclipper.tools.discovery import (
     effective_tools_dir,
     resolve_all_tools,
     resolve_tool,
+    youtube_runtime,
 )
 
 type RunnerMode = Literal["mock", "pipeline"]
@@ -39,6 +43,7 @@ _STATUS_TAGS: Final[dict[PreflightStatus, str]] = {
 _DESKTOP_FIXES: Final[dict[str, str]] = {
     "ffmpeg": "Use the download button above.",
     "twitch_downloader": "Use the download button above.",
+    "deno": "Use the download button above.",
     "chat_hash_salt": "Close AutoClipper and open it again to create it.",
     "captions": (
         "Close AutoClipper, then in Windows Settings > Apps > Installed apps, "
@@ -49,9 +54,12 @@ _DESKTOP_FIXES: Final[dict[str, str]] = {
 _DESKTOP_MESSAGES: Final[dict[str, str]] = {
     "ffmpeg": "AutoClipper's video tools aren't ready, so it can't cut clips yet.",
     "twitch_downloader": "AutoClipper's chat downloader isn't ready, so it can't read chat yet.",
+    "deno": "AutoClipper's YouTube reader isn't ready, so it can't open YouTube links yet.",
     "chat_hash_salt": "AutoClipper's private chat key is missing, so it can't use chat yet.",
     "captions": "Captions didn't install, so clips won't have captions.",
-    "twitch_credentials": "AutoClipper needs your Twitch app's keys to analyze VODs.",
+    "twitch_credentials": (
+        "Twitch links need your Twitch app's keys. YouTube links work without them."
+    ),
 }
 _SOURCE_LABELS: Final[dict[ToolSource, str]] = {
     "config": "configured path",
@@ -188,6 +196,56 @@ def check_twitch_downloader(settings: Settings | None = None) -> PreflightCheck:
     )
 
 
+_DENO_MIN = ".".join(str(part) for part in MIN_DENO_VERSION)
+
+
+def check_youtube_runtime(settings: Settings | None = None) -> PreflightCheck:
+    """Check for the JavaScript runtime yt-dlp needs to read YouTube links (#376).
+
+    A warning, not a failure: Twitch VODs and local files work without it.
+    """
+    label = "Deno (YouTube links)"
+    try:
+        resolve_tool("deno", settings=settings)
+    except ConfiguredToolError as exc:
+        return PreflightCheck(
+            name="deno",
+            label=label,
+            status="warn",
+            message=f"{exc.safe_message} YouTube links may not work.",
+            fix=f"Update or unset {exc.config_var} in .env or the environment.",
+            source="config",
+        )
+    runtime = youtube_runtime(settings)
+    if runtime is None:
+        return PreflightCheck(
+            name="deno",
+            label=label,
+            status="warn",
+            message=(
+                f"Neither Deno {_DENO_MIN}+ nor Node.js {MIN_NODE_MAJOR}+ is installed, so "
+                "YouTube links can't be read (Twitch VODs and local files still work)."
+            ),
+            fix=(
+                f"Run `uv run autoclipper setup-tools --tool deno`, or install Deno {_DENO_MIN}+ "
+                f"or Node.js {MIN_NODE_MAJOR}+ on PATH, or set AUTOCLIPPER_DENO_PATH."
+            ),
+            source=None,
+        )
+    name = "Deno" if runtime.name == "deno" else "Node.js"
+    where = _SOURCE_LABELS[runtime.source]
+    if runtime.source == "config":
+        where = "configured via AUTOCLIPPER_DENO_PATH"
+    return PreflightCheck(
+        name="deno",
+        label=label,
+        status="ok",
+        message=f"{name} is available for YouTube links ({where}).",
+        fix=None,
+        source=runtime.source,
+    )
+
+
 def check_chat_hash_salt(
     settings: Settings, *, job_runner: RunnerMode = "pipeline"
 ) -> PreflightCheck:
@@ -274,18 +332,7 @@ def check_twitch_credentials(
                 ),
                 fix=f"Set {missing} in .env (copy .env.example) or in the environment.",
             )
-        return PreflightCheck(
-            name="twitch_credentials",
-            label="Twitch API credentials",
-            status="fail",
-            message=(
-                f"{missing} {verb} not set; real VOD analysis requires Twitch Helix credentials."
-            ),
-            fix=(
-                f"Set {missing} in .env (copy .env.example) or in the environment, or pass "
-                "--jobs mock for built-in scenarios."
-            ),
-        )
+        return _twitch_keys_missing(missing, verb, "not set")
     # Guard against directly constructed Settings with whitespace-only SecretStr values.
     missing_blank = [
         name
@@ -298,20 +345,41 @@ def check_twitch_credentials(
     if missing_blank:
         missing = " and ".join(missing_blank)
         verb = "is" if len(missing_blank) == 1 else "are"
-        status: PreflightStatus = "warn" if job_runner == "mock" else "fail"
-        return PreflightCheck(
-            name="twitch_credentials",
-            label="Twitch API credentials",
-            status=status,
-            message=f"{missing} {verb} blank; real VOD analysis requires Twitch Helix credentials.",
-            fix=f"Set {missing} in .env (copy .env.example) or in the environment.",
-        )
+        if job_runner == "mock":
+            return PreflightCheck(
+                name="twitch_credentials",
+                label="Twitch API credentials",
+                status="warn",
+                message=(
+                    f"{missing} {verb} blank (not needed in mock mode, required for real VOD "
+                    "analysis)."
+                ),
+                fix=f"Set {missing} in .env (copy .env.example) or in the environment.",
+            )
+        return _twitch_keys_missing(missing, verb, "blank")
     return PreflightCheck(
         name="twitch_credentials",
         label="Twitch API credentials",
         status="ok",
         message="TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET are configured.",
         fix=None,
+    )
+
+
+def _twitch_keys_missing(missing: str, verb: str, how: str) -> PreflightCheck:
+    """Real analysis without Twitch keys: a warning, since YouTube links still work (#376)."""
+    return PreflightCheck(
+        name="twitch_credentials",
+        label="Twitch links need keys",
+        status="warn",
+        message=(
+            f"{missing} {verb} {how}, so Twitch VODs can't be analyzed. YouTube links work "
+            "without them."
+        ),
+        fix=(
+            f"Set {missing} in .env (copy .env.example) or in the environment, or pass "
+            "--jobs mock for built-in scenarios."
+        ),
     )
 
 
@@ -349,6 +417,7 @@ def run_preflight(
     checks = (
         check_ffmpeg(settings),
         check_twitch_downloader(settings),
+        check_youtube_runtime(settings),
         check_chat_hash_salt(settings, job_runner=job_runner),
         check_captions(),
         check_twitch_credentials(settings, job_runner=job_runner),
@@ -377,7 +446,7 @@ def format_tool_locations(settings: Settings) -> str:
         tools_dir_label = "<unavailable>"
     resolved = resolve_all_tools(settings)
     lines = [f"Tool locations (managed folder: {tools_dir_label}):"]
-    for tool_name in ("ffmpeg", "ffprobe", "twitch_downloader"):
+    for tool_name in ALL_TOOL_NAMES:
         label = TOOL_COMMANDS[tool_name]
         entry = resolved[tool_name]
         if isinstance(entry, ResolvedTool):

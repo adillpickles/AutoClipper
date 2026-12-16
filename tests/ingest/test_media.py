@@ -120,7 +120,7 @@ def test_valid_video_id_is_returned_unchanged() -> None:
     ],
 )
 def test_invalid_video_id_is_rejected(video_id: str) -> None:
-    with pytest.raises(InvalidVideoIdError, match="invalid Twitch video ID"):
+    with pytest.raises(InvalidVideoIdError, match="invalid video ID"):
         validate_video_id(video_id)
 
 

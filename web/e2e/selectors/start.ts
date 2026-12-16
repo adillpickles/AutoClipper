@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 export function startPage(page: Page) {
   return {
     /** The one box for any Twitch link: a VOD continues to setup, a channel is tracked. */
-    vodInput: page.getByLabel(/twitch vod or channel link/i),
+    vodInput: page.getByLabel(/stream, video or channel link/i),
     /** The box's round submit: "Continue" for a VOD, "Track channel" for a channel. */
     submit: page.getByRole("button", { name: /^(continue|track channel)$/i }),
     /** The `+` menu: upload a file or use a path. */

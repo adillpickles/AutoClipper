@@ -181,7 +181,9 @@ def test_grade_bands(points: float, grade: str) -> None:
 
 
 def test_display_score_is_the_weighted_mean_of_the_available_families() -> None:
-    assert sum(GRADE_WEIGHTS.values()) == pytest.approx(1.0)
+    # A Twitch VOD's three families make up the whole; "Most replayed" is YouTube's (#376).
+    twitch = ("chat", "audio", "viewer_clips")
+    assert sum(GRADE_WEIGHTS[f] for f in twitch) == pytest.approx(1.0)
     both = {"chat": 80.0, "audio": 60.0, "viewer_clips": 100.0}
     expected = 0.45 * 80 + 0.30 * 60 + 0.25 * 100
     assert display_score_for(both) == round(expected)  # type: ignore[arg-type]

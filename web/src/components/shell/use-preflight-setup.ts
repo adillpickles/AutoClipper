@@ -43,7 +43,11 @@ export function installableMissingTools(
   const missing: ToolSetupName[] = [];
   for (const check of problems) {
     if (check.source === "config") continue;
-    if (check.name === "ffmpeg" || check.name === "twitch_downloader") {
+    if (
+      check.name === "ffmpeg" ||
+      check.name === "twitch_downloader" ||
+      check.name === "deno"
+    ) {
       missing.push(check.name);
     }
   }
@@ -53,6 +57,12 @@ export function installableMissingTools(
 export function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+const TOOL_NAMES: Record<ToolSetupName, string> = {
+  ffmpeg: "FFmpeg & FFprobe",
+  twitch_downloader: "TwitchDownloaderCLI",
+  deno: "Deno",
+};
 
 export function downloadButtonLabel(
   missing: ToolSetupName[],
@@ -64,9 +74,7 @@ export function downloadButtonLabel(
   if (pollLost) return "Check setup status";
   if (hasError) return "Try again";
   if (missing.length === 1) {
-    return missing[0] === "ffmpeg"
-      ? "Download FFmpeg & FFprobe"
-      : "Download TwitchDownloaderCLI";
+    return `Download ${TOOL_NAMES[missing[0]]}`;
   }
   return "Download missing tools";
 }

@@ -1,21 +1,24 @@
-// What the start page's one link box was given (#306): a VOD (link or numeric ID) continues to
-// the setup page, a channel (link or login) opens the Channels page and tracks it. The server is
-// authoritative for both (api-contract.md § 3.1 and § 9.7); this gives instant feedback.
+// What the start page's one link box was given (#306): a VOD (link or numeric ID) or a YouTube
+// video (#376) continues to the setup page, a channel (link or login) opens the Channels page
+// and tracks it. The server is authoritative for both (api-contract.md § 3.1 and § 9.7); this
+// gives instant feedback.
 
 import { parseChannel } from "@/lib/api/channel";
 import {
   CLIP_LINK_MESSAGE,
-  OTHER_PLATFORM_MESSAGE,
   parseVod,
   PLAYER_EMBED_MESSAGE,
   vodInputMessage,
+  YOUTUBE_NOT_VIDEO_MESSAGE,
+  YOUTUBE_SHORTS_MESSAGE,
 } from "@/lib/api/vod";
 
 /** The VOD check's messages that also hold for the link box (the rest assume a VOD). */
 const SPECIFIC_MESSAGES: ReadonlySet<string> = new Set([
   CLIP_LINK_MESSAGE,
   PLAYER_EMBED_MESSAGE,
-  OTHER_PLATFORM_MESSAGE,
+  YOUTUBE_NOT_VIDEO_MESSAGE,
+  YOUTUBE_SHORTS_MESSAGE,
 ]);
 
 export type TwitchLink =
@@ -32,10 +35,10 @@ export function parseTwitchLink(text: string): TwitchLink | null {
 
 /** Shown for anything that is neither a VOD nor a channel and has no more specific message. */
 export const TWITCH_LINK_MESSAGE =
-  "That isn't a VOD or channel link. Paste a VOD link (twitch.tv/videos/…) or a channel (twitch.tv/name).";
+  "That isn't a stream, video or channel link. Paste a VOD link (twitch.tv/videos/…), a YouTube video link or a channel (twitch.tv/name).";
 
 const EMPTY_MESSAGE =
-  "Paste a Twitch VOD link to analyze it, or a channel link to track the channel.";
+  "Paste a Twitch VOD or YouTube video link to analyze it, or a Twitch channel link to track the channel.";
 
 /**
  * What's wrong with the box's text, or null when `parseTwitchLink` accepts it. A clip link, a

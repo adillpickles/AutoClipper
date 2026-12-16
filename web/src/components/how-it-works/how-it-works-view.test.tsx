@@ -318,6 +318,22 @@ describe("HowItWorksView", () => {
     expect(screen.queryByTestId("walkthrough")).toBeNull();
   });
 
+  it("explains a YouTube video ranked by Most replayed without the chat sum", async () => {
+    await renderWith({
+      ...RESULT,
+      scorer: { kind: "heuristic", name: "most_replayed", run_id: null },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
+    expect(screen.getByTestId("ranked-with").textContent).toBe(
+      "This video was ranked with YouTube’s Most replayed data.",
+    );
+    expect(screen.getByTestId("score-formula").textContent).toBe(
+      "score = how often viewers replayed that part of the video",
+    );
+    expect(screen.queryByTestId("walkthrough")).toBeNull();
+    expect(screen.queryByTestId("model-math")).toBeNull();
+  });
+
   it("shows no issue numbers, experiment names or file paths", async () => {
     await renderWith(RESULT);
     fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));

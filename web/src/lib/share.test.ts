@@ -67,6 +67,15 @@ describe("vodTimestampUrl", () => {
     );
   });
 
+  it("links a YouTube video at the moment's start in seconds", () => {
+    expect(vodTimestampUrl("yt-AbCdEfGhIjK", 125.9)).toBe(
+      "https://www.youtube.com/watch?v=AbCdEfGhIjK&t=125s",
+    );
+    expect(vodTimestampUrl("yt-AbCdEfGhIjK")).toBe(
+      "https://www.youtube.com/watch?v=AbCdEfGhIjK",
+    );
+  });
+
   it("returns null for IDs that aren't Twitch VOD IDs", () => {
     expect(vodTimestampUrl("local_abc")).toBeNull();
     expect(vodTimestampUrl("v123")).toBeNull();
@@ -85,6 +94,19 @@ describe("buildShareCaption", () => {
       }),
     ).toBe(
       "Chat lost it · Streamer on Twitch\nWatch it on the VOD: https://www.twitch.tv/videos/9000000001?t=2m5s",
+    );
+  });
+
+  it("names YouTube for a YouTube video", () => {
+    expect(
+      buildShareCaption({
+        title: "Big moment",
+        channel: "Creator",
+        videoId: "yt-AbCdEfGhIjK",
+        startS: 61,
+      }),
+    ).toBe(
+      "Big moment · Creator on YouTube\nWatch it on YouTube: https://www.youtube.com/watch?v=AbCdEfGhIjK&t=61s",
     );
   });
 
