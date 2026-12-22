@@ -49,7 +49,12 @@ export function TrackChannelForm({
   autoFocus?: boolean;
   submitLabel?: string;
   /** Called with the channel's key and, when it was looked up, its listing. */
-  onTracked: (login: string, data: ChannelVodsResponse | null) => void;
+  /** `added`: it wasn't tracked before. A YouTube @handle can turn out to be. */
+  onTracked: (
+    login: string,
+    data: ChannelVodsResponse | null,
+    added: boolean,
+  ) => void;
   /** Called with the text instead of showing how to add the missing Twitch keys. */
   onNoCredentials?: (text: string) => void;
 }) {
@@ -84,7 +89,7 @@ export function TrackChannelForm({
     const tracked = readTrackedChannels();
     if (tracked.some((entry) => entry.login === login)) {
       setError(null);
-      onTracked(login, null);
+      onTracked(login, null, false);
       return;
     }
     // A YouTube @handle or name may be a channel tracked already: only its lookup says.
@@ -102,12 +107,13 @@ export function TrackChannelForm({
         CHANNEL_VOD_LIMIT,
       );
       if (current !== seq.current || !alive.current) return;
-      if (trackChannel(data.channel) === "full") {
+      const result = trackChannel(data.channel);
+      if (result === "full") {
         setError(FULL_MESSAGE);
         return;
       }
       setValue("");
-      onTracked(channelInfoKey(data.channel), data);
+      onTracked(channelInfoKey(data.channel), data, result === "added");
     } catch (caught) {
       if (current !== seq.current || !alive.current) return;
       const failure = channelLoadError(caught);

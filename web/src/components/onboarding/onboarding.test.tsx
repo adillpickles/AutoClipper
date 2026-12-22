@@ -28,7 +28,11 @@ import {
   onboardingDone,
   openOnboarding,
 } from "@/lib/onboarding";
-import { readTrackedChannels } from "@/lib/tracked-channels";
+import {
+  readTrackedChannels,
+  setAutoProcess,
+  trackChannel,
+} from "@/lib/tracked-channels";
 
 import { Onboarding, OnboardingLayer, onboardingSteps } from "./onboarding";
 import { downloadPercent } from "./download-line";
@@ -569,6 +573,59 @@ describe("Onboarding", () => {
       addStreamer(name);
       expect(await screen.findByText(new RegExp(text))).toBeTruthy();
       unmount();
+    }
+  });
+
+  it.each([
+    "youtube.com/@talks",
+    "youtube.com/channel/UCAuUUnT6oDeKwE6v1NGQxug",
+  ])(
+    "leaves a channel that was followed before alone when it's someone else (%s)",
+    async (typed) => {
+      const info = {
+        ...channel("talks").channel,
+        platform: "youtube" as const,
+        broadcaster_id: "UCAuUUnT6oDeKwE6v1NGQxug",
+      };
+      trackChannel(info);
+      setAutoProcess("yt:UCAuUUnT6oDeKwE6v1NGQxug", true);
+      const before = readTrackedChannels();
+      expect(before[0]?.auto_process).toBeTruthy();
+      state.getPreflight.mockResolvedValue(READY);
+      state.getChannelVods.mockResolvedValue({
+        ...channel("talks"),
+        channel: info,
+      });
+      render(<Onboarding onClose={() => {}} seen="intro" />);
+      await waitFor(() => expect(step()).toBe("streamer"));
+      addStreamer(typed);
+      expect(await screen.findByText(/Their latest videos/)).toBeTruthy();
+      click("Someone else");
+      expect(readTrackedChannels()).toMatchObject(
+        before.map(({ login, auto_process }) => ({ login, auto_process })),
+      );
+    },
+  );
+
+  it("promises a download only when there is one to start", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer: (report: PreflightReport) => void = () => {};
+      state.getPreflight.mockReturnValue(
+        new Promise((resolve) => (answer = resolve)),
+      );
+      render(<Onboarding onClose={() => {}} seen="intro" />);
+      // The checks take their time: the step shows without knowing.
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+      expect(screen.queryByText(/They download/)).toBeNull();
+      await act(async () => answer(FRESH));
+      expect(screen.getByText(/They download while you carry on/)).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Get the tools" }),
+      ).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
     }
   });
 

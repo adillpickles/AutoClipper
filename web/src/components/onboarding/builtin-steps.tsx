@@ -45,7 +45,7 @@ function ToolsStep({ next, preflight, titleId }: OnboardingStepContext) {
       lead={
         checkFailed
           ? "AutoClipper couldn't check them just now. You can get them later in Settings."
-          : "AutoClipper uses them to read streams and cut clips. They download while you carry on."
+          : `AutoClipper uses them to read streams and cut clips.${canDownload ? " They download while you carry on." : ""}`
       }
     >
       {fixes.map((check) => (
@@ -123,7 +123,9 @@ function AddStreamer({
           initialValue={waitingChannel}
           autoSubmit={waitingChannel !== "" && keysWork}
           onNoCredentials={askForKeys}
-          onTracked={(login, data) => setStreamer({ login, data })}
+          onTracked={(login, data, added) =>
+            setStreamer({ login, data, added })
+          }
         />
       </div>
       <Button variant="ghost" size="sm" onClick={next}>
@@ -215,8 +217,7 @@ function StreamerAdded({
           variant="ghost"
           size="sm"
           onClick={() => {
-            // `found` is only there when it was added on this screen.
-            if (found) untrackChannel(login);
+            if (streamer.added) untrackChannel(login);
             setStreamer(null);
           }}
         >
