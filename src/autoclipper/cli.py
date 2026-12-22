@@ -1626,6 +1626,10 @@ def serve(
     import uvicorn  # Deferred: only this command needs the web server.
     import yaml  # Deferred: only needed if the channels file can't be read.
 
+    from autoclipper.export.captions import ffmpeg_supports_subtitles
+
+    # The app's first `/health` needs FFmpeg's answer, so ask while the rest loads.
+    threading.Thread(target=ffmpeg_supports_subtitles, daemon=True).start()
     from autoclipper.api.app import create_app
     from autoclipper.api.service import MockService, SampleMedia, ensure_sample_media
     from autoclipper.api.twitch_keys import TwitchKeyStore
@@ -1638,8 +1642,6 @@ def serve(
     # The Twitch keys can be saved from the app while it runs (#355); everything that needs
     # them asks this store instead of `settings`.
     twitch_keys = TwitchKeyStore(lambda: settings)
-    report = run_preflight(settings, job_runner=jobs.value, desktop=desktop)
-    typer.echo(format_preflight_summary(report))
     mock_media_dir = settings.artifacts_dir / "mock-media"
     if jobs == JobRunner.PIPELINE:
         # Real jobs don't need the sample video: it's made on first use (an old mock record), so
@@ -1773,7 +1775,16 @@ def serve(
     # A browser closing a connection isn't an error (Windows logs it as one, WinError 10054).
     quiet_connection_resets()
     typer.echo(f"AutoClipper API ({jobs.value} jobs) on http://{host}:{port} (docs at /docs)")
+
+    def check_setup() -> None:
+        report = run_preflight(settings, job_runner=jobs.value, desktop=desktop)
+        typer.echo(format_preflight_summary(report))
+
+    # Next to the server, not before it: loading the captions library to check it takes a while.
+    setup_check = threading.Thread(target=check_setup, daemon=True)
+    setup_check.start()
     uvicorn.run(api, host=host, port=port, log_level="warning")
+    setup_check.join(timeout=10)
 
 
 @app.command(name="audio-events")
