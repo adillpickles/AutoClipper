@@ -29,8 +29,8 @@ const ERROR = {
   logs: true,
 };
 
-async function open(page: Page) {
-  await page.addInitScript(() => {
+async function open(page: Page, inWindow = false) {
+  await page.addInitScript((marked) => {
     const words: string[] = [];
     Object.assign(window, {
       words,
@@ -41,7 +41,14 @@ async function open(page: Page) {
         },
       },
     });
-  });
+    if (!marked) return;
+    // As AutoClipper's window marks it, before the page is there.
+    new MutationObserver((_, observer) => {
+      if (!document.documentElement) return;
+      document.documentElement.setAttribute("data-window", "windows");
+      observer.disconnect();
+    }).observe(document, { childList: true });
+  }, inWindow);
   await page.goto(SETUP_PAGE);
 }
 
@@ -80,6 +87,42 @@ for (const size of SIZES) {
           page.getByRole("button", { name: "Skip intro" }),
         ).toBeHidden();
       }
+    });
+
+    test("the window's own buttons take the mouse on every screen", async ({
+      page,
+    }) => {
+      const press = async () => {
+        await page.evaluate(() => {
+          (window as unknown as { words: string[] }).words.length = 0;
+        });
+        for (const name of ["Minimize", "Maximize", "Close"]) {
+          await page
+            .locator("[data-window-controls]")
+            .getByRole("button", { name })
+            .click();
+        }
+        expect(await words(page)).toEqual(["minimize", "maximize", "close"]);
+      };
+      await open(page, true);
+      await press();
+      await show(page, { ...PROGRESS, intro: true });
+      for (const name of ["hi", "welcome", "goes-in", "light-up", "wait"]) {
+        await expect(page.locator("body")).toHaveAttribute("data-scene", name, {
+          timeout: 15_000,
+        });
+        await press();
+      }
+      await show(page, { ...ERROR, action: "retry" });
+      await press();
+      await page.getByRole("button", { name: "Try again" }).click();
+      expect((await words(page)).at(-1)).toBe("retry");
+
+      // Skip intro sits below them, not under them.
+      await open(page, true);
+      await show(page, { ...PROGRESS, intro: true });
+      await page.getByRole("button", { name: "Skip intro" }).click();
+      expect(await words(page)).toEqual(["skip"]);
     });
 
     test("an error's and a question's buttons take the mouse", async ({
