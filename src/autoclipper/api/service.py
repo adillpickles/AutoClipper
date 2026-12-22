@@ -302,6 +302,9 @@ _CLOSE_TIMEOUT_S: Final = 5.0
 # pauses between two files, so requests come first.
 _READ_AHEAD_DELAY_S: Final = 3.0
 _READ_AHEAD_PAUSE_S: Final = 0.01
+# Fetching footage ahead looks this often for a clip to fetch, so renders that just started have
+# begun their own downloads by then.
+_FETCH_AHEAD_PAUSE_S: Final = 0.25
 
 
 def default_render_workers(cpu_count: int | None = None) -> int:
@@ -6052,9 +6055,14 @@ class MockService:
         deleted job downloads nothing more. The segment is the one the render would fetch and is
         recorded as if the clip's preview had asked for it (`_run_fetch`); a render that comes to
         a clip being fetched waits for it (`_fetch_coordinated`), and one whose fetch failed
-        tries again itself.
+        tries again itself. That failure is forgotten: nobody asked for the preview yet, so the
+        page that opens it fetches it instead of saying it failed.
+
+        It waits while the renders themselves download as many segments as there are render
+        workers: on a slow connection, one more at once would push them all past their time limit.
         """
-        while not self.download_stop.is_set():
+        tried: set[str] = set()
+        while not self.download_stop.wait(_FETCH_AHEAD_PAUSE_S):
             with self._lock:
                 record = self._jobs.get(job_id)
                 if (
@@ -6068,18 +6076,28 @@ class MockService:
                 running = sum(r.state == "running" for r in self._renders.values())
                 waiting = [r for r in renders if r.state == "queued"]
                 # Free render workers are about to take the first ones and fetch those.
+                free = max(self.render_workers - running, 0)
                 ahead = [
                     r.request.candidate_id
-                    for r in waiting[max(self.render_workers - running, 0) :]
+                    for r in waiting[free:]
                     if r.job_id == job_id and r.request is not None
                 ]
-                missing = next((c for c in ahead if (job_id, c) not in self._segments), None)
+                missing = next(
+                    (c for c in ahead if c not in tried and (job_id, c) not in self._segments), None
+                )
                 if missing is None:
                     return
+                if free + len(self._fetching) >= self.render_workers:
+                    continue
                 work = self._start_media_work_locked(record, self._candidate(record, missing))
             if work is None:
                 return
             self._run_fetch_item_safely(work)
+            tried.add(missing)
+            with self._lock:
+                state = self._segments.get((job_id, missing))
+                if state is not None and (state.status, state.reason) == ("failed", "fetch_failed"):
+                    del self._segments[(job_id, missing)]
 
     def _run_fetch_item_safely(self, item: _FetchWork) -> None:
         with self._lock:
