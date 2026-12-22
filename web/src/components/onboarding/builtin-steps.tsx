@@ -15,7 +15,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { MediaChip, MediaTile } from "@/components/ui/media-tile";
 import { Skeleton } from "@/components/ui/skeleton";
-import { parseChannel } from "@/lib/api/channel";
+import { isYouTubeChannel, parseChannel } from "@/lib/api/channel";
 import type { ChannelVod } from "@/lib/api/types";
 import { formatBroadcastDate, formatTime, formatTimeAgo } from "@/lib/format";
 import { untrackChannel } from "@/lib/tracked-channels";
@@ -149,6 +149,8 @@ function StreamerAdded({
   const streams = data?.vods.slice(0, STREAMS_SHOWN);
   const tiles = enter(2);
   const name = data?.channel.display_name;
+  // A YouTube channel lists ordinary videos too, or only those.
+  const what = isYouTubeChannel(login) ? "videos" : "streams";
 
   return (
     <StepFrame
@@ -173,8 +175,8 @@ function StreamerAdded({
         load?.status === "error"
           ? load.error.message
           : streams?.length === 0
-            ? "No streams to clip yet. New ones will show up in Channels."
-            : "Their latest streams, ready when you are."
+            ? `No ${what} to clip yet. New ones will show up in Channels.`
+            : `Their latest ${what}, ready when you are.`
       }
     >
       {load?.status !== "error" && streams?.length !== 0 && (
