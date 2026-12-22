@@ -449,6 +449,8 @@ def test_build_windows_installer_wires_all_stages(
     window_refs = next(a for a in window_cmd if a.startswith("/reference:"))
     assert "Microsoft.Web.WebView2.Core.dll" in window_refs
     assert "Microsoft.Web.WebView2.WinForms.dll" in window_refs
+    # AppWindow.cs uses the launcher's LauncherLogic; without this it doesn't compile.
+    assert "AutoClipper.exe" in window_refs
     assert iscc_cmd[0] == str(fake_iscc)
     assert "/DAppVersion=0.2.0" in iscc_cmd
 

@@ -876,9 +876,10 @@ def build_windows_installer(
         else:
             build_standalone_web(repo, work_dir, target_web_dir)
 
-        compile_launcher(repo, work_dir, staging_dir, csc_path=csc_path)
+        launcher = compile_launcher(repo, work_dir, staging_dir, csc_path=csc_path)
         webview2 = stage_webview2_sdk(staging_dir, cache_dir=effective_cache, nupkg=webview2_nupkg)
-        compile_window_host(repo, work_dir, staging_dir, webview2, csc_path=csc_path)
+        # The window shares LauncherLogic with the launcher that loads it.
+        compile_window_host(repo, work_dir, staging_dir, [*webview2, launcher], csc_path=csc_path)
         return compile_installer(
             repo,
             normalized,
