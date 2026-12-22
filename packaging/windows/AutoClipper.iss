@@ -40,6 +40,8 @@ UninstallDisplayIcon={app}\AutoClipper.exe
 UninstallDisplayName=AutoClipper
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+; Windows 10 version 1809, the oldest one Microsoft still updates.
+MinVersion=10.0.17763
 Compression=lzma2
 SolidCompression=yes
 ; Dark like the app, with the purple mark on the welcome and finish pages and in the header.
@@ -67,6 +69,8 @@ ClickFinish=Choose Finish to close Setup.
 FinishedHeadingLabel=AutoClipper is installed
 FinishedLabelNoIcons=The first time it opens, AutoClipper downloads its components once.
 FinishedLabel=The first time it opens, AutoClipper downloads its components once.
+WinVersionTooLowError=AutoClipper needs Windows 11, or Windows 10 version 1809 or newer. Update Windows, then run Setup again.
+OnlyOnTheseArchitectures=AutoClipper needs 64-bit Windows, and this PC runs 32-bit Windows.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

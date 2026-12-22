@@ -8,6 +8,33 @@ namespace AutoClipper.Launcher
 {
     internal static class NativeMethods
     {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct OSVERSIONINFO
+        {
+            public int Size;
+            public int Major;
+            public int Minor;
+            public int Build;
+            public int Platform;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string ServicePack;
+        }
+
+        [DllImport("ntdll.dll")]
+        private static extern int RtlGetVersion(ref OSVERSIONINFO info);
+
+        /// <summary>
+        /// Windows' real version, such as 10.0.22631. Environment.OSVersion reports 6.2 to a
+        /// program without a compatibility manifest.
+        /// </summary>
+        public static string WindowsVersion()
+        {
+            OSVERSIONINFO info = new OSVERSIONINFO();
+            info.Size = Marshal.SizeOf(typeof(OSVERSIONINFO));
+            RtlGetVersion(ref info);
+            return info.Major + "." + info.Minor + "." + info.Build;
+        }
+
         public const uint ASFW_ANY = 0xFFFFFFFF;
         public const int SW_SHOW = 5;
         public const int SW_RESTORE = 9;

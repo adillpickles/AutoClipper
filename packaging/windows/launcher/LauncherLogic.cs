@@ -750,35 +750,21 @@ namespace AutoClipper.Launcher
                     fs.Write(bytes, 0, bytes.Length);
                     fs.Flush(true);
                 }
-                for (int attempt = 1; ; attempt++)
+                SetupLogic.RetryLocked(delegate
                 {
-                    try
+                    if (File.Exists(path))
                     {
-                        if (File.Exists(path))
-                        {
-                            // ReplaceFile preserves the destination's DACL, so tighten the existing
-                            // file BEFORE replacing it; an interruption can never leave the new
-                            // contents broadly readable.
-                            ProtectUserFile(path);
-                            File.Replace(temp, path, null, true);
-                        }
-                        else
-                        {
-                            File.Move(temp, path);
-                        }
-                        break;
+                        // ReplaceFile preserves the destination's DACL, so tighten the existing
+                        // file BEFORE replacing it; an interruption can never leave the new
+                        // contents broadly readable.
+                        ProtectUserFile(path);
+                        File.Replace(temp, path, null, true);
                     }
-                    catch (IOException)
+                    else
                     {
-                        if (attempt >= 4) throw;
-                        System.Threading.Thread.Sleep(40 * attempt);
+                        File.Move(temp, path);
                     }
-                    catch (UnauthorizedAccessException)
-                    {
-                        if (attempt >= 4) throw;
-                        System.Threading.Thread.Sleep(40 * attempt);
-                    }
-                }
+                });
             }
             finally
             {
@@ -1793,24 +1779,6 @@ namespace AutoClipper.Launcher
             return sb.ToString();
         }
 
-        /// <summary>Whether a failed setup step looks like a lost or blocked internet connection.</summary>
-        public static bool IsNetworkFailure(string stage, string detailText)
-        {
-            if (!string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-            string lower = (detailText ?? string.Empty).ToLowerInvariant();
-            return lower.Contains("failed to download")
-                || lower.Contains("failed to fetch")
-                || lower.Contains("dns error")
-                || lower.Contains("name resolution")
-                || lower.Contains("timed out")
-                || lower.Contains("connection refused")
-                || lower.Contains("network is unreachable")
-                || lower.Contains("no such host");
-        }
-
         /// <summary>The error window's action button: setup failures retry, server failures repair.</summary>
         public static string ErrorActionLabel(string stage)
         {
@@ -1819,7 +1787,7 @@ namespace AutoClipper.Launcher
 
         /// <summary>
         /// One plain sentence for the error window. The log stays behind the window's
-        /// "Open logs folder" button rather than as a path on screen.
+        /// "Open logs" button rather than as a path on screen.
         /// </summary>
         public static string TranslateFriendlyError(string stage, string detailText)
         {
@@ -1827,24 +1795,29 @@ namespace AutoClipper.Launcher
             string lower = detail.ToLowerInvariant();
             string reason;
             bool isSetup = string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase);
+            SetupFailure failure = SetupLogic.ClassifyFailure(detail);
 
-            if (IsNetworkFailure(stage, detail))
+            if (failure == SetupFailure.DiskSpace)
             {
-                reason = "AutoClipper couldn't download its components. Check your internet connection, then choose Try again.";
+                reason = "This PC ran out of free space. Free up some space, then open AutoClipper again.";
             }
-            else if (lower.Contains("not enough space")
-                || lower.Contains("no space left")
-                || lower.Contains("disk full"))
+            else if (failure == SetupFailure.Locked)
             {
-                reason = "There isn't enough free disk space to finish setting up AutoClipper. Free up some space and try again.";
+                reason = "Another program, usually antivirus, is blocking AutoClipper's files. "
+                    + "Restart your PC and open AutoClipper again. If that doesn't help, allow AutoClipper in your antivirus.";
             }
-            else if (lower.Contains("access is denied") || lower.Contains("permission denied"))
+            else if (isSetup && failure == SetupFailure.Certificate)
             {
-                reason = "Windows blocked AutoClipper from writing its files. Check that antivirus software isn't blocking the folder and try again.";
+                reason = "This network is blocking AutoClipper's download. Use another one, such as a phone hotspot, then choose Try again.";
+            }
+            else if (isSetup && failure == SetupFailure.Network)
+            {
+                reason = "AutoClipper couldn't download its components. Check your internet connection, then choose Try again. "
+                    + "If websites open in your browser, try another network, such as a phone hotspot.";
             }
             else if (isSetup)
             {
-                reason = "AutoClipper couldn't finish setting up. Check your internet connection, then choose Try again.";
+                reason = "AutoClipper couldn't finish setting up. Choose Try again. If it fails again, choose Copy details and send them to us.";
             }
             else if (string.Equals(stage, "backend", StringComparison.OrdinalIgnoreCase))
             {
@@ -1868,7 +1841,7 @@ namespace AutoClipper.Launcher
             }
             else
             {
-                reason = "AutoClipper ran into a problem while starting.";
+                reason = "AutoClipper ran into a problem while starting. Open it again. If it fails again, choose Copy details and send them to us.";
             }
             return reason;
         }
