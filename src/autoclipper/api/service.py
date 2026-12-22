@@ -2735,8 +2735,14 @@ class MockService:
             if result is not None
             else None
         )
-        order = {r.render_id: index for index, r in enumerate(self._renders.values())}
         auto_highlights = [r for r in current if r.kind == "highlights" and r.automatic]
+        # Only a tie between two needs the renders' order: counting every one for each job of a
+        # page made a big library's list slow.
+        order = (
+            {render_id: index for index, render_id in enumerate(self._renders)}
+            if len(auto_highlights) > 1
+            else {}
+        )
         newest_highlight = max(
             auto_highlights,
             key=lambda r: (r.times.created_at, order.get(r.render_id, -1)),
