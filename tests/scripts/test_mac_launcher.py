@@ -60,7 +60,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 print("serving", kind, flush=True)
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+try:
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+except OSError:
+    sys.exit("address already in use")  # What both real servers say, on every system.
+server.serve_forever()
 """
 
 
@@ -122,6 +126,12 @@ class Mac:
             lambda: next((e for e in self.events[after:] if e["event"] in kinds), None)
         )
 
+    def wait_until_ready(self, after: int = 0) -> dict[str, Any]:
+        """The ``ready`` event. An error instead fails with the launcher's own log."""
+        event = self.wait_for("ready", "error", after=after)
+        assert event["event"] == "ready", (self.paths.logs / "launcher.log").read_text()
+        return event
+
     def until[T](self, check: Callable[[], T | None]) -> T:
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
@@ -182,7 +192,7 @@ def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Mac]:
 
 def test_the_first_start_sets_up_once_and_closing_stops_both_servers(mac: Mac) -> None:
     mac.launcher.start()
-    origins = mac.wait_for("ready", "error")["origins"]
+    origins = mac.wait_until_ready()["origins"]
 
     assert mac.runs == [["captions", False]]
     assert mac.events[0]["heading"] == "Starting AutoClipper..."
@@ -198,7 +208,7 @@ def test_the_first_start_sets_up_once_and_closing_stops_both_servers(mac: Mac) -
     # The next start finds everything there.
     mac.launcher, seen = mac.open(), len(mac.events)
     mac.launcher.start()
-    assert mac.wait_for("ready", "error", after=seen)["event"] == "ready"
+    mac.wait_until_ready(after=seen)
     assert len(mac.runs) == 1
 
 
@@ -211,7 +221,7 @@ def test_a_setup_cut_short_starts_over_from_an_empty_folder(mac: Mac) -> None:
 
     mac.launcher = mac.open()
     mac.launcher.start()
-    assert mac.wait_for("ready", "error")["event"] == "ready"
+    mac.wait_until_ready()
     assert mac.runs[-1] == ["captions", False]
 
 
@@ -237,7 +247,7 @@ def test_a_broken_install_is_downloaded_again_by_itself(mac: Mac) -> None:
 
     mac.launcher.start()
 
-    assert mac.wait_for("ready", "error")["event"] == "ready"
+    mac.wait_until_ready()
     assert len(mac.runs) == 2
     assert not old_download.exists()
 
@@ -246,7 +256,7 @@ def test_autoclipper_opens_without_captions_when_only_they_fail(mac: Mac) -> Non
     mac.plan(*["error: Failed to build ctranslate2"] * 2)
     mac.launcher.start()
 
-    assert mac.wait_for("ready", "error")["event"] == "ready"
+    mac.wait_until_ready()
     assert [kind for kind, _ in mac.runs] == ["captions", "captions", "plain"]
     assert json.loads(mac.paths.stamp.read_text())["captions"] is False
 
@@ -262,7 +272,7 @@ def test_components_that_no_longer_load_are_repaired_on_the_next_start(
     mac.launcher, seen = mac.open(), len(mac.events)
     mac.launcher.start()
 
-    assert mac.wait_for("ready", "error", after=seen)["event"] == "ready"
+    mac.wait_until_ready(after=seen)
     assert mac.events[seen + 2]["heading"] == "Repairing AutoClipper..."
     assert mac.runs[-1] == ["captions", False]
 
@@ -274,7 +284,7 @@ def test_repair_stops_the_servers_and_installs_again(mac: Mac) -> None:
 
     mac.launcher.start(repair=True)
 
-    assert mac.wait_for("ready", "error", after=seen)["event"] == "ready"
+    mac.wait_until_ready(after=seen)
     assert len(mac.runs) == 2
     assert mac.events[-1]["origins"] == first  # The same ports, so the page keeps its settings.
 
@@ -289,7 +299,7 @@ def test_a_new_version_of_the_sources_is_copied_without_a_setup(mac: Mac) -> Non
     mac.launcher, seen = mac.open(), len(mac.events)
     mac.launcher.start()
 
-    assert mac.wait_for("ready", "error", after=seen)["event"] == "ready"
+    mac.wait_until_ready(after=seen)
     assert (mac.paths.app / "web" / "server.js").read_text() == "new"
     assert len(mac.runs) == 1
 
@@ -343,7 +353,7 @@ def test_the_end_of_the_windows_pipe_stops_everything(mac: Mac) -> None:
         target=mac_launcher.run, args=(mac.launcher, mac.paths.data, commands())
     )
     window.start()
-    origins = mac.wait_for("ready", "error")["origins"]
+    origins = mac.wait_until_ready()["origins"]
     closed.set()
     window.join(20)
 
