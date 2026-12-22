@@ -3,6 +3,9 @@
 The CLI is a thin layer over the library (docs/development/conventions.md §7): a subcommand
 parses its arguments, calls one library function and turns failures into an `ExitCode`.
 Subcommands are verbs (``ingest``, ``export``, ...) registered on `app` with ``@app.command()``.
+
+Each command imports the library it calls inside its function, so ``--help``, the server and
+every other command start without loading Polars, NumPy or the training code.
 """
 
 import json
@@ -27,24 +30,9 @@ from typer.core import TyperGroup
 from autoclipper import __version__
 from autoclipper.clip_count import MAX_CLIP_COUNT, MIN_CLIP_COUNT
 from autoclipper.config import ConfigError, get_settings
-from autoclipper.eval.harness import (
-    ReportExistsError,
-    current_git_sha,
-    default_run_id,
-    evaluate_files,
-)
 from autoclipper.ffmpeg import FFmpegError
 from autoclipper.fsutil import replace_with_retry
-from autoclipper.ingest.media import InvalidVideoIdError, video_path_key
-from autoclipper.labels.annotations import LABEL_RULES_VERSION
-from autoclipper.labels.dataset import build_dataset as build_labeled_dataset
 from autoclipper.logging import configure_logging
-from autoclipper.synthetic import (
-    OutputDirError,
-    VideoOptions,
-    default_output_dir,
-    generate_dataset,
-)
 
 if TYPE_CHECKING:
     # Only needed to match the signatures overridden in _RootGroup.
@@ -178,6 +166,13 @@ def synth(
     ] = False,
 ) -> None:
     """Generate a deterministic synthetic dataset of fake VODs, clips, chat, audio and video."""
+    from autoclipper.synthetic import (
+        OutputDirError,
+        VideoOptions,
+        default_output_dir,
+        generate_dataset,
+    )
+
     default = default_output_dir(get_settings().data_dir, seed)
     if pilot:
         default = default.with_name(f"pilot-seed-{seed}")
@@ -212,13 +207,18 @@ def build_dataset(
         list[str] | None, typer.Option(help="Pinned snapshot ID; repeat to select several.")
     ] = None,
     label_rules_version: Annotated[
-        str,
+        str | None,
         typer.Option(
-            help="Label rules: v1 reads viewer-clip positions as clip ends, v0 as clip starts."
+            help="Label rules: v1 (the default) reads viewer-clip positions as clip ends, "
+            "v0 as clip starts.",
+            show_default=False,
         ),
-    ] = LABEL_RULES_VERSION,
+    ] = None,
 ) -> None:
     """Label windows, extract features and freeze five 3/1/1 streamer folds."""
+    from autoclipper.labels.annotations import LABEL_RULES_VERSION
+    from autoclipper.labels.dataset import build_dataset as build_labeled_dataset
+
     root = data_dir if data_dir is not None else get_settings().data_dir
     try:
         path = build_labeled_dataset(
@@ -227,7 +227,9 @@ def build_dataset(
             seed=seed,
             lexicon_path=lexicon,
             snapshot_ids=snapshot,
-            label_rules_version=label_rules_version,
+            label_rules_version=(
+                LABEL_RULES_VERSION if label_rules_version is None else label_rules_version
+            ),
             vod_list_path=vods,
         )
     except (ValueError, OSError) as exc:
@@ -283,6 +285,13 @@ def evaluate(
     force: Annotated[bool, typer.Option(help="Replace an existing report.")] = False,
 ) -> None:
     """Score candidates against viewer-clip moments: hit rate@10 and top-clip recall@10."""
+    from autoclipper.eval.harness import (
+        ReportExistsError,
+        current_git_sha,
+        default_run_id,
+        evaluate_files,
+    )
+
     if not RUN_ID.fullmatch(scorer) or _is_reserved_name(scorer):
         typer.echo("Error: --scorer must be a short name such as chat_spike", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
@@ -338,7 +347,7 @@ def train(
     force: Annotated[bool, typer.Option(help="Replace an existing run.")] = False,
 ) -> None:
     """Train logistic regression or LightGBM on a built dataset and save the run."""
-    # Imported here: scikit-learn and LightGBM would slow down every other command.
+    from autoclipper.eval.harness import default_run_id
     from autoclipper.models.train import RunExistsError, load_config
     from autoclipper.models.train import train as train_model
 
@@ -833,6 +842,7 @@ def highlights(
         render_highlights,
         resolve_segments,
     )
+    from autoclipper.ingest.media import InvalidVideoIdError, video_path_key
 
     caption_options = _caption_options(
         caption_text_color, caption_stroke_color, caption_highlight_color, caption_placement
@@ -998,6 +1008,7 @@ def ingest(
     """
     from autoclipper.config import MissingSettingError
     from autoclipper.disk_space import InsufficientDiskSpaceError
+    from autoclipper.ingest.media import InvalidVideoIdError
     from autoclipper.ingest.twitch_api import HelixClient
     from autoclipper.ingest.vod import IngestTools, ingest_vod
     from autoclipper.schemas import invalid_vod_message, parse_vod
