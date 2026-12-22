@@ -2174,6 +2174,8 @@ namespace AutoClipper.Launcher
             _desktopSession = null;
             if (session != null) session.DeleteHandoff();
             Log("Shutting down AutoClipper.");
+            if (setupJob != null) setupJob.Close();
+            if (serverJob != null) serverJob.Close();
             BrowserSession browser = _browser;
             _browser = null;
             if (browser != null)

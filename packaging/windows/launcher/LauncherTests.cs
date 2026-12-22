@@ -1544,6 +1544,23 @@ namespace AutoClipper.Launcher
                         disposedJob,
                         null);
                 }, "disposed job aborts suspended child");
+
+                // A job closed because AutoClipper is closing starts nothing at all.
+                using (NativeMethods.ChildProcessJob closedJob = new NativeMethods.ChildProcessJob())
+                {
+                    closedJob.Close();
+                    AssertThrows<OperationCanceledException>(delegate
+                    {
+                        ChildProcess.Start(
+                            "late-child",
+                            cmdExe,
+                            "/c echo ran > " + LauncherLogic.QuoteArg(sentinel),
+                            null,
+                            null,
+                            closedJob,
+                            null);
+                    }, "a closed job starts nothing");
+                }
                 Thread.Sleep(250);
                 Assert(!File.Exists(sentinel), "suspended child must never run when job assignment fails");
             }
