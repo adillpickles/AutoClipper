@@ -15,6 +15,7 @@ from autoclipper.api.estimate import (
     OVERRUN_FACTOR,
     PRIOR_WEIGHT,
     STAGE_COSTS,
+    STALL_MIN_S,
     UNKNOWN_FACTOR,
     UNKNOWN_SLACK_S,
     WHOLE_VOD_STAGES,
@@ -312,6 +313,72 @@ def test_the_chat_download_is_measured_up_to_its_share_of_the_stage() -> None:
     per_unit = (60.0 + PRIOR_WEIGHT * planned) / (0.25 + PRIOR_WEIGHT)
     finishing = (1.0 - CHAT_DOWNLOAD_SHARE) * planned
     assert eta == round((CHAT_DOWNLOAD_SHARE - 0.25) * per_unit + finishing + rest)
+
+
+def _downloading_audio(*, until: float) -> JobEstimate:
+    """A job whose audio download got 1 % further every second, up to `until`."""
+    estimate = JobEstimate(started=0.0, vod_s=HOUR, cached=frozenset(STAGES[:3]))
+    estimate.stage_began("downloading_audio", 0.0)
+    for percent in range(round(until * 100) + 1):
+        estimate.stage_progress("downloading_audio", percent / 100, float(percent))
+    return estimate
+
+
+def test_a_stalled_download_holds_the_bar_and_the_time_left() -> None:
+    estimate = _downloading_audio(until=0.4)  # the last report is at 40 s
+
+    # Nothing arrives any more: from a few seconds on, neither number improves.
+    held = estimate.estimate(40.0 + STALL_MIN_S)
+    assert held[1] is not None
+    for waited in (10.0, 20.0, 40.0, UNKNOWN_SLACK_S):
+        assert estimate.estimate(40.0 + waited) == held
+
+    # The download goes on: the bar moves again, forwards.
+    estimate.stage_progress("downloading_audio", 0.41, 100.0)
+    fraction, eta = estimate.estimate(100.0)
+    assert fraction is not None
+    assert held[0] is not None
+    assert fraction >= held[0]
+    assert eta is not None
+    assert eta >= held[1]
+
+
+def test_a_long_stall_leaves_the_time_left_unknown_until_the_download_goes_on() -> None:
+    estimate = _downloading_audio(until=0.4)
+    held = estimate.estimate(40.0 + STALL_MIN_S)
+
+    assert estimate.estimate(40.0 + 600.0) == (held[0], None)
+
+    estimate.stage_progress("downloading_audio", 0.41, 641.0)
+    assert estimate.estimate(641.0)[1] is not None
+
+
+@pytest.mark.parametrize("youtube", [False, True])
+def test_a_finished_download_is_not_a_stalled_one(youtube: bool) -> None:
+    """After its last report comes the file's check and conversion, which report nothing."""
+    share = YOUTUBE_DOWNLOAD_SHARE if youtube else AUDIO_DOWNLOAD_SHARE
+    estimate = JobEstimate(started=0.0, vod_s=4 * HOUR, cached=frozenset(STAGES[:3]))
+    estimate.youtube = youtube
+    estimate.stage_began("downloading_audio", 0.0)
+    estimate.stage_progress("downloading_audio", 0.0, 0.0)
+    estimate.stage_progress("downloading_audio", share, 100.0)
+    before, soon = estimate.estimate(100.0), estimate.estimate(110.0)
+
+    assert before[1] is not None
+    assert soon[1] == before[1] - 10.0
+
+
+def test_a_slow_download_that_still_reports_is_not_stalled() -> None:
+    """The chat tool counts whole percents: on a slow chat they are many seconds apart."""
+    estimate = JobEstimate(started=0.0, vod_s=HOUR, cached=frozenset(STAGES[:2]))
+    estimate.stage_began("downloading_chat", 0.0)
+    for percent in range(21):
+        estimate.stage_progress("downloading_chat", percent / 100, percent * 20.0)
+    reported = estimate.estimate(400.0)[1]
+    before_the_next = estimate.estimate(419.0)[1]
+
+    assert reported is not None
+    assert before_the_next == reported - 19.0
 
 
 def test_another_stages_fraction_is_ignored() -> None:
