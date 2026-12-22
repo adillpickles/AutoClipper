@@ -308,9 +308,10 @@ def default_render_workers(cpu_count: int | None = None) -> int:
     """How many renders to run at once on a machine with `cpu_count` logical CPUs (#243).
 
     A captioned render is a faster-whisper transcription and then an x264 encode. Two workers
-    overlap one clip's transcription with another's encode. A third adds nothing measurable:
-    the encodes already use every core, and the shared faster-whisper model runs one
-    transcription at a time. 1 below 4 CPUs, else 2.
+    overlap one clip's transcription with another's encode (one encode runs at a time,
+    `autoclipper.export.encode.ENCODE_SLOTS`). A third adds nothing measurable: the encode
+    already uses every core, and the shared faster-whisper model runs one transcription at a
+    time. 1 below 4 CPUs, else 2.
 
     Args:
         cpu_count: Logical CPUs; defaults to `os.cpu_count()` (1 when unknown).
