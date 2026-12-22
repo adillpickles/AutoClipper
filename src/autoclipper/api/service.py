@@ -2166,7 +2166,7 @@ class MockService:
                     reusable.times.updated_at = self.clock()
                     self._persist_job(reusable)
                 model, added, count_changed, result_update = self._merge_reuse_locked(
-                    reusable, job_options
+                    reusable, asked
                 )
                 reused_id = reusable.job_id
                 reused_done = reusable.state == "done"
@@ -2185,6 +2185,12 @@ class MockService:
                     upload_id=request.upload_id,
                     options=job_options,
                 )
+                asked = job_options
+                if options is None and "clip_count" not in request.model_fields_set:
+                    # Not chosen this time, so the job keeps the count it has (§ 3.1).
+                    asked = job_options.model_copy(
+                        update={"clip_count": reusable.options.clip_count}
+                    )
                 self._prefill_vod_locked(record)
                 self._persist_job(record)
                 self._next_seq = next_seq
@@ -2222,8 +2228,8 @@ class MockService:
     ) -> tuple[Job, JobOutputs | None, bool, tuple[Path, AnalysisResult] | None]:
         """Apply a reusing request's outputs and latest clip count to its job (§ 3.1).
 
-        Outputs are merged (a request can add clips or a highlights video); the requested
-        `clip_count` is the job's latest choice, including `None` for Auto. A finished job's
+        Outputs are merged (a request can add clips or a highlights video); `asked.clip_count`
+        is the job's latest choice, including `None` for Auto. A finished job's
         saved result gets its resolved `clip_count` updated to match when it has one. Returns
         the job as the response shows it, the outputs gained (for the caller to queue when the
         job is done, else None), whether the clip count changed, and an updated result to write

@@ -47,7 +47,7 @@ describe("draftFromProfile", () => {
       clips: true,
       highlights: true,
       clipLength: "auto",
-      clipCount: null,
+      clipCount: undefined,
       layout: "stacked",
       captions: true,
       captionStyle: "classic",

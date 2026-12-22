@@ -203,7 +203,13 @@ describe("mock job options, queue positions and estimates", () => {
     expect(same.created).toBe(false);
     expect(same.job.job_id).toBe(first.job.job_id);
     expect(same.job.options?.clip_count).toBe(5);
-    const auto = await client.createJob({ vod: "9000000001" });
+    const unpicked = await client.createJob({ vod: "9000000001" });
+    expect(unpicked.created).toBe(false);
+    expect(unpicked.job.options?.clip_count).toBe(5);
+    const auto = await client.createJob({
+      vod: "9000000001",
+      clip_count: null,
+    });
     expect(auto.created).toBe(false);
     expect(auto.job.options?.clip_count).toBeNull();
     for (const bad of [0, 21, 2.5, "3"]) {
