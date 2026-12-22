@@ -38,7 +38,7 @@ from yt_dlp.downloader.hls import HlsFD
 from yt_dlp.utils import DownloadCancelled
 
 from autoclipper.fsutil import replace_with_retry
-from autoclipper.ingest.media import PART_BYTES
+from autoclipper.ingest.media import PART_BYTES, PART_FRAGMENT
 
 # How often a wait for a fragment looks up: on Windows, Ctrl+C can't interrupt an endless wait.
 _WAIT_S: Final = 0.2
@@ -164,15 +164,17 @@ class ParallelHlsFD(HlsFD):
             return
         with contextlib.suppress(ValueError):  # closed since the write, which flushed it
             ctx["dest_stream"].flush()
-        self._write_ytdl_file({**ctx, "fragment_index": index, "extra_state": {PART_BYTES: size}})
+        self._write_ytdl_file({**ctx, "fragment_index": index, PART_BYTES: size})
         self.try_remove(path)
 
     def _write_ytdl_file(self, ctx: dict[str, Any]) -> None:
         # yt-dlp's format, but never half written: `extra_state` is its field for the like.
+        # yt-dlp itself only calls this at the start, before anything is appended.
         path = Path(self.ytdl_filename(ctx["filename"]))
+        index = ctx["fragment_index"]
         checkpoint = {
-            "current_fragment": {"index": ctx["fragment_index"]},
-            "extra_state": ctx.get("extra_state") or {PART_BYTES: 0},  # nothing appended yet
+            "current_fragment": {"index": index},
+            "extra_state": {PART_BYTES: ctx.get(PART_BYTES, 0), PART_FRAGMENT: index},
         }
         new = path.with_name(f"{path.name}.new")
         new.write_text(json.dumps({"downloader": checkpoint}), encoding="utf-8")

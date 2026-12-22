@@ -4,6 +4,7 @@ The real yt-dlp fetches a made-up playlist from 127.0.0.1. Threads are held at t
 matter, so each test hits its case every time.
 """
 
+import json
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -18,6 +19,8 @@ from yt_dlp.utils import DownloadError
 
 from autoclipper.ingest import hls
 from autoclipper.ingest.media import (
+    PART_BYTES,
+    PART_FRAGMENT,
     TWITCH_CONCURRENT_FRAGMENTS,
     DownloadNetworkError,
     DownloadRequest,
@@ -57,12 +60,14 @@ class Server:
         url: The master playlist.
         status: The error a segment is answered with, by its number.
         before: Called before a segment is answered, by its number.
+        halfway: Called once half of a segment is sent, by its number.
         requested: The segments asked for, in order.
     """
 
     url: str = ""
     status: dict[int, int] = field(default_factory=dict)
     before: dict[int, Callable[[], None]] = field(default_factory=dict)
+    halfway: dict[int, Callable[[], None]] = field(default_factory=dict)
     requested: list[int] = field(default_factory=list)
 
 
@@ -83,6 +88,25 @@ def server() -> Iterator[Server]:
                     self.send_error(state.status[n])
                     return
                 body = SEGMENTS[n]
+                start = int((self.headers.get("Range") or "bytes=0-")[len("bytes=") : -1])
+                if start >= len(body):  # as Twitch answers a request for "the rest" of it
+                    self.send_error(416)
+                    return
+                if start:
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
+                    self.send_header("Content-Length", str(len(body) - start))
+                    self.end_headers()
+                    self.wfile.write(body[start:])
+                    return
+                if n in state.halfway:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body[: len(body) // 2])
+                    state.halfway[n]()
+                    self.wfile.write(body[len(body) // 2 :])
+                    return
             self.send_response(200)
             self.send_header("Content-Type", "application/vnd.apple.mpegurl")
             self.send_header("Content-Length", str(len(body)))
@@ -260,4 +284,83 @@ def test_an_ended_download_stops_the_other_fragments(
     assert time.monotonic() - started < LIMIT_S
     assert not [t for t in threading.enumerate() if t.name.startswith("audio-fragment")]
     server.status.clear()
+    assert download(server, tmp_path) == AUDIO
+
+
+def test_a_fragment_that_only_lacked_its_name_is_fetched_again(
+    server: Server, tmp_path: Path
+) -> None:
+    # Stopped after segment 5's last byte: asking for the rest of it is answered 416 every time.
+    server.status[2] = 404
+    with pytest.raises(DownloadError):
+        download(server, tmp_path)
+    server.status.clear()
+    finished = tmp_path / f"{STEM}.mp4.part-Frag6"
+    finished.unlink(missing_ok=True)
+    finished.with_name(f"{finished.name}.part").write_bytes(SEGMENTS[5])
+
+    assert download(server, tmp_path) == AUDIO
+
+
+def test_an_ended_download_stops_a_fragment_that_is_halfway(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Segment 0 fails for good while segment 1 is halfway; the rest of 1 comes once the
+    # download is waiting for its threads to end.
+    halfway, ending = threading.Event(), threading.Event()
+    shutdown = hls._FragmentPool.shutdown  # pyright: ignore[reportPrivateUsage]
+
+    def end(self: hls._FragmentPool) -> None:  # pyright: ignore[reportPrivateUsage]
+        ending.set()
+        shutdown(self)
+
+    def pause() -> None:
+        halfway.set()
+        wait_until(ending.is_set)
+
+    server.halfway[1] = pause
+    server.before[0] = lambda: wait_until(halfway.is_set)
+    server.status[0] = 404
+    with monkeypatch.context() as patched:
+        patched.setattr(hls._FragmentPool, "shutdown", end)  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(DownloadError, match="404"):
+            download(server, tmp_path)
+
+    assert not (tmp_path / f"{STEM}.mp4.part-Frag2").exists()
+    server.status.clear()
+    server.before.clear()
+    server.halfway.clear()
+    assert download(server, tmp_path) == AUDIO
+
+
+def test_a_checkpoint_an_earlier_version_moved_on_keeps_all_the_audio(
+    server: Server, tmp_path: Path
+) -> None:
+    # This version joined segments 0 and 1. The one before it then joined 2 and 3 and moved the
+    # fragment number on, but left the byte count as it was.
+    (tmp_path / f"{STEM}.mp4.part").write_bytes(b"".join(SEGMENTS[:4]))
+    state = {PART_BYTES: len(SEGMENTS[0] + SEGMENTS[1]), PART_FRAGMENT: 2}
+    checkpoint = {"downloader": {"current_fragment": {"index": 4}, "extra_state": state}}
+    (tmp_path / f"{STEM}.mp4.ytdl").write_text(json.dumps(checkpoint), encoding="utf-8")
+
+    assert download(server, tmp_path) == AUDIO
+
+    assert sorted(server.requested) == list(range(4, len(SEGMENTS)))
+
+
+def test_another_download_in_the_folder_can_lose_files_meanwhile(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another VOD's fragment is listed, then joined and gone before anyone looks at it.
+    (tmp_path / "9000000002.download.mp4.part-Frag7").write_bytes(b"x")
+    listed = Path.iterdir
+
+    def iterdir(self: Path) -> Iterator[Path]:
+        for path in list(listed(self)):
+            if path.name.startswith("9000000002"):
+                path.unlink(missing_ok=True)
+            yield path
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
     assert download(server, tmp_path) == AUDIO

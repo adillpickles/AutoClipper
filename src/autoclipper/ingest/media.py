@@ -78,7 +78,7 @@ from autoclipper.ffmpeg import (
     run_command,
     run_subprocess,
 )
-from autoclipper.fsutil import replace_with_retry
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.chat import (
     RETRY_WITHIN_S as CHAT_RETRY_WITHIN_S,
 )
@@ -187,9 +187,11 @@ NORMALIZE_TIMEOUT_S: Final = 3600.0
 # yt-dlp's file name (without extension) while a download is incomplete.
 _STAGING_SUFFIX: Final = ".download"
 
-# The key in a ``.ytdl`` checkpoint's ``extra_state`` that says how many bytes of the ``.part``
-# file it covers (`autoclipper.ingest.hls`).
+# The keys in a ``.ytdl`` checkpoint's ``extra_state`` that say how many bytes of the ``.part``
+# file it covers and which fragment that was written for (`autoclipper.ingest.hls`). An earlier
+# version of the app moves the checkpoint's own fragment on but keeps these as they were.
 PART_BYTES: Final = "part_bytes"
+PART_FRAGMENT: Final = "part_fragment"
 
 # A download's progress is passed on at most this often, or when it has moved this much (#287);
 # yt-dlp calls its hooks for every chunk of every fragment.
@@ -995,13 +997,22 @@ def _discard_unresumable_partials(directory: Path, stem: str) -> None:
 
     A ``.part`` file longer than its checkpoint covers (`PART_BYTES`: the app closed before
     writing the next one) is cut back to it, and a shorter one starts again.
+
+    Fragments that were still downloading (``<name>.part-Frag<n>.part``) are always fetched
+    again. One may hold every byte and only lack its final name; yt-dlp would ask for the rest
+    of it, and the server's "416 Range Not Satisfiable" would fail this run and every later one.
     """
     if not directory.is_dir():
         return
+    # Names first, files second: another download's files come and go in the same folder.
+    names = [path.name for path in directory.iterdir()]
     part_name = re.compile(rf"{re.escape(stem)}\.{_EXTENSION.pattern}\.part")
-    for part in directory.iterdir():
+    fragment_name = re.compile(rf"{part_name.pattern}-Frag\d+\.part")
+    for unfinished in [directory / name for name in names if fragment_name.fullmatch(name)]:
+        retry_windows_lock(lambda path=unfinished: path.unlink(missing_ok=True))
+    for part in [directory / name for name in names if part_name.fullmatch(name)]:
         size = part.stat().st_size
-        if not part_name.fullmatch(part.name) or size == 0:
+        if size == 0:
             continue
         covered = _checkpoint_bytes(part.with_suffix(".ytdl"), size)
         if covered is None or covered > size:
@@ -1015,7 +1026,8 @@ def _discard_unresumable_partials(directory: Path, stem: str) -> None:
 def _checkpoint_bytes(path: Path, part_size: int) -> int | None:
     """How much of a ``.part`` file of `part_size` its checkpoint covers; None if unreadable.
 
-    All of it when the checkpoint doesn't say (yt-dlp's own, from an earlier version).
+    All of it when the checkpoint doesn't say, or says it for another fragment (yt-dlp's own,
+    from an earlier version).
     """
     try:
         data: object = json.loads(path.read_text(encoding="utf-8"))
@@ -1028,7 +1040,9 @@ def _checkpoint_bytes(path: Path, part_size: int) -> int | None:
     if not isinstance(index, int) or isinstance(index, bool) or index < 0:
         return None
     state = downloader.get("extra_state") if isinstance(downloader, dict) else None
-    covered = state.get(PART_BYTES) if isinstance(state, dict) else None
+    if not isinstance(state, dict) or state.get(PART_FRAGMENT) != index:
+        return part_size
+    covered = state.get(PART_BYTES)
     return covered if isinstance(covered, int) else part_size
 
 
