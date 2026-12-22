@@ -275,6 +275,10 @@ describe("clip count", () => {
     const auto = draftOptions(base, 3 * HOUR);
     expect(auto).not.toHaveProperty("clip_count");
     expect(draftOptions(withClipCount(base, 7), 3 * HOUR).clip_count).toBe(7);
+    // Auto picked on purpose is sent, so it can replace an earlier analysis's number.
+    expect(
+      draftOptions(withClipCount(base, null), 3 * HOUR).clip_count,
+    ).toBeNull();
   });
 
   it("leaves a hidden clip count out of a highlights-only job", () => {
