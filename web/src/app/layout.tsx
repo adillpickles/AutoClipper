@@ -7,7 +7,10 @@ import { SampleNote, SampleTourLayer } from "@/components/sample/sample-mode";
 import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
 import { ToastProvider } from "@/components/ui/toast";
+import { PageScrollbar } from "@/components/window/page-scrollbar";
+import { WindowControls } from "@/components/window/window-controls";
 import { isSampleMode } from "@/lib/api/mode";
+import { APP_WINDOW_SCRIPT } from "@/lib/app-window";
 import { FIRST_RUN_COVER_SCRIPT, onboardingPossible } from "@/lib/onboarding";
 import "./globals.css";
 
@@ -37,8 +40,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     // Browser extensions (password managers, Grammarly, dark-mode tools) add attributes to <html>
     // and <body> before React hydrates; that's not an app bug, so only these two elements'
-    // own attributes are exempt from the hydration check (#217). <html data-sidebar> and
-    // <html data-first-run> are also set before hydration, by the scripts below.
+    // own attributes are exempt from the hydration check (#217). The data-* attributes set
+    // before hydration, by the scripts below and by AutoClipper's window, are on <html> too.
     <html
       lang="en"
       className="h-full antialiased"
@@ -51,6 +54,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script src="/runtime-config.js" />
         {/* Restore the remembered sidebar width before the first paint. */}
         <script dangerouslySetInnerHTML={{ __html: SIDEBAR_INIT_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: APP_WINDOW_SCRIPT }} />
         {onboardingPossible() && (
           <script
             dangerouslySetInnerHTML={{ __html: FIRST_RUN_COVER_SCRIPT }}
@@ -71,6 +75,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           {children}
           {sample && <SampleNote />}
         </ToastProvider>
+        <PageScrollbar />
+        <WindowControls />
       </body>
     </html>
   );

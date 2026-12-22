@@ -183,7 +183,7 @@ export function SidebarContent({
     >
       {/* Top row: the logo, and the collapse control on the desktop sidebar. */}
       <div
-        className={`flex h-12 shrink-0 items-center ${
+        className={`window-drag app-logo-row flex h-12 shrink-0 items-center ${
           rail
             ? "justify-center sidebar-expanded:justify-between sidebar-expanded:pl-1"
             : "pl-1"

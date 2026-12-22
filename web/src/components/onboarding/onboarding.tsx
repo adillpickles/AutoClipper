@@ -235,7 +235,7 @@ export function Onboarding({
           <Button
             variant="ghost"
             size="sm"
-            className="absolute top-5 right-5"
+            className="absolute top-[calc(var(--window-top)+1.25rem)] right-5"
             onClick={() => {
               if (greeting) {
                 setShort(true);

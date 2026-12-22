@@ -42,7 +42,8 @@ function useScrolled(): boolean {
  * the page, so a page's backdrop runs up behind it to the window's edge, and filled once the
  * page scrolls under it. 48px on a phone; from 768px it's only as tall as what it shows: 48px
  * with breadcrumbs or a status, nothing at all without them, so no empty band sits above the
- * page. Its height is `--app-topbar-h` on the shell, which backdrops reach up by.
+ * page. In AutoClipper's own window it's also the title bar: as tall as the window's buttons, with
+ * room for them, and its empty parts move the window. Its height is `--app-topbar-h` on the shell, which backdrops reach up by.
  */
 function TopBar({
   drawerOpen,
@@ -60,7 +61,7 @@ function TopBar({
     <header
       ref={barRef}
       data-scrolled={scrolled ? "true" : "false"}
-      className={`sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 px-3 transition-colors duration-200 sm:px-5 md:h-auto ${
+      className={`window-drag app-topbar sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 pr-[calc(var(--window-right)+0.75rem)] pl-3 transition-colors duration-200 sm:pr-[calc(var(--window-right)+1.25rem)] sm:pl-5 md:h-auto md:min-h-(--window-top) ${
         scrolled ? "bg-surface-canvas/90 backdrop-blur-md" : "bg-transparent"
       }`}
     >
@@ -86,9 +87,9 @@ function TopBar({
       </div>
       <div
         ref={slotRef}
-        className="flex min-w-0 flex-1 items-center md:[&:not(:empty)]:h-12"
+        className="flex min-w-0 flex-1 items-center md:[&:not(:empty)]:h-(--topbar-height)"
       />
-      <div className="flex items-center md:[&:has(button,[data-testid=mock-data-status])]:h-12">
+      <div className="flex items-center md:[&:has(button,[data-testid=mock-data-status])]:h-(--topbar-height)">
         <ShellStatus />
       </div>
     </header>

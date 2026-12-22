@@ -111,7 +111,7 @@ export function PreviewPicker<T extends string>({
       className={`${
         layout === "grid"
           ? "grid gap-x-3 gap-y-4"
-          : "-m-1 flex [scrollbar-width:thin] gap-3 overflow-x-auto p-1"
+          : "-m-1 flex gap-3 overflow-x-auto p-1"
       } ${className}`}
       style={
         layout === "grid"
