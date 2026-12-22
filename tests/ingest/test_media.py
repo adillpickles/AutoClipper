@@ -482,8 +482,6 @@ def test_download_within_the_duration_tolerance_is_kept(
     )
 
     assert path.is_file()
-    played_checks = [command for command in runner.commands if "-progress" in command.args]
-    assert len(played_checks) == (0 if reported_s is None else 1)
 
 
 def test_damaged_mpegts_download_is_deleted(tmp_path: Path, data_dir: Path) -> None:
@@ -1124,7 +1122,9 @@ def test_normalize_converts_to_16_khz_mono_pcm_via_a_partial_file(
 
     output = normalized_audio_path(data_dir, VIDEO_ID)
     partial = output.with_name(f"{output.name}.part")
-    check_source, measure_source, count_frames, convert, check_output = runner.commands
+    check_source, *reads, convert, check_output = runner.commands
+    # The two reads run at the same time, so either can be first.
+    count_frames, measure_source = sorted(reads, key=lambda command: command.program == "ffmpeg")
     assert check_source.args[-1] == os.fspath(source.absolute())
     measure = " ".join(measure_source.args)
     assert f"-dts_delta_threshold 86400 -progress pipe:1 -i {source.absolute()}" in measure
@@ -1229,7 +1229,7 @@ def test_frames_that_fail_to_decode_are_an_error_even_if_ffmpeg_exits_with_0(
     # FFmpeg 6.1 exits with 0 despite -max_error_rate; the frame count still catches it.
     runner = FakeFFmpeg(undecoded_fraction=undecoded_fraction)
 
-    with pytest.raises(FFmpegOutputError, match=r"of its audio frames failed to decode"):
+    with pytest.raises(FFmpegOutputError, match=r"of its audio frames fail to decode"):
         normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner)
 
     assert normalized_files(data_dir) == []
@@ -1312,12 +1312,13 @@ def test_existing_output_is_checked_and_reused_unless_forced(source: Path, data_
 
     reused = normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner)
     programs = [command.program for command in runner.commands]
-    assert programs == ["ffprobe", "ffmpeg", "ffprobe", "ffprobe"]
+    assert (sorted(programs[:3]), programs[3:]) == (["ffmpeg", "ffprobe", "ffprobe"], ["ffprobe"])
 
     runner.commands.clear()
     normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner, force=True)
     programs = [command.program for command in runner.commands]
-    assert programs == ["ffprobe", "ffmpeg", "ffprobe", "ffmpeg", "ffprobe"]
+    assert sorted(programs[:3]) == ["ffmpeg", "ffprobe", "ffprobe"]
+    assert programs[3:] == ["ffmpeg", "ffprobe"]
     assert reused.duration_s == pytest.approx(3.0)
 
 
@@ -1332,7 +1333,8 @@ def test_existing_output_that_fails_the_checks_is_converted_again(
         normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner)
 
     programs = [command.program for command in runner.commands]
-    assert programs == ["ffprobe", "ffmpeg", "ffprobe", "ffprobe", "ffmpeg", "ffprobe"]
+    assert sorted(programs[:3]) == ["ffmpeg", "ffprobe", "ffprobe"]
+    assert programs[3:] == ["ffprobe", "ffmpeg", "ffprobe"]
 
 
 def test_missing_source_is_an_error(data_dir: Path, tmp_path: Path) -> None:
@@ -1875,6 +1877,21 @@ def test_prepare_downloads_then_normalizes(
     assert (raw_audio_dir(data_dir) / f"{VIDEO_ID}.m4a").is_file()
     assert audio.path == normalized_audio_path(data_dir, VIDEO_ID)
     assert audio.duration_s == pytest.approx(1.0, abs=0.05)
+
+
+def test_prepare_checks_a_new_download_once_and_an_earlier_one_again(data_dir: Path) -> None:
+    runner = downloaded_probe()
+    runner.output_probe = probe_output(duration_s=4.0)
+
+    def prepare() -> list[str]:
+        runner.commands.clear()
+        prepare_vod_audio(VIDEO_ID, data_dir=data_dir, downloader=FakeDownloader(), runner=runner)
+        args = [arg for command in runner.commands for arg in command.args]
+        return [arg for arg in args if arg in ("-count_frames", "-progress")]
+
+    assert sorted(prepare()) == ["-count_frames", "-progress"]
+    # A file left by an earlier run may have been changed since.
+    assert sorted(prepare()) == ["-count_frames", "-progress"]
 
 
 # --- Live --------------------------------------------------------------------------------------
