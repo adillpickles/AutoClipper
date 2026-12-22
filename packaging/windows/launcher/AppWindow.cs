@@ -194,6 +194,12 @@ namespace AutoClipper.Launcher
         private bool _ready;
         private bool _fullScreen;
         private bool _maximizedBeforeFullScreen;
+        private bool _noTitleBar = true; // The page reaches the window's top edge (WindowFrame).
+        private bool _pageHasButtons;
+        private bool? _maximizedShown;
+        private string _appOrigin; // Set once the app shows; its pages may press the window's buttons.
+        private readonly TopEdge _topEdge;
+        private readonly StandInBar _bar;
 
         protected override bool ShowWithoutActivation
         {
@@ -252,6 +258,13 @@ namespace AutoClipper.Launcher
             Controls.Add(_opening);
             _opening.BringToFront();
 
+            _bar = new StandInBar(this, Canvas);
+            _topEdge = new TopEdge(this);
+            Controls.Add(_bar);
+            Controls.Add(_topEdge);
+            _bar.BringToFront();
+            _topEdge.BringToFront();
+
             // A server that stops closes the window; the launcher then says what happened.
             _healthTimer = new Timer();
             _healthTimer.Interval = 500;
@@ -287,6 +300,89 @@ namespace AutoClipper.Launcher
         {
             base.OnHandleCreated(e);
             DarkFrame.Apply(Handle);
+            WindowFrame.Refresh(Handle);
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            if (_bar == null || !IsHandleCreated)
+            {
+                return;
+            }
+            float scale = Math.Max(96, Win32.WindowDpi(Handle)) / 96f;
+            _bar.SetBounds(0, 0, ClientSize.Width, (int)Math.Round(AppWindowLogic.TopRowHeight * scale));
+            _topEdge.SetBounds(0, 0, ClientSize.Width, (int)Math.Round(AppWindowLogic.TopEdgeHeight * scale));
+            ShowTopRow();
+        }
+
+        /// <summary>Who draws the window's top row now: the page, or the bar that stands in for it.</summary>
+        private void ShowTopRow()
+        {
+            _bar.Visible = _noTitleBar && !_fullScreen && !_pageHasButtons;
+            _topEdge.Visible = _noTitleBar && !_fullScreen && WindowState == FormWindowState.Normal;
+            bool maximized = WindowState == FormWindowState.Maximized;
+            if (WindowState != FormWindowState.Minimized && _maximizedShown != maximized)
+            {
+                _maximizedShown = maximized;
+                _bar.Invalidate(true);
+                TellMaximized();
+            }
+        }
+
+        private async void TellMaximized()
+        {
+            try
+            {
+                if (_noTitleBar && _webView != null && _webView.CoreWebView2 != null)
+                {
+                    await _webView.CoreWebView2.ExecuteScriptAsync(
+                        AppWindowLogic.MaximizedScript(WindowState == FormWindowState.Maximized));
+                }
+            }
+            catch (Exception ex)
+            {
+                _log("Couldn't tell the page the window's size changed: " + ex.GetType().Name);
+            }
+        }
+
+        /// <summary>
+        /// A page is up, or isn't: unless it drew the window's buttons, the bar shows them. A page
+        /// that hangs answers once it's back.
+        /// </summary>
+        private async void CheckButtons()
+        {
+            bool drawn = false;
+            try
+            {
+                drawn = await _webView.CoreWebView2.ExecuteScriptAsync(AppWindowLogic.HasButtonsScript) == "true";
+            }
+            catch (Exception ex)
+            {
+                _log("Couldn't look for the page's window buttons: " + ex.GetType().Name);
+            }
+            if (!IsDisposed)
+            {
+                SetPageHasButtons(drawn);
+            }
+        }
+
+        private void SetPageHasButtons(bool drawn)
+        {
+            if (_pageHasButtons != drawn)
+            {
+                _pageHasButtons = drawn;
+                ShowTopRow();
+            }
+        }
+
+        /// <summary>This WebView2 can't let a page move the window: keep Windows' title bar.</summary>
+        private void KeepTitleBar(string why)
+        {
+            _log("The window keeps its title bar: " + why);
+            _noTitleBar = false;
+            WindowFrame.Refresh(Handle);
+            ShowTopRow();
         }
 
         protected override void OnLoad(EventArgs e)
@@ -307,6 +403,15 @@ namespace AutoClipper.Launcher
                 MinimumSize = AppWindowLogic.ScaleToScreen(AppWindowLogic.MinimumSize, dpi, Rectangle.Empty);
                 Win32.SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top,
                     Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == WindowFrame.WM_NCCALCSIZE && m.WParam != IntPtr.Zero && _noTitleBar && !_fullScreen
+                && WindowState != FormWindowState.Minimized)
+            {
+                int top = ((Win32.RECT)Marshal.PtrToStructure(m.LParam, typeof(Win32.RECT))).Top;
+                base.WndProc(ref m);
+                WindowFrame.GiveTopToPage(m.HWnd, m.LParam, top);
                 m.Result = IntPtr.Zero;
                 return;
             }
@@ -368,6 +473,16 @@ namespace AutoClipper.Launcher
                 {
                     core.ContextMenuRequested += OnContextMenuRequested;
                 }
+                try
+                {
+                    // Lets the page's top row move the window (CSS app-region). From WebView2 120 on.
+                    settings.IsNonClientRegionSupportEnabled = true;
+                }
+                catch (Exception ex)
+                {
+                    KeepTitleBar("WebView2 " + _webView.CoreWebView2.Environment.BrowserVersionString + " is too old ("
+                        + ex.GetType().Name + ")");
+                }
                 SetPageRights(settings);
 
                 core.NavigationStarting += OnNavigationStarting;
@@ -377,6 +492,11 @@ namespace AutoClipper.Launcher
                 core.ContainsFullScreenElementChanged += delegate { SetFullScreen(core.ContainsFullScreenElement); };
                 core.ProcessFailed += OnProcessFailed;
                 core.WebMessageReceived += OnWebMessageReceived;
+                if (_noTitleBar)
+                {
+                    core.DOMContentLoaded += delegate { TellMaximized(); };
+                    await core.AddScriptToExecuteOnDocumentCreatedAsync(AppWindowLogic.PageScript);
+                }
                 if (_firstRunScript != null)
                 {
                     _firstRunScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(_firstRunScript);
@@ -391,12 +511,12 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Only the setup page talks to the launcher. It also has nothing to reload, print or
-        /// right-click. Counts from the next navigation on.
+        /// The setup page talks to the launcher, and has nothing to reload, print or right-click.
+        /// The app only presses the window's buttons. Counts from the next navigation on.
         /// </summary>
         private void SetPageRights(CoreWebView2Settings settings)
         {
-            settings.IsWebMessageEnabled = _setupPage;
+            settings.IsWebMessageEnabled = _setupPage || _noTitleBar;
             settings.AreBrowserAcceleratorKeysEnabled = !_setupPage;
             settings.AreDefaultContextMenusEnabled = !_setupPage;
             settings.IsZoomControlEnabled = !_setupPage;
@@ -494,19 +614,23 @@ namespace AutoClipper.Launcher
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
-            if (!_setupPage || !AppWindowLogic.IsSameFile(e.Source, _url))
+            bool setupPage = _setupPage && AppWindowLogic.IsSameFile(e.Source, _url);
+            if (!setupPage && (_appOrigin == null || AppWindowLogic.AppOrigin(e.Source) != _appOrigin))
             {
                 return;
             }
             string word;
             try { word = e.TryGetWebMessageAsString(); }
             catch (ArgumentException) { return; }
-            if (word == "close")
+            if (AppWindowLogic.IsWindowWord(word))
             {
-                Close();
-                return;
+                // Not from inside WebView2's event: closing takes the view down.
+                Post(delegate { WindowFrame.Do(this, word); });
             }
-            _onWord(word);
+            else if (setupPage)
+            {
+                _onWord(word);
+            }
         }
 
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
@@ -559,11 +683,16 @@ namespace AutoClipper.Launcher
 
         private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
+            string source = _webView.CoreWebView2 != null ? _webView.CoreWebView2.Source : null;
+            // The sign-in file is up only for a moment between two pages with buttons.
+            if (_noTitleBar && (!AppWindowLogic.IsSameFile(source, _url) || _setupPage))
+            {
+                CheckButtons();
+            }
             if (_ready)
             {
                 return;
             }
-            string source = _webView.CoreWebView2 != null ? _webView.CoreWebView2.Source : null;
             int status = e.HttpStatusCode;
             if (_setupPage)
             {
@@ -590,6 +719,7 @@ namespace AutoClipper.Launcher
             {
                 // Ready means signed in and showing one of AutoClipper's own pages.
                 _ready = true;
+                _appOrigin = AppWindowLogic.AppOrigin(source);
                 _loadTimer.Stop();
                 _opening.Visible = false;
                 if (_firstRunScriptId != null)
@@ -621,8 +751,14 @@ namespace AutoClipper.Launcher
             {
                 Fail("WebView2's browser process stopped");
             }
+            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            {
+                SetPageHasButtons(false);
+                CheckButtons();
+            }
             else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
             {
+                SetPageHasButtons(false);
                 try { _webView.CoreWebView2.Reload(); }
                 catch { }
             }
@@ -689,7 +825,9 @@ namespace AutoClipper.Launcher
                     WindowState = FormWindowState.Maximized;
                 }
                 DarkFrame.Apply(Handle);
+                WindowFrame.Refresh(Handle);
             }
+            ShowTopRow();
         }
 
         /// <summary>Where the window was last time, or the old app window's size in the middle of the screen.</summary>
@@ -701,6 +839,7 @@ namespace AutoClipper.Launcher
         {
             if (LauncherLogic.Quiet)
             {
+                Size = AppWindowLogic.DefaultClientSize;
                 return;
             }
             Win32.MonitorArea primary;
@@ -920,6 +1059,16 @@ namespace AutoClipper.Launcher
             }
             primary = first;
             return found.ToArray();
+        }
+
+        /// <summary>A monitor's whole area, taskbar included.</summary>
+        public static bool TryScreen(IntPtr monitor, out RECT screen)
+        {
+            MONITORINFO info = new MONITORINFO();
+            info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            bool found = monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info);
+            screen = info.rcMonitor;
+            return found;
         }
 
         private static bool TryDescribe(IntPtr monitor, out MonitorArea area, out bool isPrimary)

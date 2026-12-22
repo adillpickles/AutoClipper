@@ -85,6 +85,7 @@ LAUNCHER_SOURCES = (
 WINDOW_SOURCES = (
     "packaging/windows/launcher/AppWindowLogic.cs",
     "packaging/windows/launcher/AppWindow.cs",
+    "packaging/windows/launcher/WindowFrame.cs",
 )
 WINDOW_ASSEMBLY = "AutoClipper.Window.dll"
 WINDOW_REFERENCES = ("System.Windows.Forms.dll", "System.Drawing.dll")

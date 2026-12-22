@@ -55,6 +55,66 @@ namespace AutoClipper.Launcher
             return string.Equals((windowSetting ?? string.Empty).Trim(), "devtools", StringComparison.OrdinalIgnoreCase);
         }
 
+        // What the page's window buttons say (web/src/lib/app-window.ts, packaging/setup.html).
+        public const string MinimizeWord = "minimize";
+        public const string MaximizeWord = "maximize";
+        public const string CloseWord = "close";
+
+        /// <summary>The window's top row, with its buttons, in 96-DPI pixels (--window-top in the web app).</summary>
+        public const int TopRowHeight = 32;
+
+        /// <summary>How deep the top edge resizes the window, in 96-DPI pixels.</summary>
+        public const int TopEdgeHeight = 5;
+
+        /// <summary>
+        /// Tells every page, before it paints, that it has no title bar and draws the window's
+        /// buttons itself.
+        /// </summary>
+        public const string PageScript =
+            "(function(){if(window!==top)return;"
+            + "var set=function(){document.documentElement.setAttribute('data-window','windows')};"
+            + "if(document.documentElement)set();"
+            + "else new MutationObserver(function(_,o){if(document.documentElement){o.disconnect();set()}})"
+            + ".observe(document,{childList:true})})()";
+
+        /// <summary>Whether the page drew the window's buttons.</summary>
+        public const string HasButtonsScript = "!!document.querySelector('[data-window-controls]')";
+
+        /// <summary>Has the page show the maximize or the restore picture.</summary>
+        public static string MaximizedScript(bool maximized)
+        {
+            return "document.documentElement.toggleAttribute('data-maximized'," + (maximized ? "true" : "false") + ")";
+        }
+
+        public static bool IsWindowWord(string word)
+        {
+            return word == MinimizeWord || word == MaximizeWord || word == CloseWord;
+        }
+
+        /// <summary>
+        /// The server a page came from (<c>http://127.0.0.1:47300</c>), or null for anything that
+        /// isn't one of AutoClipper's own pages.
+        /// </summary>
+        public static string AppOrigin(string url)
+        {
+            Uri uri;
+            return IsAppPageLoaded(url, 0) && Uri.TryCreate(url, UriKind.Absolute, out uri)
+                ? uri.GetLeftPart(UriPartial.Authority)
+                : null;
+        }
+
+        /// <summary>
+        /// Which part of the frame <paramref name="x"/> on the window's top edge stands for: the
+        /// edge, or a corner within <paramref name="corner"/> of an end (Windows' HT values).
+        /// </summary>
+        public static int TopEdgeHit(int x, int width, int corner)
+        {
+            const int Top = 12;
+            const int TopLeft = 13;
+            const int TopRight = 14;
+            return x < corner ? TopLeft : x >= width - corner ? TopRight : Top;
+        }
+
         /// <summary>How much of a saved window must be on a screen to put it back there.</summary>
         public static readonly Size MinimumVisible = new Size(160, 80);
 

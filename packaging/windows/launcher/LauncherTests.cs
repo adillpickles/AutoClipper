@@ -56,6 +56,8 @@ namespace AutoClipper.Launcher
             Run("ChildProcessJob aborts suspended child on assignment failure", TestJobAssignmentFailure);
             Run("Window tracking survives minimize and restore until destroyed", TestWindowTrackingMinimizeAndClose);
             Run("App window is preferred unless AUTOCLIPPER_WINDOW=browser", TestPreferAppWindow);
+            Run("Window buttons take three words, from the app's own address", TestWindowWords);
+            Run("Top edge resizes, with a corner at each end", TestTopEdgeHit);
             Run("App window keeps AutoClipper's pages and sends web links outside", TestAppWindowNavigation);
             Run("App window title falls back to AutoClipper", TestAppWindowTitle);
             Run("App window placement round-trips and stays on a screen", TestAppWindowPlacement);
@@ -809,6 +811,35 @@ namespace AutoClipper.Launcher
                 decoy.Dispose();
                 try { Directory.Delete(dir, true); } catch { }
             }
+        }
+
+        private static void TestWindowWords()
+        {
+            foreach (string word in new string[] { "minimize", "maximize", "close" })
+            {
+                Assert(AppWindowLogic.IsWindowWord(word), word);
+            }
+            foreach (string word in new string[] { null, "", "Close", "close ", "retry", "logs", "minimize;close" })
+            {
+                Assert(!AppWindowLogic.IsWindowWord(word), "not a window word: " + word);
+            }
+
+            const string App = "http://127.0.0.1:47300";
+            Assert(AppWindowLogic.AppOrigin(App + "/channels?channel=x#top") == App, "an app page's server");
+            Assert(AppWindowLogic.AppOrigin("http://127.0.0.1:47301/") != App, "another local server isn't the app");
+            Assert(AppWindowLogic.AppOrigin("https://example.com/") == null, "a website");
+            Assert(AppWindowLogic.AppOrigin("http://127.0.0.1.example.com:47300/") == null, "a look-alike");
+            Assert(AppWindowLogic.AppOrigin("file:///C:/x.html") == null, "a file");
+            Assert(AppWindowLogic.AppOrigin(null) == null, "no address");
+        }
+
+        private static void TestTopEdgeHit()
+        {
+            Assert(AppWindowLogic.TopEdgeHit(0, 1000, 15) == 13, "top left");
+            Assert(AppWindowLogic.TopEdgeHit(14, 1000, 15) == 13, "still the left corner");
+            Assert(AppWindowLogic.TopEdgeHit(15, 1000, 15) == 12, "the edge");
+            Assert(AppWindowLogic.TopEdgeHit(984, 1000, 15) == 12, "still the edge");
+            Assert(AppWindowLogic.TopEdgeHit(985, 1000, 15) == 14, "top right");
         }
 
         private static void TestPreferAppWindow()

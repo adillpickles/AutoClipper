@@ -63,6 +63,50 @@
         clip-path: inset(50%);
       }
 
+      /* AutoClipper's window has no title bar (data-window, set by the launcher): the top row moves
+         it and holds its buttons, as in the app (web/src/components/window). */
+      #window {
+        display: none;
+      }
+      [data-window] {
+        --top: 32px;
+      }
+      [data-window] #window {
+        position: fixed;
+        z-index: 1;
+        inset: 0 0 auto;
+        display: flex;
+        height: 32px;
+        justify-content: flex-end;
+        app-region: drag;
+      }
+      [data-window="mac"] #window button {
+        display: none;
+      }
+      #window button {
+        display: grid;
+        width: 46px;
+        height: 32px;
+        padding: 0;
+        border-radius: 0;
+        background: none;
+        place-items: center;
+        app-region: no-drag;
+      }
+      #window button:hover {
+        background: rgb(255 255 255 / 0.09);
+      }
+      #window button:active {
+        background: rgb(255 255 255 / 0.05);
+      }
+      #window [data-window-button="close"]:hover {
+        background: #c42b1c;
+      }
+      html:not([data-maximized]) .maximized,
+      [data-maximized] .normal {
+        display: none;
+      }
+
       /* The quiet purple light behind everything. */
       #glow {
         position: fixed;
@@ -354,7 +398,7 @@
 
       #skip {
         position: fixed;
-        top: 20px;
+        top: calc(var(--top, 0px) + 20px);
         right: 20px;
         opacity: 0;
         visibility: hidden;
@@ -423,6 +467,25 @@
   </head>
   <body data-scene="">
     <div id="glow" aria-hidden="true"></div>
+    <div id="window" data-window-controls>
+      <button type="button" tabindex="-1" data-window-button="minimize" aria-label="Minimize">
+        <svg width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true"><path d="M0 5.5h10" /></svg>
+      </button>
+      <button type="button" tabindex="-1" data-window-button="maximize" aria-label="Maximize">
+        <svg width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true">
+          <rect class="normal" x=".5" y=".5" width="9" height="9" rx="1.5" />
+          <g class="maximized">
+            <rect x=".5" y="2.5" width="7" height="7" rx="1.25" />
+            <path d="M2.7 .5h5.05A1.75 1.75 0 0 1 9.5 2.25V7.3" />
+          </g>
+        </svg>
+      </button>
+      <button type="button" tabindex="-1" data-window-button="close" aria-label="Close">
+        <svg width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true">
+          <path d="M.4 .4l9.2 9.2M9.6 .4L.4 9.6" />
+        </svg>
+      </button>
+    </div>
     <button id="skip" class="quiet" type="button">Skip intro</button>
 
     <main>
@@ -645,6 +708,10 @@
         scene("wait");
         send(byId("action").dataset.word);
       });
+      for (const button of document.querySelectorAll("[data-window-button]")) {
+        button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("click", () => send(button.dataset.windowButton));
+      }
       for (const id of ["yes", "no"]) {
         byId(id).addEventListener("click", () => {
           scene("wait");
