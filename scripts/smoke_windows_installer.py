@@ -590,6 +590,22 @@ def run_smoke_test(
             ):
                 raise RuntimeError(f"Missing or incomplete .env at {env_file}")
 
+            # Ranking and captions work on a PC without Microsoft's C++ runtime.
+            runtime = subprocess.run(
+                [
+                    str(install_dir / ".venv" / "Scripts" / "python.exe"),
+                    str(Path(__file__).with_name("check_windows_runtime.py")),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            if runtime.returncode != 0:
+                raise RuntimeError(f"C++ runtime check failed:\n{runtime.stdout}{runtime.stderr}")
+            print(runtime.stdout.strip())
+
             # Python stays inside the install folder: no registry entry for it.
             leaked = _python_registry_entries_under(install_dir)
             if leaked:
