@@ -307,6 +307,7 @@ export function DialogHeader({
         type="button"
         onClick={onClose}
         aria-label={closeLabel}
+        data-dialog-close=""
         className="-mt-1 -mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-pill text-ink-secondary transition-colors hover:bg-surface-control hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
       >
         <svg

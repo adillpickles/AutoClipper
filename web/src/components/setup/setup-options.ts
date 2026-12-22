@@ -38,8 +38,11 @@ export interface SetupDraft {
   clips: boolean;
   highlights: boolean;
   clipLength: ClipLength;
-  /** Chosen clip count (1-20); null is automatic for the analyzed range. */
-  clipCount: number | null;
+  /**
+   * Chosen clip count (1-20), or null once Auto is picked; undefined until the person picks
+   * either, which is automatic too but leaves an earlier analysis's count as it is.
+   */
+  clipCount: number | null | undefined;
   layout: SetupLayout;
   captions: boolean;
   captionStyle: CaptionStyle;
@@ -69,7 +72,7 @@ function profileOutputs(
     highlights: profile.outputs.highlights,
     clipLength: profile.clip_length,
     // Profiles don't store a clip count: every analysis starts at the automatic count.
-    clipCount: null,
+    clipCount: undefined,
     layout: supportedLayout(profile.layout, capabilities),
     // `null` and `true` both mean "on when the server can caption" (§ 9.10).
     captions: capabilities.captionsAvailable && profile.captions !== false,
@@ -255,9 +258,10 @@ export function draftOptions(
         ? draft.rangeEndS
         : null,
     clip_length: draft.clipLength,
-    // Omitted when automatic (null is the server's default), so older servers keep working, and
-    // for highlights alone: the page hides it then, but it would still limit the video's moments.
-    ...(draft.clips && draft.clipCount !== null
+    // Only when picked (null is Auto), so the same link again keeps the count its analysis has.
+    // Omitted for highlights alone: the page hides it then, but it would still limit the
+    // video's moments.
+    ...(draft.clips && draft.clipCount !== undefined
       ? { clip_count: draft.clipCount }
       : {}),
     outputs: { clips: draft.clips, highlights: draft.highlights },

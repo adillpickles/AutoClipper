@@ -1873,6 +1873,7 @@ export function createMockClient(
       return {
         groups: [
           { id: "source_media", bytes: 0, deletable: true },
+          { id: "uploads", bytes: 0, deletable: true },
           { id: "renders", bytes: 0, deletable: true },
           { id: "working", bytes: 0, deletable: true },
           { id: "kept", bytes: 0, deletable: false },
@@ -2492,15 +2493,18 @@ export function createMockClient(
         request.reanalyze ?? false,
       );
       if (reusable) {
-        // The analysis is shared; outputs asked for now are added to the job's and the latest
-        // clip count is kept (#259, § 3.1).
+        // The analysis is shared; outputs asked for now are added to the job's, and a clip
+        // count chosen now replaces the job's (#259, § 3.1).
         const kept = reusable.stored.options ?? DEFAULT_JOB_OPTIONS;
         const outputs = {
           clips: kept.outputs.clips || options.outputs.clips,
           highlights: kept.outputs.highlights || options.outputs.highlights,
         };
-        const clipCountChanged =
-          (kept.clip_count ?? null) !== (options.clip_count ?? null);
+        const clipCount =
+          request.clip_count === undefined
+            ? (kept.clip_count ?? null)
+            : (options.clip_count ?? null);
+        const clipCountChanged = (kept.clip_count ?? null) !== clipCount;
         const outputsChanged =
           outputs.clips !== kept.outputs.clips ||
           outputs.highlights !== kept.outputs.highlights;
@@ -2511,7 +2515,7 @@ export function createMockClient(
             options: {
               ...kept,
               outputs,
-              clip_count: options.clip_count ?? null,
+              clip_count: clipCount,
             },
           };
           next = {

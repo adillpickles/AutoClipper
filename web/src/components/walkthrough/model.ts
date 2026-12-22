@@ -75,7 +75,7 @@ export interface WalkthroughStep {
   advanceOn?: AdvanceTrigger | readonly AdvanceTrigger[];
   /**
    * When an `advanceOn` trigger fires, the card stays on the step just done for a calm pause,
-   * with a thin accent fill across its bottom, so the visitor sees what they did; the next step
+   * ticked, with a thin accent fill across its bottom, so the visitor sees it worked; the next step
    * shows after that (`REST_MS` by default). `ms` makes that longer (watching a clip), `endsEarly`
    * ends it sooner once it holds (the clip paused), and `keepSpotlight` keeps this step's
    * spotlight meanwhile, so what they watch stays lit while the rest stays dim.

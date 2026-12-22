@@ -6,7 +6,7 @@
 // the stream timeline, with a pop-up per clip (`?clip=<candidate_id>`, one history entry, so
 // Back closes it). `/jobs/<job_id>` redirects here (next.config.ts).
 
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, usePathname, useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -384,9 +384,13 @@ function ResultsView({
   // Coming back from the clip editor (its Back to highlights link, or browser Back) reopens
   // the picker: `?highlights=1` opens it and is dropped from the URL; a saved picker draft
   // opens it too when the page is shown again. Render-time state adjustment, like the clip
-  // list's `wantsAll` below; the parameter is cleared outside render.
-  const highlightsParam = searchParams.get("highlights");
+  // list's `wantsAll` below; the parameter is cleared outside render. Only while this page
+  // shows: Next keeps it mounted, hidden, behind the editor and whatever page comes next.
+  const showing =
+    usePathname() === `/jobs/${encodeURIComponent(jobId)}/results`;
+  const highlightsParam = showing ? searchParams.get("highlights") : null;
   if (
+    showing &&
     !highlightsOpen &&
     (highlightsParam !== null ||
       (highlightsDraft(jobId) !== null && !highlightsEditingLeft(jobId)))

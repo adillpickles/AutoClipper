@@ -1596,6 +1596,63 @@ describe("HighlightsDialog play order, retry and caption spot", () => {
     );
   });
 
+  it("scrolls a strip that's too long: a swipe leaves the order alone, a hold picks a tile up", () => {
+    // jsdom lays nothing out: say that only this strip has more than fits.
+    const isStrip = (element: Element) =>
+      element.getAttribute("aria-label") === "Play order";
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(
+      function (this: Element) {
+        return isStrip(this) ? 700 : 0;
+      },
+    );
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
+      function (this: Element) {
+        return isStrip(this) ? 300 : 0;
+      },
+    );
+    vi.useFakeTimers();
+    try {
+      render(dialog(() => undefined));
+      const strip = () => screen.getByRole("list", { name: "Play order" });
+      const first = () => strip().children[0].getAttribute("aria-label");
+      expect(strip().className).toContain("overflow-x-auto");
+      act(() => {
+        fireEvent.scroll(strip());
+      });
+      expect(strip().style.maskImage).toContain("transparent");
+      const layOut = () =>
+        Array.from(strip().children).forEach((tile, index) => {
+          vi.spyOn(tile, "getBoundingClientRect").mockReturnValue({
+            left: index * 100,
+            width: 100,
+          } as DOMRect);
+        });
+      layOut();
+      const touch = { button: 0, pointerId: 1, pointerType: "touch" };
+
+      // A swipe: the browser scrolls and takes the pointer over before the hold is up.
+      fireEvent.pointerDown(strip().children[0], { ...touch, clientX: 20 });
+      fireEvent.pointerMove(strip(), { ...touch, clientX: 170 });
+      fireEvent.pointerCancel(strip(), touch);
+      act(() => void vi.advanceTimersByTime(1000));
+      fireEvent.pointerMove(strip(), { ...touch, clientX: 170 });
+      expect(first()).toBe("1st: moment #1, 0:30");
+      expect(fireEvent.touchMove(strip())).toBe(true); // free to scroll
+
+      // A hold: the tile moves with the finger, and the strip stays still under it.
+      fireEvent.pointerDown(strip().children[0], { ...touch, clientX: 20 });
+      act(() => void vi.advanceTimersByTime(400));
+      expect(fireEvent.touchMove(strip())).toBe(false);
+      fireEvent.pointerMove(strip(), { ...touch, clientX: 170 });
+      expect(first()).toBe("1st: moment #2, 0:25");
+      fireEvent.pointerUp(strip(), touch);
+      expect(fireEvent.touchMove(strip())).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("swaps a short clip with a longer one once, only past the longer one's middle", () => {
     render(dialog(() => undefined));
     const strip = () => screen.getByRole("list", { name: "Play order" });

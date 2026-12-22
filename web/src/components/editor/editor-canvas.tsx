@@ -21,6 +21,7 @@ import {
   mainPaneAspect,
   paneVideoPlacement,
   screenshareTopFraction,
+  sourceAspect,
   toRatio,
   type SourceSize,
 } from "@/lib/crop";
@@ -46,9 +47,12 @@ function paneStyle(pane: Pane): CSSProperties {
   };
 }
 
+/** A clip's layout, or `source`: the video as it is, which is how a highlights video plays it. */
+export type CanvasLayout = SetupLayout | "source";
+
 /** Where the main and facecam panes sit in the output for `layout` (§ 6.1's pane table). */
 function panesFor(
-  layout: SetupLayout,
+  layout: CanvasLayout,
   source: SourceSize | null,
   facecamFraction: number,
 ): { main: Pane; facecam: Pane | null } {
@@ -125,8 +129,8 @@ export function EditorCanvas({
   src: string | null;
   /** The lead video's accessible name ("Preview of clip 1"). */
   label: string;
-  layout: SetupLayout;
-  /** The main pane's box; ignored by Full frame, which shows the whole frame. */
+  layout: CanvasLayout;
+  /** The main pane's box; ignored by Full frame and `source`, which show the whole frame. */
   mainCrop: Rect | null;
   /** The facecam pane's box (Split facecam, Screen share). */
   facecamCrop: Rect | null;
@@ -177,12 +181,18 @@ export function EditorCanvas({
   const captionCenterY =
     layout === "screenshare" ? screenshareTopFraction(source) * 100 : 74;
   const captionMinimalBottom = layout === "screenshare" ? null : 19.3;
-  const mainAspect = mainPaneAspect(layout, source, facecamFraction);
+  const mainAspect =
+    layout === "source"
+      ? null
+      : mainPaneAspect(layout, source, facecamFraction);
   const mainPlacement =
-    layout === "fit" || mainAspect === null
+    mainAspect === null
       ? paneVideoPlacement(FULL_FRAME, 1)
       : paneVideoPlacement(mainCrop ?? FULL_FRAME, toRatio(mainAspect, source));
-  const facecamAspect = facecamPaneAspect(layout, source, facecamFraction);
+  const facecamAspect =
+    layout === "source"
+      ? null
+      : facecamPaneAspect(layout, source, facecamFraction);
   const facecamPlacement =
     panes.facecam && facecamAspect !== null && facecamCrop
       ? paneVideoPlacement(
@@ -196,8 +206,12 @@ export function EditorCanvas({
     <div
       data-testid="editor-canvas"
       data-layout={layout}
-      className={`[container-type:inline-size] relative aspect-[9/16] overflow-hidden rounded-card bg-surface-media ${className}`}
-      style={style}
+      className={`[container-type:inline-size] relative overflow-hidden rounded-card bg-surface-media ${layout === "source" ? "" : "aspect-[9/16]"} ${className}`}
+      style={
+        layout === "source"
+          ? { aspectRatio: sourceAspect(source), ...style }
+          : style
+      }
     >
       {src && (
         <>

@@ -5,10 +5,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   clearHighlightsDraft,
   clearRememberedTrim,
+  endHighlightsTrips,
   highlightsDraft,
+  highlightsEditingLeft,
   isTrimReset,
   rememberExport,
   rememberHighlightsDraft,
+  markHighlightsEditing,
   rememberTrim,
   rememberedExport,
   rememberedTrim,
@@ -132,6 +135,40 @@ describe("shared job state helpers", () => {
 
     clearHighlightsDraft("job_1");
     expect(highlightsDraft("job_1")).toBeNull();
+  });
+
+  it("ends a highlights trip once another page shows, and keeps the trims", () => {
+    const draft = {
+      picked: ["c001"],
+      order: "chronological" as const,
+      customOrder: [],
+      captionsChoice: null,
+      optionsSet: false,
+      optionsChoice: null,
+    };
+    const start = () => {
+      for (const job of ["job 1", "job_2"]) {
+        rememberHighlightsDraft(job, draft);
+        markHighlightsEditing(job);
+      }
+    };
+    start();
+    rememberTrim("job 1", "c001", { start_s: 1, end_s: 9 });
+
+    // The editor and the results are part of the trip, for their own job only.
+    endHighlightsTrips("/jobs/job%201/results/c001");
+    expect(highlightsDraft("job 1")).toEqual(draft);
+    expect(highlightsEditingLeft("job 1")).toBe(true);
+    expect(highlightsDraft("job_2")).toBeNull();
+    endHighlightsTrips("/jobs/job%201/results");
+    expect(highlightsDraft("job 1")).toEqual(draft);
+
+    start();
+    endHighlightsTrips("/library");
+    expect(highlightsDraft("job 1")).toBeNull();
+    expect(highlightsEditingLeft("job 1")).toBe(false);
+    expect(highlightsDraft("job_2")).toBeNull();
+    expect(rememberedTrim("job 1", "c001")).toEqual({ start_s: 1, end_s: 9 });
   });
 
   it("ignores malformed highlights drafts safely", () => {

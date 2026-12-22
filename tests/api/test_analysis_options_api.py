@@ -357,7 +357,14 @@ def test_a_different_clip_count_reuses_the_analysis_and_updates_the_job_choice(
     result = client.get(f"{API}/jobs/{first['job_id']}/result").json()
     assert result["clip_count"] == 7
 
-    auto = client.post(f"{API}/jobs", json={"vod": VIDEO_ID})
+    # Pasting the link again without picking a number keeps the one picked before.
+    unpicked = client.post(f"{API}/jobs", json={"vod": VIDEO_ID})
+    assert unpicked.status_code == 200, unpicked.text
+    assert unpicked.json()["job_id"] == first["job_id"]
+    assert unpicked.json()["options"]["clip_count"] == 7
+    assert client.get(f"{API}/jobs/{first['job_id']}/result").json()["clip_count"] == 7
+
+    auto = client.post(f"{API}/jobs", json={"vod": VIDEO_ID, "clip_count": None})
     assert auto.status_code == 200, auto.text
     assert auto.json()["job_id"] == first["job_id"]
     assert auto.json()["options"]["clip_count"] is None

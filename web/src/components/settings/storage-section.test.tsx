@@ -291,6 +291,52 @@ describe("StorageSection: confirmation dialogs", () => {
     });
   });
 
+  it("frees the videos you added on their own, and says what needs them again", async () => {
+    const withUploads = (bytes: number) =>
+      usage({
+        groups: [
+          { id: "source_media", bytes: 2 * GB, deletable: true },
+          { id: "uploads", bytes, deletable: true },
+          { id: "renders", bytes: 0, deletable: true },
+          { id: "working", bytes: 0, deletable: true },
+          { id: "kept", bytes: 0, deletable: false },
+          { id: "output_folder", bytes: 0, deletable: false },
+        ],
+      });
+    state.cleanupStorage.mockResolvedValue(
+      result("uploads", 4 * GB, withUploads(0)),
+    );
+    render(<StorageSection initial={withUploads(4 * GB)} mock={false} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete videos you added" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Delete the videos you added?",
+    });
+    expect(
+      within(dialog).getByText(
+        "Frees 4 GB. Your original files, results and finished clips stay. To preview or export from one of these videos again, you’ll need to add it and analyze it again.",
+      ),
+    ).toBeTruthy();
+    expect(state.cleanupStorage).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Delete videos" }),
+    );
+    await waitFor(() =>
+      expect(state.cleanupStorage).toHaveBeenCalledWith({ target: "uploads" }),
+    );
+  });
+
+  it("offers nothing to delete on a server that only shows the sizes", () => {
+    const initial = usage({ vods: [vod()] });
+    initial.groups = initial.groups.map((g) => ({ ...g, deletable: false }));
+    render(<StorageSection initial={initial} mock={false} />);
+    expect(screen.getByText("2 GB")).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: /^Delete/ })).toEqual([]);
+    expect(screen.queryByText("Delete one video’s downloads")).toBeNull();
+  });
+
   it("shows the pending label while a cleanup runs", async () => {
     let resolve!: (value: StorageCleanupResult) => void;
     state.cleanupStorage.mockReturnValue(

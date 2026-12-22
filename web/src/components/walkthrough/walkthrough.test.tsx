@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { Dialog } from "@/components/ui/dialog";
+import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import {
   REST_MS,
   type WalkthroughLocation,
@@ -472,6 +472,91 @@ describe("Walkthrough", () => {
       "animate-tour-text-in",
     );
     await waitFor(() => expect(document.activeElement).toBe(card()));
+  });
+
+  it("ticks the step off while it rests instead of asking for it again", async () => {
+    const steps: WalkthroughStep[] = [
+      {
+        id: "click-two",
+        target: "#two",
+        title: "Press it",
+        body: "Press the button.",
+        advanceOn: { kind: "dom", event: "click" },
+      },
+      { id: "end", title: "End", body: "All of it." },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByText("Press the button.");
+    expect(card()!.querySelector("[data-walkthrough-tick]")).toBeNull();
+
+    fireEvent.click(screen.getByText("The second thing"));
+    await waitFor(() =>
+      expect(card()!.querySelector("[data-walkthrough-tick]")).not.toBeNull(),
+    );
+    expect(screen.getByRole("heading", { name: "Press it" })).toBeTruthy();
+    expect(screen.queryByText("Press the button.")).toBeNull();
+    expect(screen.getByText("Done.")).toBeTruthy();
+
+    // The next step is a fresh one: no tick.
+    await screen.findByRole("heading", { name: "End" });
+    expect(screen.getByText("All of it.")).toBeTruthy();
+    expect(card()!.querySelector("[data-walkthrough-tick]")).toBeNull();
+  });
+
+  it("starts below an open dialog's Close button on a phone", async () => {
+    const size = { width: window.innerWidth, height: window.innerHeight };
+    const resize = (width: number, height: number) => {
+      Object.defineProperty(window, "innerWidth", {
+        value: width,
+        configurable: true,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        value: height,
+        configurable: true,
+      });
+    };
+    resize(375, 220);
+    try {
+      function DialogTour() {
+        const steps: WalkthroughStep[] = [
+          { id: "in-modal", target: "#clip-control", title: "Why", body: "" },
+        ];
+        const [state, dispatch] = useWalkthrough(steps);
+        return (
+          <>
+            <button type="button" onClick={() => dispatch({ type: "start" })}>
+              Start
+            </button>
+            <Dialog labelledBy="clip-h" onClose={() => undefined}>
+              <DialogHeader
+                titleId="clip-h"
+                title="Clip"
+                onClose={() => undefined}
+              />
+              <button id="clip-control" type="button">
+                Download
+              </button>
+            </Dialog>
+            <Walkthrough
+              steps={steps}
+              state={state}
+              dispatch={dispatch}
+              location={HOME}
+              label="Tour"
+            />
+          </>
+        );
+      }
+      render(<DialogTour />);
+      fireEvent.click(screen.getByText("Start"));
+      await screen.findByRole("heading", { name: "Why" });
+      // Every element's box here ends at 140 px, so the card starts under that.
+      await waitFor(() => expect(card()!.style.top).toBe("152px"));
+      expect(card()!.style.bottom).toBe("");
+    } finally {
+      resize(size.width, size.height);
+    }
   });
 
   it("advances when an advance trigger fires during a same-step pause", async () => {

@@ -316,6 +316,9 @@ describe("SettingsView: loading", () => {
     expect(links[0].className).toContain("before:bg-accent");
     expect(links[1].className).not.toContain("bg-accent-soft");
     expect(links[1].className).toContain("text-ink-secondary");
+    // Heavier than the page's own lists, and the current one heavier still.
+    expect(links[0].className).toContain("font-semibold");
+    expect(links[1].className).toContain("font-medium");
   });
 
   it("jumps to a section at once under reduced motion", async () => {
@@ -353,6 +356,35 @@ describe("SettingsView: loading", () => {
       block: "start",
     });
     expect(links[help].getAttribute("aria-current")).toBe("location");
+  });
+
+  it("keeps the clicked group marked at the page's end until the user scrolls", async () => {
+    render(<SettingsView />);
+    await profileList();
+    await screen.findByTestId("twitch-keys-form");
+    const links = within(
+      screen.getByRole("navigation", { name: "On this page" }),
+    ).getAllByRole("link");
+    const marked = () =>
+      links.findIndex((l) => l.getAttribute("aria-current") === "location");
+    // The page's end is in view, where the last group is marked by position.
+    const page = document.documentElement;
+    Object.defineProperty(page, "scrollHeight", {
+      configurable: true,
+      value: window.innerHeight + 1,
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(page, "scrollHeight");
+    });
+    const beforeLast = links.length - 2;
+
+    fireEvent.click(links[beforeLast]);
+    fireEvent.scroll(window);
+    expect(marked()).toBe(beforeLast);
+
+    fireEvent.wheel(window);
+    fireEvent.scroll(window);
+    expect(marked()).toBe(links.length - 1);
   });
 
   it("marks the group in view", () => {

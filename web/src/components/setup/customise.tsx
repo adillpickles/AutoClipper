@@ -193,7 +193,7 @@ export function Customise({
               }
             >
               <ClipCountControl
-                value={draft.clipCount}
+                value={draft.clipCount ?? null}
                 autoValue={autoClipCountFor(draft, durationS)}
                 onSelect={(clipCount) =>
                   onChange(withClipCount(draft, clipCount))

@@ -1002,8 +1002,10 @@ class UpdateSettingsRequest(_Request):
     output_folder: Annotated[str, Field(max_length=4096)] | None
 
 
-type StorageGroupId = Literal["source_media", "renders", "working", "kept", "output_folder"]
-type StorageTarget = Literal["source_media", "renders", "working"]
+type StorageGroupId = Literal[
+    "source_media", "uploads", "renders", "working", "kept", "output_folder"
+]
+type StorageTarget = Literal["source_media", "uploads", "renders", "working"]
 
 
 class StorageGroup(_Response):

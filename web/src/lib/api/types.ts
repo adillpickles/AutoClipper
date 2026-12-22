@@ -171,7 +171,7 @@ export interface CreateJobRequest {
   range_start_s?: number | null;
   range_end_s?: number | null;
   clip_length?: ClipLength;
-  /** The requested clip count (1-20); omitted or null is automatic. */
+  /** The clip count (1-20), null for automatic; omitted keeps a reused job's own. */
   clip_count?: number | null;
   outputs?: Partial<JobOutputs>;
   /** What the automatic exports use (#259); null is the server's default. */
@@ -742,7 +742,7 @@ export interface UpdateSettingsRequest {
 
 /** Storage groups and cleanup (contract § 9.13). */
 export type StorageGroupId =
-  "source_media" | "renders" | "working" | "kept" | "output_folder";
+  "source_media" | "uploads" | "renders" | "working" | "kept" | "output_folder";
 
 export interface StorageGroup {
   id: StorageGroupId;
@@ -765,7 +765,7 @@ export interface StorageUsage {
   busy: boolean;
 }
 
-export type StorageTarget = "source_media" | "renders" | "working";
+export type StorageTarget = "source_media" | "uploads" | "renders" | "working";
 
 export interface StorageCleanupRequest {
   target: StorageTarget;
