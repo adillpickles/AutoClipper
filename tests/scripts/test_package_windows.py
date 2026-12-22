@@ -1303,6 +1303,21 @@ def test_smoke_run_installer_shows_the_log_tail_on_an_unexpected_exit(tmp_path: 
     )
 
 
+def test_setup_opens_the_app_without_redirection_guard(tmp_path: Path) -> None:
+    """The app Setup opens would inherit the guard, and then its first launch fails (error 448)."""
+    script = Path(__file__).parents[2] / "packaging" / "windows" / "AutoClipper.iss"
+    assert "RedirectionGuard=no" in script.read_text(encoding="utf-8").splitlines()
+
+    log = tmp_path / "setup.log"
+    status = "2026-12-22 14:37:58.123   RedirectionGuard status for current process: "
+    log.write_text(f"{status}Not enabling\n", encoding="utf-8")
+    smoke_windows_installer.check_opens_the_app_unguarded(log)
+    for text in (f"{status}Enabled in enforcing mode\n", "Setup version: Inno Setup\n"):
+        log.write_text(text, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="can't set up"):
+            smoke_windows_installer.check_opens_the_app_unguarded(log)
+
+
 _SAME_PATH_PROBE_ISS = """[Setup]
 AppName=SamePathProbe
 AppVersion=1

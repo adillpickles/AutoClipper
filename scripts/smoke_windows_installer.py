@@ -251,6 +251,20 @@ def run_installer(
     return result.returncode
 
 
+def check_opens_the_app_unguarded(setup_log: Path) -> None:
+    """Setup must not run with Windows' RedirectionGuard: the app it opens would inherit it.
+
+    This test starts the app itself, and as an admin, so it can't see that first launch fail.
+    """
+    text = setup_log.read_text(encoding="utf-8", errors="replace")
+    status = re.search(r"RedirectionGuard status for current process: (.+)", text)
+    if status is None or status[1].strip() != "Not enabling":
+        found = status[1].strip() if status else "no status in its log"
+        raise RuntimeError(
+            f"Setup runs with RedirectionGuard ({found}), so the app it opens can't set up."
+        )
+
+
 def check_refuses_foreign_folder(installer: Path, root: Path, env: dict[str, str]) -> None:
     """A fresh install into a folder with someone else's files is refused and changes nothing."""
     foreign = root / "someone-elses-folder"
@@ -520,6 +534,7 @@ def run_smoke_test(
         run_installer(
             _installer_cmd(installer, install_dir), root / "setup-install.log", env, what="Install"
         )
+        check_opens_the_app_unguarded(root / "setup-install.log")
         if not (install_dir / "autoclipper-install.marker").is_file():
             raise RuntimeError("Setup didn't mark its install folder as AutoClipper's.")
         launcher_exe = install_dir / "AutoClipper.exe"
