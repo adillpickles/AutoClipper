@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 DEFAULT_WEB_PORT = 47300
@@ -22,6 +23,10 @@ STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DIAGNOSTIC_LOG_NAMES = ("launcher.log", "backend.log", "web.log", "setup.log")
 WM_CLOSE = 0x0010
+WM_SYSCOMMAND = 0x0112
+SC_MINIMIZE = 0xF020
+SC_MAXIMIZE = 0xF030
+SC_RESTORE = 0xF120
 WINDOW_FILES = (
     "AutoClipper.Window.dll",
     "Microsoft.Web.WebView2.Core.dll",
@@ -395,6 +400,31 @@ def check_refuses_redirected_folder(
         raise RuntimeError(f"Removing the {name} junction changed the sentinel.")
 
 
+def check_window_frame(hwnd: int) -> None:
+    """The page fills the window to its top, and the window comes back at its old size."""
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    window = ctypes.c_void_p(hwnd)
+
+    def bounds() -> tuple[int, int, int, int]:
+        rect = wintypes.RECT()
+        user32.GetWindowRect(window, ctypes.byref(rect))
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    before = bounds()
+    corner = wintypes.POINT(0, 0)
+    user32.ClientToScreen(window, ctypes.byref(corner))
+    if abs(corner.y - before[1]) > 1:  # Windows rounds for a process that ignores the scale.
+        raise RuntimeError(f"The page starts {corner.y - before[1]} px below the window's top.")
+    for command in (SC_MAXIMIZE, SC_MINIMIZE):
+        user32.SendMessageW(window, WM_SYSCOMMAND, command, 0)
+        time.sleep(1)
+        user32.SendMessageW(window, WM_SYSCOMMAND, SC_RESTORE, 0)
+        time.sleep(1)
+        after = bounds()
+        if after != before:
+            raise RuntimeError(f"The window came back as {after}, not {before}.")
+
+
 def check_app_window(
     launcher_exe: Path,
     data_dir: Path,
@@ -459,6 +489,7 @@ def check_app_window(
             raise TimeoutError(
                 f"AutoClipper's window never showed the app.\n{_format_logs(logs_dir)}"
             )
+        check_window_frame(hwnd)
         print(f"Window ready (hwnd={hwnd}); closing it.")
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         user32.PostMessageW(ctypes.c_void_p(hwnd), WM_CLOSE, 0, 0)
