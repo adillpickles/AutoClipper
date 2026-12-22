@@ -168,9 +168,9 @@ class AppModel:
         ranking_rules: Whether the #192 ranking rules apply on top of its scores (exp-008).
         display_low_quantile: The zero point of the within-VOD 0-100 number
             (`within_vod_scale`); None keeps the grade-based number.
-        feature_versions: The ``feature_version`` per family (``chat``, ``audio``) the model
-            was trained on, which the run's features must match; None when unknown (not
-            checked). `AppModelResolver` sets it.
+        feature_versions: The ``feature_version`` per family (``chat``, ``audio``,
+            ``reactions``) the model was trained on, which the run's features must match; None
+            when unknown (not checked). `AppModelResolver` sets it.
     """
 
     scorer: Scorer
@@ -230,8 +230,9 @@ def build_feature_versions(directory: Path) -> dict[str, str] | None:
 
     ``build.json`` (scripts/build_app_model.py) lists them as
     ``versions.feature_versions.features_chat`` / ``features_audio``, each a list holding one
-    version. Anything else (no file, unreadable, another shape, several versions) is None: the
-    versions can't be checked.
+    version, and ``features_reactions`` for a model that reads the reaction features. Anything
+    else (no file, unreadable, another shape, several versions) is None: the versions can't be
+    checked.
     """
     try:
         data: object = json.loads((directory / BUILD_FILE).read_text(encoding="utf-8"))
@@ -242,7 +243,8 @@ def build_feature_versions(directory: Path) -> dict[str, str] | None:
     if not isinstance(tables, dict):
         return None
     found: dict[str, str] = {}
-    for family in ("chat", "audio"):
+    families = ["chat", "audio", *(["reactions"] if "features_reactions" in tables else [])]
+    for family in families:
         listed = tables.get(f"features_{family}")
         if not (isinstance(listed, list) and len(listed) == 1 and isinstance(listed[0], str)):
             return None

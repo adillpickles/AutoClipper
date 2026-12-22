@@ -36,6 +36,7 @@ from autoclipper.config import TwitchCredentials
 from autoclipper.features.activity import mark_missing_chat
 from autoclipper.features.audio import AUDIO_FEATURE_VERSION
 from autoclipper.features.chat import Lexicon, load_lexicon
+from autoclipper.features.reactions import reaction_feature_version
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
 from autoclipper.ingest import vod as vod_module
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
@@ -2918,6 +2919,85 @@ def test_the_default_ranking_falls_back_to_chat_loudness_with_one_warning(
     assert len(fallback) == 1
     assert f"reason={reason}" in fallback[0]
     assert "using=chat_loudness" in fallback[0]
+
+
+class _LaughModel(Scorer):
+    """A stand-in trained model that reads who laughs in chat."""
+
+    name = "test_laugh"
+    kind = "trained_model"
+    required_features = ("react_laugh_pct", "audio_rms_max_z")
+
+    def score(self, features: pl.DataFrame) -> pl.DataFrame:
+        self._require(features)
+        return features.select(
+            "window_id",
+            score=pl.sum_horizontal(pl.col(self.required_features).fill_null(0.0)).cast(pl.Float64),
+        )
+
+
+def test_a_model_that_reads_chat_reactions_gets_them(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    computed: list[int] = []
+    real = analyze_module.compute_reaction_features
+    monkeypatch.setattr(
+        analyze_module,
+        "compute_reaction_features",
+        lambda *a, **k: computed.append(1) or real(*a, **k),  # pyright: ignore[reportArgumentType]
+    )
+
+    _analyze_synthetic(root, video_id, tmp_path / "plain", lexicon, app_model=lambda: _app_model())
+    assert not computed  # a model without them doesn't pay for them
+
+    versions = {
+        "chat": lexicon.feature_version,
+        "audio": "audio-v1",
+        "reactions": reaction_feature_version(lexicon),
+    }
+    result = _analyze_synthetic(
+        root,
+        video_id,
+        tmp_path / "react",
+        lexicon,
+        app_model=lambda: _app_model(scorer=_LaughModel(), feature_versions=versions),
+    )
+    assert computed == [1]
+    assert result.scorer.name == "test_model"
+    assert result.candidates
+
+    # The same model chosen by folder gets them too.
+    monkeypatch.setattr(analyze_module, "load_scorer", lambda _directory: _LaughModel())
+    named = _analyze_synthetic(
+        root, video_id, tmp_path / "named", lexicon, model_dir=tmp_path / "run"
+    )
+    assert computed == [1, 1]
+    assert named.scorer.name == "test_laugh"
+    assert named.candidates
+
+
+def test_reactions_computed_another_way_than_the_models_fall_back(
+    tmp_path: Path, lexicon: Lexicon, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    versions = {"chat": lexicon.feature_version, "audio": "audio-v1", "reactions": "reactions-v0"}
+    with caplog.at_level(logging.WARNING, logger="autoclipper.analyze"):
+        result = _analyze_synthetic(
+            root,
+            video_id,
+            tmp_path / "out",
+            lexicon,
+            app_model=lambda: _app_model(scorer=_LaughModel(), feature_versions=versions),
+        )
+    assert result.scorer.name == "chat_loudness"
+    assert any("reason=feature_mismatch" in r.getMessage() for r in caplog.records)
+
+
+def test_a_model_that_reads_reactions_needs_the_chat() -> None:
+    from autoclipper.analyze import _needed_steps  # pyright: ignore[reportPrivateUsage]
+
+    assert _needed_steps(_LaughModel()) == ("audio", "chat")
 
 
 def test_named_scorers_never_consult_the_app_model(tmp_path: Path, lexicon: Lexicon) -> None:
