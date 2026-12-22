@@ -1251,12 +1251,13 @@ def _download_audio(
         if info.audio_streams:
             # Damage is checked here, not only when normalizing: a kept download is never fetched
             # again, so a damaged one would fail normalization on every later run.
-            played_s = _checked_duration_s(info, runner)
-            problem = _download_problem(info, played_s, media.duration_s)
+            try:
+                played_s = _checked_duration_s(info, runner)
+                problem = _download_problem(info, played_s, media.duration_s)
+            except _DamagedAudioError as exc:
+                problem = f"{info.path.name} is damaged: {exc}"
         else:
             problem = f"{info.path.name} has no audio stream"
-    except _DamagedAudioError as exc:
-        problem = f"{media.path.name} is damaged: {exc}"
     except (FFmpegExitError, FFmpegOutputError) as exc:
         if not says_file_is_bad(exc):
             raise  # the check didn't run to its end: the download is kept for the next run

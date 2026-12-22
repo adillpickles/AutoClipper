@@ -6,6 +6,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -350,7 +352,8 @@ def test_a_full_drive_stops_ingest_before_the_chat_download(
 def test_a_full_drive_stops_ingest_before_the_audio_download(
     tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answers = iter([10**12, 10 * 1024 * 1024])  # room for the chat, then none for the audio
+    # No room for both downloads at once, so one by one: room for the chat, none for the audio.
+    answers = iter([10 * 1024 * 1024, 10**12, 10 * 1024 * 1024])
 
     def disk_usage(_path: object) -> SimpleNamespace:
         free = next(answers)
@@ -932,6 +935,83 @@ def test_a_timed_out_chat_download_fails_the_step_and_the_audio_still_runs(
     assert not raw_chat_path(data, VIDEO_ID).exists()
     assert outcomes(report)["audio"] == "failed"  # the run continued past the chat step
     assert "offline" in (read_catalog(data)[("audio", VIDEO_ID)].error or "")
+
+
+class WaitingChatTool(FakeChatTool):
+    """A chat download that ends only once `audio` is set, or after 20 s."""
+
+    def __init__(self, audio: threading.Event) -> None:
+        super().__init__()
+        self.audio = audio
+        self.audio_came = False
+
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
+        self.audio_came = self.audio.wait(20)
+        return super().__call__(args)
+
+
+@pytest.mark.ffmpeg
+def test_the_audio_downloads_while_the_chat_does_and_is_reported_after_it(
+    tmp_path: Path, chat_binary: Path, audio_source: Path
+) -> None:
+    downloading = threading.Event()
+    events: list[str] = []
+
+    class Reporting(FakeDownloader):
+        def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+            assert request.on_progress is not None
+            request.on_progress(0.5)
+            downloading.set()
+            return super().__call__(request)
+
+    chat = WaitingChatTool(downloading)
+    report = ingest_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        tools=tools(chat_binary, chat=chat, downloader=Reporting(audio_source)),
+        on_step=lambda step: events.append(step.step),
+        on_audio_progress=lambda fraction: events.append(f"audio {fraction}"),
+    )
+
+    assert chat.audio_came
+    assert set(outcomes(report).values()) == {"ok"}
+    assert events == ["vod_meta", "clips", "chat", "audio 0.5", "audio"]
+
+
+def test_a_failing_run_waits_for_the_audio_download_it_started(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """A run started right after it would write the same files."""
+    downloading = threading.Event()
+    ended: list[bool] = []
+
+    class Slow(FakeDownloader):
+        def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+            downloading.set()
+            time.sleep(0.3)
+            ended.append(True)
+            raise RuntimeError("offline")
+
+    def on_step(step: StepResult) -> None:
+        if step.step == "chat":
+            raise RuntimeError("the caller stopped")
+
+    chat = WaitingChatTool(downloading)
+    with pytest.raises(RuntimeError, match="the caller stopped"):
+        ingest_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            tools=tools(chat_binary, chat=chat, downloader=Slow(None)),
+            on_step=on_step,
+        )
+
+    assert ended == [True]
 
 
 def test_a_leftover_raw_chat_file_is_removed_even_when_chat_is_done(

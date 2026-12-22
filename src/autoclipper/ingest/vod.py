@@ -16,6 +16,10 @@ in the catalog (`autoclipper.ingest.catalog`):
 4. ``audio``: the audio (`prepare_vod_audio`), or a video or audio file the user already has
    (`normalize_audio`), as ``interim/audio/<video_id>.wav``.
 
+The audio of a Twitch VOD downloads while the chat does, when the drive has room for both: the
+chat takes minutes, mostly spent waiting for Twitch. The steps are still recorded and reported in
+order, the audio step once the chat step has ended.
+
 A step whose catalog row is ``ok`` (and whose output is still there) or ``unavailable`` is
 skipped, so running again picks up only what failed. A failing step is recorded as ``failed``
 with its reason and the other steps still run; the clip snapshot needs the metadata, so it is
@@ -46,6 +50,8 @@ import json
 import logging
 import threading
 from collections.abc import Callable
+from concurrent.futures import Future
+from concurrent.futures import wait as futures_wait
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from operator import attrgetter
@@ -57,7 +63,12 @@ import pyarrow.parquet as pq
 from pydantic import SecretStr
 
 from autoclipper import tables
-from autoclipper.disk_space import InsufficientDiskSpaceError, disk_filled_up, is_disk_full
+from autoclipper.disk_space import (
+    InsufficientDiskSpaceError,
+    check_free_space,
+    disk_filled_up,
+    is_disk_full,
+)
 from autoclipper.ffmpeg import FFmpegError, Runner, probe, says_file_is_bad
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest import chat as chat_module
@@ -74,14 +85,17 @@ from autoclipper.ingest.chat_coverage import ChatCoverage, chat_coverage
 from autoclipper.ingest.clips import VodClips, fetch_vod_clips
 from autoclipper.ingest.media import (
     Downloader,
+    NormalizedAudio,
     VodAccessRestrictedError,
     VodUnavailableError,
+    audio_download_estimate_bytes,
     check_audio_conversion_space,
     check_audio_download_space,
     download_audio,
     normalize_audio,
     normalized_audio_path,
     prepare_vod_audio,
+    raw_audio_dir,
     validate_video_id,
     video_path_key,
 )
@@ -294,6 +308,100 @@ def ingest_vod(
             the drive was full when the video's details were saved.
         FileNotFoundError: `media_file` doesn't exist.
     """
+    ahead = _AudioAhead(on_audio_progress)
+    try:
+        return _ingest_steps(
+            video_id,
+            data_dir=data_dir,
+            tools=tools,
+            media_file=media_file,
+            after_vod_meta=after_vod_meta,
+            on_step=on_step,
+            on_audio_progress=on_audio_progress,
+            on_chat_progress=on_chat_progress,
+            on_video_progress=on_video_progress,
+            ahead=ahead,
+        )
+    except Exception:
+        # The caller may try again at once: never leave a download writing the same files.
+        ahead.wait()
+        raise
+
+
+class _AudioAhead:
+    """The audio step's download, running while the chat still downloads.
+
+    The chat's tool spends minutes waiting for Twitch's answers, and the audio comes from other
+    servers. The thread is a daemon, so an interrupt (Ctrl+C) doesn't wait for the download; the
+    next run resumes it. Progress is held back until the audio step begins (`result`), so the
+    steps are still reported one after another.
+    """
+
+    def __init__(self, on_progress: Callable[[float], None] | None) -> None:
+        self._on_progress = on_progress
+        self._outcome: Future[NormalizedAudio] | None = None
+        self._reporting = False
+        self._fraction: float | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def started(self) -> bool:
+        return self._outcome is not None
+
+    def start(self, work: Callable[[], NormalizedAudio]) -> None:
+        """Run `work` in the background."""
+        outcome = self._outcome = Future[NormalizedAudio]()
+
+        def run() -> None:
+            try:
+                outcome.set_result(work())
+            except BaseException as exc:
+                outcome.set_exception(exc)
+
+        threading.Thread(target=run, name="audio-ahead", daemon=True).start()
+
+    def progress(self, fraction: float) -> None:
+        """Take the download's progress, and report it once the audio step has begun."""
+        with self._lock:
+            self._fraction = fraction
+            if self._reporting and self._on_progress is not None:
+                self._on_progress(fraction)
+
+    def result(self) -> NormalizedAudio:
+        """The audio, waiting for it; raises what the download raised."""
+        assert self._outcome is not None
+        with self._lock:
+            self._reporting = True
+            if self._fraction is not None and self._on_progress is not None:
+                try:
+                    self._on_progress(self._fraction)
+                except Exception:
+                    log.warning("audio progress report failed; no further reports", exc_info=True)
+                    self._on_progress = None
+        self.wait()
+        return self._outcome.result()
+
+    def wait(self) -> None:
+        """Wait for the download to end, if it was started."""
+        # In short waits: on Windows, Ctrl+C can't end a long one.
+        while self._outcome is not None and not self._outcome.done():
+            futures_wait([self._outcome], timeout=0.5)
+
+
+def _ingest_steps(
+    video_id: str,
+    *,
+    data_dir: Path,
+    tools: IngestTools,
+    media_file: Path | None,
+    after_vod_meta: Callable[[Vod | None], None] | None,
+    on_step: Callable[[StepResult], None] | None,
+    on_audio_progress: Callable[[float], None] | None,
+    on_chat_progress: Callable[[float], None] | None,
+    on_video_progress: Callable[[float], None] | None,
+    ahead: _AudioAhead,
+) -> IngestReport:
+    """`ingest_vod`'s steps; `ahead` runs the audio download while the chat downloads."""
     validate_video_id(video_id)
     youtube = is_youtube_video_id(video_id)
     if media_file is not None and not media_file.is_file():
@@ -443,10 +551,56 @@ def ingest_vod(
         else "the VOD is unavailable (Twitch has no published video with this ID)"
     )
 
-    # 3. Chat.
+    duration_s = None if vod is None or vod.duration_s <= 0 else vod.duration_s
+    wav = normalized_audio_path(data_dir, video_id)
+    source_file = audio_source_path(data_dir, video_id)
+
+    def audio_tool() -> str:
+        return LOCAL_FILE_TOOL if media_file is not None else _ytdlp_tool()
+
+    def audio_done(local_identity: dict[str, object] | None = None) -> CatalogEntry | None:
+        """The audio step's row, when an earlier run got it from the same source as this one."""
+        entry = done_before("audio", wav.is_file())
+        if entry is None or _audio_cache_matches(entry, source_file, media_file, local_identity):
+            return entry
+        return None  # source changed (downloaded <-> local file, or local file changed)
+
+    def invalidate_audio() -> None:
+        # Invalidate any earlier `ok` audio cache before replacing the WAV, so an
+        # interruption between replacing the WAV and writing its new source metadata never
+        # lets a later run skip normalization against stale source metadata.
+        prior_audio = catalog.get(("audio", video_id))
+        if prior_audio is not None and prior_audio.status == "ok":
+            invalidated = CatalogEntry(
+                "audio",
+                video_id,
+                "failed",
+                audio_tool(),
+                STAGE_VERSION,
+                tools.clock(),
+                "audio source changed; rebuilding",
+            )
+            record(data_dir, invalidated)
+            catalog[("audio", video_id)] = invalidated
+        _unlink_quietly(source_file)
+
+    def download_vod_audio(on_progress: Callable[[float], None] | None) -> NormalizedAudio:
+        invalidate_audio()
+        # Remove any stale WAV (e.g. from a previous local file) so prepare_vod_audio's
+        # normalize_audio call never reuses it by duration alone.
+        _unlink_quietly(wav)
+        return prepare_vod_audio(
+            video_id,
+            data_dir=data_dir,
+            downloader=tools.downloader,
+            runner=tools.runner,
+            on_progress=on_progress,
+            duration_s=duration_s,
+        )
+
+    # 3. Chat. A Twitch VOD's audio downloads meanwhile (`_AudioAhead`).
     chat_file = chat_path(data_dir, video_id)
     chat_entry = done_before("chat", chat_file.is_file())
-    duration_s = None if vod is None or vod.duration_s <= 0 else vod.duration_s
     # A replay saved by an older chat stage (before #240's --threads 1) that is partly missing
     # is downloaded again, once: whatever happens, the step's new row carries the current
     # `CHAT_STAGE_VERSION`, so a replay that is gappy on Twitch's side isn't fetched forever.
@@ -508,6 +662,13 @@ def ingest_vod(
                 finish("chat", "unavailable", tool, _NO_YOUTUBE_CHAT)
     else:
         salt = tools.salt
+        if (
+            not youtube
+            and media_file is None
+            and audio_done() is None
+            and _room_for_chat_and_audio(data_dir, duration_s)
+        ):
+            ahead.start(lambda: download_vod_audio(ahead.progress))
 
         def download_twitch() -> chat_module.ChatReplay:
             try:
@@ -608,11 +769,7 @@ def ingest_vod(
                 )
 
     # 4. Audio.
-    wav = normalized_audio_path(data_dir, video_id)
-    source_file = audio_source_path(data_dir, video_id)
     aliases_wav = media_file is not None and _paths_match(media_file, wav)
-    audio_entry = done_before("audio", wav.is_file())
-    audio_tool = LOCAL_FILE_TOOL if media_file is not None else _ytdlp_tool()
     local_identity: dict[str, object] | None = None
     if media_file is not None:
         try:
@@ -621,12 +778,9 @@ def ingest_vod(
             if not aliases_wav:
                 _unlink_quietly(wav)
             _unlink_quietly(source_file)
-            finish("audio", "failed", audio_tool, _describe(exc))
+            finish("audio", "failed", audio_tool(), _describe(exc))
             return IngestReport(video_id, tuple(results))
-    if audio_entry is not None and not _audio_cache_matches(
-        audio_entry, source_file, media_file, local_identity
-    ):
-        audio_entry = None  # source changed (downloaded <-> local file, or local file changed)
+    audio_entry = None if ahead.started else audio_done(local_identity)
     if audio_entry is not None:
         if audio_entry.status == "ok" and audio_entry.tool == LOCAL_FILE_TOOL and vod is not None:
             # Audio from a local file is checked against the VOD's length, which an earlier run
@@ -653,7 +807,7 @@ def ingest_vod(
     elif vod_gone and media_file is None:
         _unlink_quietly(wav)
         _unlink_quietly(source_file)
-        finish("audio", "unavailable", audio_tool, gone)
+        finish("audio", "unavailable", audio_tool(), gone)
     else:
         prior_audio = catalog.get(("audio", video_id))
         # Anything already on disk or in the catalog could be written or removed before
@@ -664,30 +818,14 @@ def ingest_vod(
             or (not aliases_wav and wav.exists())
         )
         try:
-            if media_file is not None:
+            if ahead.started:
+                audio = ahead.result()
+            elif media_file is not None:
                 if has_prior_cache:
                     check_audio_conversion_space(
                         media_file, video_id, data_dir=data_dir, runner=tools.runner
                     )
-            else:
-                check_audio_download_space(data_dir, duration_s)
-            # Invalidate any earlier `ok` audio cache before replacing the WAV, so an
-            # interruption between replacing the WAV and writing its new source metadata never
-            # lets a later run skip normalization against stale source metadata.
-            if prior_audio is not None and prior_audio.status == "ok":
-                invalidated = CatalogEntry(
-                    "audio",
-                    video_id,
-                    "failed",
-                    audio_tool,
-                    STAGE_VERSION,
-                    tools.clock(),
-                    "audio source changed; rebuilding",
-                )
-                record(data_dir, invalidated)
-                catalog[("audio", video_id)] = invalidated
-            _unlink_quietly(source_file)
-            if media_file is not None:
+                invalidate_audio()
                 audio = normalize_audio(
                     media_file,
                     video_id,
@@ -696,17 +834,8 @@ def ingest_vod(
                     force=not aliases_wav,
                 )
             else:
-                # Remove any stale WAV (e.g. from a previous local file) so prepare_vod_audio's
-                # normalize_audio call never reuses it by duration alone.
-                _unlink_quietly(wav)
-                audio = prepare_vod_audio(
-                    video_id,
-                    data_dir=data_dir,
-                    downloader=tools.downloader,
-                    runner=tools.runner,
-                    on_progress=on_audio_progress,
-                    duration_s=duration_s,
-                )
+                check_audio_download_space(data_dir, duration_s)
+                audio = download_vod_audio(on_audio_progress)
             if media_file is not None and vod is not None:
                 _check_media_length(audio.duration_s, vod.duration_s, media_file)
             if media_file is not None:
@@ -717,12 +846,12 @@ def ingest_vod(
             if not aliases_wav:
                 _unlink_quietly(wav)
             _unlink_quietly(source_file)
-            finish("audio", "unavailable", audio_tool, _describe(exc))
+            finish("audio", "unavailable", audio_tool(), _describe(exc))
         except MediaLengthError as exc:
             if not aliases_wav:
                 _unlink_quietly(wav)  # its timeline doesn't match the VOD's
             _unlink_quietly(source_file)
-            finish("audio", "failed", audio_tool, _describe(exc))
+            finish("audio", "failed", audio_tool(), _describe(exc))
         except InsufficientDiskSpaceError:
             # A precondition failure: the check runs before any write or delete, so the
             # earlier audio cache (if any) is left as it was.
@@ -731,9 +860,9 @@ def ingest_vod(
             if not aliases_wav:
                 _unlink_quietly(wav)
             _unlink_quietly(source_file)
-            finish("audio", "failed", audio_tool, _describe(exc))
+            finish("audio", "failed", audio_tool(), _describe(exc))
         else:
-            finish("audio", "ok", audio_tool, f"{audio.duration_s:.1f} s in {audio.path}")
+            finish("audio", "ok", audio_tool(), f"{audio.duration_s:.1f} s in {audio.path}")
 
     # 5. A YouTube video's picture, joined with its audio, unless the user gave a file.
     if youtube and media_file is None:
@@ -908,6 +1037,21 @@ def _read_audio_source(path: Path) -> dict[str, object] | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _room_for_chat_and_audio(data_dir: Path, duration_s: float | None) -> bool:
+    """Whether the drive has room for both downloads at once; else they run one by one.
+
+    Each download still makes its own check, whose failure is the one the user sees.
+    """
+    needed = audio_download_estimate_bytes(duration_s) + chat_module.chat_download_estimate_bytes(
+        duration_s
+    )
+    try:
+        check_free_space(raw_audio_dir(data_dir), needed, what="download the chat and audio")
+    except InsufficientDiskSpaceError:
+        return False
+    return True
 
 
 def _unlink_quietly(path: Path) -> None:
