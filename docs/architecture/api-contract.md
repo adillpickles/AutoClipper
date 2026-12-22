@@ -1995,7 +1995,7 @@ Example:
 
 The listed VODs are remembered like a lookup (§ 3.10), so jobs queued from the channel page show their title, channel, avatar and thumbnail in the Library while they wait.
 
-Errors: `422 invalid_channel`, `422 invalid_request` (missing `channel`, unknown query parameter, or `limit` outside `1..100`), `404 channel_not_found`, `503 twitch_credentials_missing` (when `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` are unset in pipeline mode), `502 twitch_auth_failed` (Twitch rejected the app credentials), `503 upstream_unavailable` (rate limit exhausted), and `502 upstream_unavailable` (other Twitch or network errors). A YouTube channel gives only `404 channel_not_found` (no such channel, or it's gone) and `502 upstream_unavailable` (YouTube couldn't be reached or read, or is limiting requests).
+Errors: `422 invalid_channel`, `422 invalid_request` (missing `channel`, unknown query parameter, or `limit` outside `1..100`), `404 channel_not_found`, `503 twitch_credentials_missing` (when `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` are unset in pipeline mode), `502 twitch_auth_failed` (Twitch rejected the app credentials), `503 upstream_unavailable` (rate limit exhausted), and `502 upstream_unavailable` (other Twitch or network errors). A YouTube channel gives only `404 channel_not_found` (no such channel, or it's gone) and `502 upstream_unavailable` (YouTube couldn't be reached or read, is limiting requests, or took over 25 seconds to answer).
 
 Example:
 
