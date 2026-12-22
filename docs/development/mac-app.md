@@ -1,6 +1,6 @@
 # Mac app: build and test
 
-**The app hasn't run on a Mac yet.** It was written and tested on Windows and Linux. The window, signing and disk image are the parts to watch.
+**The app runs on Apple silicon.** It was built and tested on a MacBook Air (8 GB, macOS 27.0). Intel Macs and older versions of macOS haven't been tried. [What was checked](#what-was-checked) lists the rest.
 
 ## 1. Build it
 
@@ -20,6 +20,15 @@ It takes a few minutes and makes `dist/AutoClipper.app` and `dist/AutoClipper.dm
 ```bash
 open dist/AutoClipper.app
 ```
+
+From Terminal, `open` passes on your shell's settings, so AutoClipper finds your Homebrew programs. Someone who opens it from Finder doesn't have those. To test what they get:
+
+```bash
+env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL="$SHELL" TMPDIR="$TMPDIR" \
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin open dist/AutoClipper.app
+```
+
+To keep your own clips and settings out of a test, add `--args --data-dir /tmp/ac --logs-dir /tmp/ac-logs`.
 
 An app you built yourself opens without a warning. One you downloaded or got by AirDrop doesn't: see [If macOS won't open it](../user/mac-app.md#if-macos-wont-open-it).
 
@@ -44,14 +53,30 @@ Most likely first:
 
 | What you see | Why, and what to do |
 |---|---|
-| `swiftc` errors while building | The Swift was only checked against stand-ins for Apple's frameworks. Fix the line it names in `packaging/macos/AutoClipperApp.swift`, commit and build again. |
+| `swiftc` errors while building | A newer Swift can be stricter. Fix the line it names in `packaging/macos/AutoClipperApp.swift`, commit and build again. |
 | `this SDK is not supported by the compiler` | The Command Line Tools are half updated. Run `sudo rm -rf /Library/Developer/CommandLineTools`, then `xcode-select --install`. |
 | "The components didn't load" with `libomp.dylib` in `setup.log` | LightGBM can't find OpenMP. `python_environment` in `mac_launcher.py` points macOS at scikit-learn's copy, `runtime/venv/lib/python3.12/site-packages/sklearn/.dylibs/libomp.dylib` in the app's data folder. Check that the file is there, and look for the paths macOS tried in `setup.log`. |
 | `OMP: Error #15` on an Intel Mac | Two OpenMP libraries loaded. See `share_openmp` in `mac_launcher.py`. |
 | The window stays black after the progress bar | The sign-in or plain HTTP was blocked. Start it with `AUTOCLIPPER_WINDOW=devtools dist/AutoClipper.app/Contents/MacOS/AutoClipper`, then use Safari's **Develop** menu (turn it on in Safari's Advanced settings) and read the console. |
-| "python3.12 can't be opened", or "is damaged and can't be opened" | macOS marked a downloaded copy. Run the `xattr` line in the [user guide](../user/mac-app.md#if-macos-wont-open-it). |
+| "python3.12 can't be opened", or "is damaged and can't be opened" | macOS marked a downloaded copy. Follow the steps in the [user guide](../user/mac-app.md#if-macos-wont-open-it), in that order: once macOS has checked an app, it stops Terminal from changing it, and `xattr` says "Operation not permitted". |
+| It opens but nothing happens, and there is no `launcher.log` | macOS is still waiting for an answer to an earlier message about AutoClipper. Look for it behind other windows and click **Done**. |
+| The Twitch player stays on one picture | It only starts while AutoClipper is the window in front. Afterwards it keeps playing in the background. |
 
 To start over as a new user, quit AutoClipper and delete `~/Library/Application Support/AutoClipper`. That also deletes its clips and settings.
+
+## What was checked
+
+On an 8 GB MacBook Air with macOS 27.0 (December 22, 2026):
+
+- **First setup:** about 30 seconds on a fast connection. Later launches take 3 seconds, and quitting takes 1 to 5.
+- **Memory:** about 0.55 GB when idle, and up to 1.1 GB while it renders clips.
+- **First launches:** from the build folder, straight from the disk image, and from a folder with spaces and accents in its name.
+- **Setup cut short:** the connection dropped partway, AutoClipper quit partway, and it was opened twice at once. Each time it finished on the next try.
+- **Problems while running:** a page or a server that crashed, **Repair**, and a force quit. Nothing kept running.
+- **Work:** a 14-minute YouTube video became five captioned clips and a highlights video in the window's own web view. Uploading, dropping a file, downloading, the timeline and a real Twitch video in its player worked too.
+- **A downloaded copy:** macOS shows its "not verified" message, as the [user guide](../user/mac-app.md#if-macos-wont-open-it) says.
+
+Not checked: analyzing a Twitch stream (it needs Twitch keys), an Intel Mac, and the steps that need a person's click: **Open Anyway**, the file picker, Cmd+V, and any question macOS asks about the Downloads folder.
 
 ## How it works
 
