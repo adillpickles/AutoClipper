@@ -1387,6 +1387,8 @@ def download_video_segment(
         FFmpegError: FFprobe or FFmpeg could not run while verifying the segment.
     """
     validate_video_id(video_id)
+    if is_youtube_video_id(video_id):
+        raise InvalidVideoIdError(f"{video_id!r} isn't a Twitch video ID (digits)")
     if not (math.isfinite(begin_s) and math.isfinite(end_s) and 0.0 <= begin_s < end_s):
         raise ValueError(f"the segment range must be 0 <= begin < end, got {begin_s!r}-{end_s!r}")
     # TwitchDownloader's TimeSpans are whole seconds; the caller's margin (the fetch spans
@@ -1466,7 +1468,7 @@ def download_video_segment(
             cause = FFmpegExitError(command, result.returncode, result.stderr)
             stdout_text = result.stdout.decode("utf-8", errors="replace").strip()
             error = classify_video_download_error(cause, video_id, stdout=stdout_text)
-        staging.unlink(missing_ok=True)
+        _unlink_staging(staging)
         took_s = _monotonic() - started
         retry = (
             attempt <= len(delays)
@@ -1489,6 +1491,10 @@ def download_video_segment(
         if not retry:
             raise error from cause
 
+    if not staging.is_file():
+        raise DownloadToolError(
+            video_id, f"{TWITCHDOWNLOADER_TOOL_NAME} exited successfully but wrote no file"
+        )
     try:
         info = probe(staging, runner=runner)
         problem = _segment_problem(info, requested_s, runner)
@@ -1512,6 +1518,14 @@ def download_video_segment(
         final,
     )
     return VideoSegment(final, float(begin), begin + info.duration_s)
+
+
+def _unlink_staging(path: Path) -> None:
+    """Delete a failed try's file; one that stays (still open) mustn't hide why the try failed."""
+    try:
+        retry_windows_lock(lambda: path.unlink(missing_ok=True))
+    except OSError as exc:
+        log.warning("could not delete a failed download path=%s error=%s", path, exc)
 
 
 def _segment_problem(info: MediaInfo, requested_s: float, runner: Runner | None) -> str | None:

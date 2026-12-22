@@ -1916,6 +1916,33 @@ def test_a_segment_range_is_validated_before_anything_is_run(
     assert tool.commands == []
 
 
+def test_a_segment_of_a_youtube_video_is_refused(tmp_path: Path) -> None:
+    tool = FakeVideoTool(tmp_path / "vod.mp4")
+
+    with pytest.raises(InvalidVideoIdError, match="isn't a Twitch video ID"):
+        download_video_segment(
+            "yt-AbCdEfGhIjK", begin_s=0.0, end_s=10.0, output_dir=tmp_path / "out", runner=tool
+        )
+
+    assert tool.commands == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_video_tool_that_writes_no_file_is_a_tool_error(
+    tmp_path: Path, video_tool_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+
+    def writes_nothing(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return CommandResult(0)
+
+    with pytest.raises(DownloadToolError, match="exited successfully but wrote no file"):
+        download_video_segment(
+            VIDEO_ID, begin_s=0.0, end_s=10.0, output_dir=tmp_path / "out", runner=writes_nothing
+        )
+
+
 def test_a_missing_video_tool_explains_how_to_install_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
