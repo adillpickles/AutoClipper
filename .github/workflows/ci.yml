@@ -77,7 +77,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # Usually 9 minutes; a slow runner has needed more than 15.
+    timeout-minutes: 25
     strategy:
       # Report both platforms even when one of them fails.
       fail-fast: false
