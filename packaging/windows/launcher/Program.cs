@@ -187,6 +187,7 @@ namespace AutoClipper.Launcher
         private static NativeMethods.ChildProcessJob _activeServerJob = null;
         private static BrowserSession _browser = null;
         private static WindowHost _windowHost = null;
+        private static string _windowFolderProblem = null;
         private static Form _appWindow = null;
         private static SetupForm _setupForm = null;
         private static FallbackControlForm _fallbackForm = null;
@@ -553,6 +554,11 @@ namespace AutoClipper.Launcher
                             activeStage = "ports";
                             _step = "starting AutoClipper";
                             relevantLog = _launcherLogPath;
+                            ManualResetEvent windowChosen = null;
+                            if (!options.NoBrowser)
+                            {
+                                windowChosen = PrepareAppWindow(installDir, dataDir, profileDir);
+                            }
                             StartServers(
                                 installDir,
                                 appDir,
@@ -572,7 +578,7 @@ namespace AutoClipper.Launcher
                             setProgress(99, "Opening AutoClipper...", null);
                             if (!options.NoBrowser)
                             {
-                                _windowHost = ChooseAppWindow(installDir);
+                                windowChosen.WaitOne();
                                 if (_windowHost == null)
                                 {
                                     OpenBrowserWindow(options, profileDir, browserStatePath);
@@ -694,6 +700,11 @@ namespace AutoClipper.Launcher
 
                 if (!startupSucceeded || userCancelled)
                 {
+                    if (_windowHost != null)
+                    {
+                        _windowHost.StopEarly();
+                        _windowHost = null;
+                    }
                     ShutdownAll(setupJob, serverJob, backend, web, profileDir, browserStatePath);
                     return userCancelled ? 0 : 1;
                 }
@@ -716,7 +727,7 @@ namespace AutoClipper.Launcher
                         if (_windowHost != null)
                         {
                             string failure;
-                            exitCode = RunAppWindow(_windowHost, dataDir, profileDir, backend, web, appIcon, out failure);
+                            exitCode = RunAppWindow(_windowHost, dataDir, backend, web, appIcon, out failure);
                             _windowHost = null;
                             shown = failure == null;
                             if (!shown)
@@ -824,16 +835,62 @@ namespace AutoClipper.Launcher
         /// Show AutoClipper's own window until it is closed. Returns the exit code; when WebView2
         /// couldn't show the app, <paramref name="failure"/> says why and nothing else happened.
         /// </summary>
-        private static int RunAppWindow(
-            WindowHost host,
-            string dataDir,
-            string browserProfileDir,
-            ServerHandle backend,
-            ServerHandle web,
-            Icon appIcon,
-            out string failure)
+        /// <summary>
+        /// Get the app window ready while the servers start: choose it, prepare its profile folder
+        /// and start WebView2, on a thread of its own. The returned event is set once
+        /// <see cref="_windowHost"/> and <see cref="_windowFolderProblem"/> are known.
+        /// </summary>
+        private static ManualResetEvent PrepareAppWindow(string installDir, string dataDir, string browserProfileDir)
         {
-            string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
+            ManualResetEvent chosen = new ManualResetEvent(false);
+            _windowHost = null;
+            _windowFolderProblem = null;
+            Thread thread = new Thread(delegate()
+            {
+                WindowHost host = null;
+                string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
+                try
+                {
+                    host = ChooseAppWindow(installDir);
+                    if (host != null)
+                    {
+                        _windowFolderProblem = PrepareWindowFolder(windowDir, browserProfileDir);
+                    }
+                    _windowHost = host;
+                }
+                catch (Exception ex)
+                {
+                    Log("Couldn't prepare AutoClipper's window: " + ex);
+                }
+                finally
+                {
+                    chosen.Set();
+                }
+                if (_windowHost == null || _windowFolderProblem != null)
+                {
+                    return;
+                }
+                // The window is per-monitor DPI aware, and WebView2 only shares its browser process
+                // between views with the same awareness.
+                NativeMethods.TryEnterPerMonitorV2();
+                try
+                {
+                    host.RunEarly(windowDir, Log);
+                }
+                catch (Exception ex)
+                {
+                    Log("WebView2 didn't start early: " + ex.GetType().Name + ": " + ex.Message);
+                }
+            });
+            thread.IsBackground = true;
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            return chosen;
+        }
+
+        /// <summary>The window's profile folder, private and filled in; what went wrong, or null.</summary>
+        private static string PrepareWindowFolder(string windowDir, string browserProfileDir)
+        {
             try
             {
                 // Its WebView2 profile holds the session cookie: current user only, like edge-profile.
@@ -841,8 +898,7 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
-                failure = "its profile folder couldn't be made private: " + ex.GetType().Name + ": " + ex.Message;
-                return 0;
+                return "its profile folder couldn't be made private: " + ex.GetType().Name + ": " + ex.Message;
             }
             try
             {
@@ -854,6 +910,23 @@ namespace AutoClipper.Launcher
             catch (Exception ex)
             {
                 Log("Couldn't copy the browser window's saved page data: " + ex.Message);
+            }
+            return null;
+        }
+
+        private static int RunAppWindow(
+            WindowHost host,
+            string dataDir,
+            ServerHandle backend,
+            ServerHandle web,
+            Icon appIcon,
+            out string failure)
+        {
+            string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
+            if (_windowFolderProblem != null)
+            {
+                failure = _windowFolderProblem;
+                return 0;
             }
             string initFailure = null;
             Form window = null;
@@ -880,6 +953,7 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
+                host.StopEarly();
                 NativeMethods.RestoreThreadDpiAwareness(previousDpi);
                 failure = "the window didn't open: " + ex.GetType().Name + ": " + ex.Message;
                 return 0;

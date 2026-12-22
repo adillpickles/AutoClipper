@@ -2238,6 +2238,24 @@ namespace AutoClipper.Launcher {
             return string.IsNullOrEmpty(version) ? null : version;
         }
 
+        [DllImport("user32.dll")]
+        static extern IntPtr GetThreadDpiAwarenessContext();
+
+        public static void RunEarly(string userDataDir, Action<string> log) {
+            bool pmv2 = AreDpiAwarenessContextsEqual(
+                GetThreadDpiAwarenessContext(), new IntPtr(-4));
+            log("Stub early start pmv2=" + pmv2
+                + " sta=" + (System.Threading.Thread.CurrentThread.GetApartmentState()
+                    == System.Threading.ApartmentState.STA)
+                + " folder=" + System.IO.Directory.Exists(userDataDir)
+                + " data=" + userDataDir);
+            if (Environment.GetEnvironmentVariable("STUB_WINDOW_MODE") == "fail") {
+                throw new InvalidOperationException("stub early failure");
+            }
+        }
+
+        public static void StopEarly() { }
+
         public static Form CreateWindow(string url, string userDataDir, string placementPath,
             Icon icon, Func<bool> serverStopped, Action<string> log, Action<string> initFailed) {
             Form f = new QuietForm();
@@ -2417,6 +2435,12 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         assert Path(ready.group(5).strip()) == data_dir / "app-window" / "placement.txt"
         log_text = launcher_log.read_text(encoding="utf-8")
         assert "Using AutoClipper's own window (WebView2 runtime 1.2.3)." in log_text
+        # WebView2 starts next to the servers, as the window will: same folder, DPI and thread kind.
+        early = re.search(r"Stub early start (.+) data=(.+)", log_text)
+        assert early is not None
+        assert early.group(1) == "pmv2=True sta=True folder=True"
+        assert Path(early.group(2).strip()) == data_dir / "app-window"
+        assert log_text.index("Stub early start") < log_text.index("Servers ready")
         # The window's profile holds the session cookie: current user only, like edge-profile.
         assert _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
             data_dir / "app-window"
