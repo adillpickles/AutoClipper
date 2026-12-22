@@ -1,9 +1,9 @@
 """An ensemble of saved trained runs that scores with the mean of their log-odds (#47).
 
-The app's scorer is untuned LightGBM trained with five seeds (exp-007, exp-008): one seed's top
-clips swing with the seed, and averaging the five models' window scores steadies them. The
-ensemble is a `Scorer` like any other, so analysis, evaluation and ``autoclipper analyze
---model`` treat it as one model.
+The app's first model, ``lightgbm-v1``, was untuned LightGBM trained with five seeds (exp-007,
+exp-008): one seed's top clips swing with the seed, and averaging the five models' window scores
+steadies them. The ensemble is a `Scorer` like any other, so analysis, evaluation and
+``autoclipper analyze --model`` treat it as one model.
 
 A saved ensemble is a folder holding ``scorer.json`` (``params.members``: the member folders,
 relative to it) and one saved run per member, each loadable with `load_scorer`:

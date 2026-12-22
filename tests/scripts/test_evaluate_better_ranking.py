@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 import yaml
 
+from autoclipper.models.app_model import APP_MODEL_ID
 from autoclipper.models.clip_boost import ClipBoost
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,3 +138,12 @@ def test_the_sealed_streamers_are_scored_once(tmp_path: Path) -> None:
 
 def test_the_app_uses_the_strength_the_experiment_chose() -> None:
     assert ClipBoost() == ClipBoost(**CONFIG["boosts"]["people_2"])
+
+
+def test_the_app_ranks_with_the_model_that_beat_the_rules() -> None:
+    metrics = json.loads((EXPERIMENT / "metrics.json").read_text(encoding="utf-8"))
+    sealed = metrics["blind"]["models"]
+    assert metrics["choose"]["model"] == "react"
+    assert ebr.wins(sealed["pick"]["100"]["gain"][ebr.HEADLINE])
+    assert not ebr.wins(sealed["shipped_model"]["100"]["gain"][ebr.HEADLINE])
+    assert APP_MODEL_ID == "view-ranker-v1"

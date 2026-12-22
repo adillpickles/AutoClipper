@@ -14,6 +14,7 @@ import pytest
 
 from autoclipper.features.audio import AUDIO_FEATURE_VERSION
 from autoclipper.features.chat import load_lexicon
+from autoclipper.features.reactions import reaction_feature_version
 from autoclipper.models import app_model as app_model_module
 from autoclipper.models.app_model import (
     APP_MODEL_FEATURE_VERSIONS,
@@ -385,6 +386,7 @@ def test_the_pinned_feature_versions_are_this_codes_own() -> None:
     assert dict(APP_MODEL_FEATURE_VERSIONS) == {
         "chat": lexicon.feature_version,
         "audio": AUDIO_FEATURE_VERSION,
+        "reactions": reaction_feature_version(lexicon),
     }
 
 
