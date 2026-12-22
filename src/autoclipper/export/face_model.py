@@ -164,6 +164,14 @@ def to_gray(frame: Frame) -> Frame:
 
 
 @dataclass(frozen=True, slots=True)
+class FaceMarks:
+    """A face with where its mouth is, in frame pixels."""
+
+    box: FaceBox
+    mouth: tuple[float, float]
+
+
+@dataclass(frozen=True, slots=True)
 class YuNetFaceDetector:
     """Faces in a frame with YuNet (`cv2.FaceDetectorYN`), on the CPU.
 
@@ -201,20 +209,26 @@ class YuNetFaceDetector:
 
     def __call__(self, frame: Frame) -> list[FaceBox]:
         """The faces in `frame` (grayscale or BGR), as pixel boxes."""
+        return [face.box for face in self.marks(frame)]
+
+    def marks(self, frame: Frame) -> list[FaceMarks]:
+        """The faces in `frame` (grayscale or BGR), with the middle of each one's mouth."""
         image = np.ascontiguousarray(to_bgr(frame))
         height, width = image.shape[:2]
         detector = self._instance((width, height))
         _, faces = detector.detect(image)  # pyright: ignore[reportAttributeAccessIssue]
         if faces is None:
             return []
-        boxes: list[FaceBox] = []
+        found: list[FaceMarks] = []
         for face in faces:
             x, y, w, h = (round(float(v)) for v in face[:4])
             x0, y0 = max(0, x), max(0, y)
             x1, y1 = min(width, x + w), min(height, y + h)
             if x1 - x0 >= 4 and y1 - y0 >= 4:
-                boxes.append((x0, y0, x1 - x0, y1 - y0))
-        return boxes
+                # After the box come five points: the eyes, the nose and the mouth's corners.
+                mouth = (float(face[10] + face[12]) / 2, float(face[11] + face[13]) / 2)
+                found.append(FaceMarks((x0, y0, x1 - x0, y1 - y0), mouth))
+        return found
 
 
 _YUNET_INSTANCES: dict[Path, threading.local] = {}

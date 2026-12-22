@@ -120,7 +120,7 @@ class _DeleteJobQuery(BaseModel):
     delete_exports: bool = False
 
 
-class _TimelineQuery(BaseModel):
+class _SpanQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     start_s: float | None = None
@@ -626,15 +626,20 @@ def create_app(
         f"{API_PREFIX}/jobs/{{job_id}}/candidates/{{candidate_id}}/framing",
         response_model=Framing,
     )
-    def get_framing(job_id: str, candidate_id: str) -> Response:
-        return _json(service.candidate_framing(job_id, candidate_id), headers=_NO_STORE)
+    def get_framing(
+        job_id: str, candidate_id: str, query: Annotated[_SpanQuery, Query()]
+    ) -> Response:
+        framing = service.candidate_framing(
+            job_id, candidate_id, start_s=query.start_s, end_s=query.end_s
+        )
+        return _json(framing, headers=_NO_STORE)
 
     @app.get(
         f"{API_PREFIX}/jobs/{{job_id}}/candidates/{{candidate_id}}/timeline",
         response_model=ClipTimeline,
     )
     def get_timeline(
-        job_id: str, candidate_id: str, query: Annotated[_TimelineQuery, Query()]
+        job_id: str, candidate_id: str, query: Annotated[_SpanQuery, Query()]
     ) -> Response:
         timeline = service.candidate_timeline(
             job_id, candidate_id, start_s=query.start_s, end_s=query.end_s

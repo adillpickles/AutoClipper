@@ -3,6 +3,7 @@
 import {
   useCallback,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -12,9 +13,11 @@ import type {
   CaptionLine,
   CaptionOptions,
   CaptionStyle,
+  CropPathPoint,
   Rect,
 } from "@/lib/api/types";
 import {
+  cropOnPath,
   DEFAULT_FACECAM_FRACTION,
   facecamPaneAspect,
   fitToWidthFraction,
@@ -29,6 +32,7 @@ import type { SetupLayout } from "@/lib/profiles";
 
 import { FollowerVideo } from "./follower-video";
 import { LiveCaption, SAMPLE_CAPTION_WORDS } from "./live-caption";
+import { useLiveTime } from "./timeline/live-time";
 
 const FULL_FRAME: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
@@ -90,6 +94,47 @@ function panesFor(
 }
 
 /**
+ * The lead video in its pane. With a `cropPath` the pane follows it at the playhead; only this
+ * small component re-renders each frame then.
+ */
+function MainVideo({
+  crop,
+  cropPath,
+  ratio,
+  lead,
+  mediaStartS,
+  playing,
+  playheadS,
+  ...video
+}: {
+  crop: Rect;
+  cropPath: readonly CropPathPoint[] | null;
+  /** The pane's shape (`toRatio`). */
+  ratio: number;
+  lead: HTMLVideoElement | null;
+  mediaStartS: number;
+  playing: boolean;
+  playheadS: number;
+} & ComponentProps<"video">) {
+  const timeS = useLiveTime(
+    lead,
+    mediaStartS,
+    playing && cropPath !== null,
+    playheadS,
+  );
+  const shown = cropPath ? cropOnPath(crop, cropPath, timeS) : crop;
+  return (
+    <video
+      playsInline
+      preload="metadata"
+      className="absolute max-w-none object-fill"
+      style={paneVideoPlacement(shown, ratio)}
+      {...video}
+    />
+  );
+}
+
+/**
  * The 9:16 output preview: the source preview video laid out per layout in CSS, with the crop
  * boxes deciding which part of the frame each pane shows, and a caption sample in the chosen
  * style. Fill shows the main box; Split facecam the facecam box on top of the gameplay box;
@@ -104,6 +149,7 @@ export function EditorCanvas({
   label,
   layout,
   mainCrop,
+  cropPath = null,
   facecamCrop,
   facecamFocus = null,
   source,
@@ -132,6 +178,8 @@ export function EditorCanvas({
   layout: CanvasLayout;
   /** The main pane's box; ignored by Full frame and `source`, which show the whole frame. */
   mainCrop: Rect | null;
+  /** How the main pane's box moves over the clip (§ 6.7), or null when it stays where it is. */
+  cropPath?: readonly CropPathPoint[] | null;
   /** The facecam pane's box (Split facecam, Screen share). */
   facecamCrop: Rect | null;
   /**
@@ -185,10 +233,6 @@ export function EditorCanvas({
     layout === "source"
       ? null
       : mainPaneAspect(layout, source, facecamFraction);
-  const mainPlacement =
-    mainAspect === null
-      ? paneVideoPlacement(FULL_FRAME, 1)
-      : paneVideoPlacement(mainCrop ?? FULL_FRAME, toRatio(mainAspect, source));
   const facecamAspect =
     layout === "source"
       ? null
@@ -226,11 +270,16 @@ export function EditorCanvas({
             className="absolute overflow-hidden"
             style={paneStyle(panes.main)}
           >
-            <video
+            <MainVideo
+              crop={mainAspect === null ? FULL_FRAME : (mainCrop ?? FULL_FRAME)}
+              cropPath={cropPath}
+              ratio={mainAspect === null ? 1 : toRatio(mainAspect, source)}
+              lead={lead}
+              mediaStartS={mediaStartS}
+              playing={playing}
+              playheadS={playheadS}
               ref={attachLead}
               src={src}
-              playsInline
-              preload="metadata"
               aria-label={label}
               onLoadedMetadata={(event) =>
                 onLoadedMetadata?.(event.currentTarget)
@@ -240,8 +289,6 @@ export function EditorCanvas({
               onPause={() => onPlayingChange?.(false)}
               onEnded={() => onPlayingChange?.(false)}
               onError={() => onError?.()}
-              className="absolute max-w-none object-fill"
-              style={mainPlacement}
             />
           </div>
           {panes.facecam && facecamPlacement ? (

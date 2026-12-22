@@ -55,6 +55,7 @@ import type {
 } from "@/lib/api/types";
 import {
   conformRect,
+  cropOnPath,
   DEFAULT_FACECAM_FRACTION,
   defaultMainCrop,
   facecamBoxShape,
@@ -130,6 +131,8 @@ const FIRST_BACKOFF_MS = 2000;
 const MAX_BACKOFF_MS = 10_000;
 const GIVE_UP_AFTER_MS = 60_000;
 const HEALTH_TIMEOUT_MS = 3000;
+/** How long a trim rests before its framing is asked for: a drag changes it many times. */
+const TRIM_SETTLED_MS = 600;
 
 type LoadState =
   | { kind: "loading" }
@@ -280,6 +283,11 @@ export function ClipEditor() {
   const [media, setMedia] = useState<CandidateMedia | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [framing, setFraming] = useState<FramingState>({ status: "loading" });
+  // The framing of the trim it was asked for, for a clip that follows the people in it.
+  const [trimFraming, setTrimFraming] = useState<{
+    trim: TrimInterval;
+    framing: Framing;
+  } | null>(null);
   const [jobOptions, setJobOptions] = useState<JobOptions | null | undefined>(
     undefined,
   );
@@ -549,6 +557,49 @@ export function ClipEditor() {
       timer?.();
     };
   }, [readyData, jobId, candidateId]);
+
+  // A clip whose crop follows the people in it is planned over its trim, so a new trim is framed
+  // again once it settles; until the answer, the clip's own path shows.
+  const followsPeople =
+    !highlightsMode &&
+    framing.status === "ready" &&
+    Boolean(framing.framing.crop_path?.length);
+  const trimmed =
+    readyData !== null &&
+    (trim.startS !== readyData.candidate.start_s ||
+      trim.endS !== readyData.candidate.end_s);
+  useEffect(() => {
+    if (!followsPeople || !trimmed) return;
+    let cancelled = false;
+    let preparingPolls = 0;
+    const client = getApiClient();
+
+    async function pollTrim() {
+      try {
+        const next = await client.getFraming(jobId, candidateId, {
+          start_s: trim.startS,
+          end_s: trim.endS,
+        });
+        if (cancelled) return;
+        if (next.status === "preparing") {
+          timer = schedulePoll(
+            pollTrim,
+            preparingPollDelay(preparingPolls++, POLL_INTERVAL_MS),
+          );
+        } else if (next.status === "ready") {
+          setTrimFraming({ trim, framing: next });
+        }
+      } catch {
+        // The clip's own path is close: only its moves near the ends can differ.
+      }
+    }
+
+    let timer = schedulePoll(pollTrim, TRIM_SETTLED_MS);
+    return () => {
+      cancelled = true;
+      timer();
+    };
+  }, [followsPeople, trimmed, trim, jobId, candidateId]);
 
   // Crop mode ends with Done, Escape or a click away from the crop tools; the boxes stay as
   // they were moved either way (they apply as they move). Escape a menu or a tool panel has
@@ -845,7 +896,12 @@ export function ClipEditor() {
 
   // --- The look: layout, captions, boxes -------------------------------------------------
 
-  const framingReady = framing.status === "ready" ? framing.framing : null;
+  const framingReady =
+    framing.status !== "ready"
+      ? null
+      : trimmed && trimFraming?.trim === trim
+        ? trimFraming.framing
+        : framing.framing;
   const framingSettled =
     framing.status === "ready" || framing.status === "unavailable";
   const offered = (option: SetupLayout) =>
@@ -887,6 +943,18 @@ export function ClipEditor() {
   const captionOptions =
     optionsChoice === undefined ? defaultCaptionOptions : optionsChoice;
 
+  // Split facecam has no facecam to show in a clip of people talking to a camera: it's one 9:16
+  // crop that follows them, framed and moved by hand like Fill's. A facecam box the user placed
+  // makes it a split again.
+  const followPath =
+    !highlightsMode &&
+    layout === "stacked" &&
+    facecamEdit === null &&
+    framingReady?.crop_path?.length
+      ? framingReady.crop_path
+      : null;
+  const paneLayout: SetupLayout = followPath ? "center_crop" : layout;
+
   const source: SourceSize | null = framingReady
     ? {
         width: framingReady.source_width ?? 0,
@@ -897,11 +965,11 @@ export function ClipEditor() {
     framingReady?.stacked_facecam_fraction ?? DEFAULT_FACECAM_FRACTION;
   const startingFacecam = initialFacecam(framingReady?.facecam, source);
   const facecamShape = facecamBoxShape(source);
-  const startingFacecamCrop: Rect | null = usesFacecam(layout)
+  const startingFacecamCrop: Rect | null = usesFacecam(paneLayout)
     ? conformRect(startingFacecam, facecamShape)
     : null;
   const facecamCrop: Rect | null =
-    usesFacecam(layout) && facecamEdit !== null
+    usesFacecam(paneLayout) && facecamEdit !== null
       ? conformRect(facecamEdit, facecamShape)
       : startingFacecamCrop;
   const facecamMoved =
@@ -911,7 +979,7 @@ export function ClipEditor() {
   // Whether the clip shows a facecam pane at all: not when the framing found none (the render
   // falls back) or frames every part without one, unless the user placed the facecam box.
   const facecamInClip =
-    usesFacecam(layout) &&
+    usesFacecam(paneLayout) &&
     (facecamEdit !== null ||
       !(
         framingReady !== null &&
@@ -923,14 +991,18 @@ export function ClipEditor() {
   // trims around the streamer's face (§ 6.7 `face`); a moved box is shown from its middle.
   const facecamFocus =
     facecamCrop !== null && !facecamMoved ? framingFace(framingReady) : null;
-  const mainShape = mainBoxShape(layout, source, facecamFraction);
+  const mainShape = mainBoxShape(paneLayout, source, facecamFraction);
   const mainEdit = mainEdits[layout];
   // Where the main box is until the user moves it. For Split facecam that's off the facecam box
   // shown, where the server puts its own gameplay pane (`stackedGameplayCrop`).
-  const defaultMain: Rect | null =
+  const startingMain: Rect | null =
     mainShape === null
       ? null
-      : defaultMainCrop(layout, source, facecamFraction, facecamCrop);
+      : defaultMainCrop(paneLayout, source, facecamFraction, facecamCrop);
+  const defaultMain: Rect | null =
+    startingMain && followPath
+      ? cropOnPath(startingMain, followPath, playheadS)
+      : startingMain;
   const mainCrop: Rect | null =
     mainShape !== null && mainEdit
       ? conformRect(mainEdit, mainShape)
@@ -945,7 +1017,8 @@ export function ClipEditor() {
     facecamMoved && facecamCrop !== null ? toRequestRect(facecamCrop) : null;
   const requestCrop =
     mainCrop !== null &&
-    ((mainEdit !== undefined && !sameRect(mainCrop, defaultMain)) ||
+    ((mainEdit !== undefined &&
+      (followPath !== null || !sameRect(mainCrop, defaultMain))) ||
       (layout === "stacked" && facecamMoved))
       ? toRequestRect(mainCrop)
       : null;
@@ -957,6 +1030,8 @@ export function ClipEditor() {
     layout === "stacked" && requestCrop === null && requestFacecamCrop === null
       ? (framingReady?.parts ?? null)
       : null;
+  // A box set by hand is the whole clip's crop, wherever the server would find a facecam.
+  const requestLayout: SetupLayout = requestCrop ? paneLayout : layout;
   const cropActive = cropMode && usesMainCrop(layout);
 
   // --- Media and trim --------------------------------------------------------------------
@@ -1236,7 +1311,7 @@ export function ClipEditor() {
       candidate_id: candidate.candidate_id,
       start_s: trim.startS,
       end_s: trim.endS,
-      layout,
+      layout: requestLayout,
       captions,
     };
     if (requestCrop) request.crop = requestCrop;
@@ -1539,7 +1614,7 @@ export function ClipEditor() {
   if (mainCrop && mainShape) {
     cropBoxes.push({
       id: "main",
-      label: MAIN_BOX_LABEL[layout],
+      label: MAIN_BOX_LABEL[paneLayout],
       rect: mainCrop,
       shape: mainShape,
     });
@@ -1675,8 +1750,9 @@ export function ClipEditor() {
                 <EditorCanvas
                   src={previewUrl}
                   label={`Preview of clip ${candidate.rank}`}
-                  layout={highlightsMode ? "source" : layout}
+                  layout={highlightsMode ? "source" : paneLayout}
                   mainCrop={mainCrop}
+                  cropPath={mainEdit === undefined ? followPath : null}
                   facecamCrop={facecamCrop}
                   facecamFocus={facecamFocus}
                   source={source}
@@ -1818,7 +1894,7 @@ export function ClipEditor() {
                         : null
                     }
                     phone={phone}
-                    layout={layout}
+                    layout={paneLayout}
                     available={captionsAvailable}
                     checking={captionsChecking}
                   />

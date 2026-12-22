@@ -1185,6 +1185,18 @@ class FrameRegion(_Response):
         return cls(x=left, y=top, w=max(0.0, right - left), h=max(0.0, bottom - top))
 
 
+class CropPathPoint(_Response):
+    """One move of a clip's 9:16 crop (§ 6.7 ``crop_path``).
+
+    The crop's middle starts moving to ``x`` (0-1 of the frame's width) at ``at_s`` (VOD
+    seconds) and is there ``ease_s`` later, 0 being at once.
+    """
+
+    at_s: float
+    x: float = Field(ge=0, le=1)
+    ease_s: float = Field(ge=0)
+
+
 class Framing(_Response):
     """``GET /jobs/{job_id}/candidates/{candidate_id}/framing``: the source frame (§ 6.7).
 
@@ -1210,6 +1222,9 @@ class Framing(_Response):
     # VOD seconds and whether the facecam is the remembered one. Null when not framed that way.
     parts: tuple[FramedPart, ...] | None = None
     facecam_remembered: Literal["vod", "channel"] | None = None
+    # Where the 9:16 crop of a ``stacked`` export is over the clip, for a clip of people talking
+    # to a camera (no facecam): the first point is the clip's start. Null for any other clip.
+    crop_path: tuple[CropPathPoint, ...] | None = None
 
 
 class Filmstrip(_Response):

@@ -217,7 +217,7 @@ def test_delete_job_forgets_its_media_state_and_segments(
         service._segments[(job_id, "c001")] = service_mod._SegmentState(  # pyright: ignore[reportPrivateUsage]
             "ready", 0.0, 10.0, path=source, begin_s=0.0, end_s=10.0
         )
-        service._framings[(job_id, "c001")] = service_mod._FramingState(  # pyright: ignore[reportPrivateUsage]
+        service._framings[(job_id, "c001", 0.0, 10.0)] = service_mod._FramingState(  # pyright: ignore[reportPrivateUsage]
             "preparing", source, Interval(0.0, 10.0)
         )
 

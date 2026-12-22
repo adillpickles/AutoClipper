@@ -727,6 +727,7 @@ def test_framing_is_preparing_while_the_facecam_is_looked_for(
         "message": None,
         "parts": None,
         "facecam_remembered": None,
+        "crop_path": None,
     }
     assert ready["facecam_source"] == "detected"
     assert len(detector.calls) == 1  # polling while preparing doesn't start another search
@@ -938,7 +939,7 @@ def test_deleting_a_job_forgets_its_framing(
     job_id = _job(client, video)
     _framing(client, job_id)
     framings = services[id(client)]._framings  # pyright: ignore[reportPrivateUsage]
-    assert (job_id, "c001") in framings
+    assert [key[:2] for key in framings] == [(job_id, "c001")]
 
     assert client.delete(f"{API}/jobs/{job_id}").status_code == 200
 
@@ -1023,7 +1024,7 @@ def test_replacing_a_framing_source_looks_again(
     job_id = _job(client, video)
     _framing(client, job_id)
     service = services[id(client)]
-    key = (job_id, "c001")
+    [key] = service._framings  # pyright: ignore[reportPrivateUsage]
     with service._lock:  # pyright: ignore[reportPrivateUsage]
         state = service._framings[key]  # pyright: ignore[reportPrivateUsage]
         service._framings[key] = replace(  # pyright: ignore[reportPrivateUsage]

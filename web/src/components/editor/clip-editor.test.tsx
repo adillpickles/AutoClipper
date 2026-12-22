@@ -1651,6 +1651,121 @@ describe("ClipEditor", () => {
     expect(seam).toBeCloseTo((608 / 1920) * 100, 1);
   });
 
+  describe("a clip of people talking to a camera", () => {
+    const FOLLOWING: Framing = {
+      ...FRAMING_READY,
+      facecam: null,
+      facecam_source: null,
+      default_layout: "center_crop",
+      parts: [{ start_s: 118, end_s: 148, kind: "full_camera" }],
+      crop_path: [
+        { at_s: 118, x: 0.3, ease_s: 0 },
+        { at_s: 130, x: 0.7, ease_s: 0 },
+      ],
+    };
+    /** Where the middle of the canvas's picture is across the source frame. */
+    const shownMiddle = () => {
+      const style = screen.getByLabelText("Preview of clip 1").style;
+      return (
+        (50 - Number.parseFloat(style.left)) / Number.parseFloat(style.width)
+      );
+    };
+
+    beforeEach(() => {
+      api.getJob.mockResolvedValue(
+        makeJob(jobOptions({ layout: "stacked", captions: false })),
+      );
+      api.getResult.mockResolvedValue(RESULT);
+      api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+      api.getFraming.mockResolvedValue(FOLLOWING);
+      api.createExport.mockResolvedValue({
+        export: makeExport("queued"),
+        created: true,
+      });
+      api.getExport.mockResolvedValue(makeExport("queued"));
+    });
+
+    it("previews one crop that follows them, and an untouched export is the automatic one", async () => {
+      render(<ClipEditor />);
+      const canvas = await readyCanvas();
+
+      expect(canvas.dataset.layout).toBe("center_crop");
+      expect(screen.queryByTestId("facecam-pane")).toBeNull();
+      expect(shownMiddle()).toBeCloseTo(0.3, 3);
+      expect(
+        screen.getByRole("button", { name: /^Layout: Split/ }),
+      ).toBeTruthy();
+
+      fireEvent.click(exportButton());
+      await vi.waitFor(() => expect(api.createExport).toHaveBeenCalled());
+      const request = api.createExport.mock.calls[0][0];
+      expect(request.layout).toBe("stacked");
+      expect(request).not.toHaveProperty("crop");
+      expect(request).not.toHaveProperty("facecam_crop");
+    });
+
+    it("exports the box set by hand, whatever the path does", async () => {
+      render(<ClipEditor />);
+      await readyCanvas();
+      fireEvent.click(screen.getByRole("button", { name: /^Crop/ }));
+
+      const box = screen.getByRole("group", { name: /^Frame/ });
+      expect(screen.queryByRole("group", { name: /^Facecam/ })).toBeNull();
+      fireEvent.keyDown(box, { key: "ArrowRight" });
+      await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.31, 3));
+
+      fireEvent.click(exportButton());
+      await vi.waitFor(() => expect(api.createExport).toHaveBeenCalled());
+      const request = api.createExport.mock.calls[0][0];
+      expect(request.layout).toBe("center_crop");
+      expect(request.crop.x + request.crop.w / 2).toBeCloseTo(0.31, 3);
+      expect(request.crop.h).toBe(1);
+
+      // And back to following.
+      fireEvent.click(screen.getByRole("button", { name: "Reset framing" }));
+      await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.3, 3));
+    });
+
+    it("still follows them after a box was moved in Fill", async () => {
+      render(<ClipEditor />);
+      const canvas = await readyCanvas();
+      await pickLayout("Fill");
+      fireEvent.click(screen.getByRole("button", { name: /^Crop/ }));
+      fireEvent.keyDown(screen.getByRole("group", { name: /^Frame/ }), {
+        key: "ArrowRight",
+      });
+      await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.51, 3));
+
+      await pickLayout("Split facecam");
+
+      expect(canvas.dataset.layout).toBe("center_crop");
+      await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.3, 3));
+    });
+
+    it("asks for the framing of a new trim once it settles", async () => {
+      render(<ClipEditor />);
+      await readyCanvas();
+      await waitForMediaLimits();
+      const trimmed: Framing = {
+        ...FOLLOWING,
+        crop_path: [{ at_s: 120, x: 0.6, ease_s: 0 }],
+      };
+      api.getFraming.mockResolvedValue(trimmed);
+
+      nudge("start", 2);
+
+      await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.6, 3), 3000);
+      expect(api.getFraming.mock.calls).toEqual([
+        ["job_1", "c001"],
+        ["job_1", "c001", { start_s: 120, end_s: 148 }],
+      ]);
+
+      // Undoing the trim goes back to the clip's own path, already known.
+      nudge("start", -2);
+      await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.3, 3));
+    });
+  });
+
   it("shows a skeleton over the canvas while the framing is prepared, polling until ready", async () => {
     api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
     api.getResult.mockResolvedValue(RESULT);

@@ -162,6 +162,49 @@ describe("where the panes sit", () => {
     expect(videos()).toHaveLength(1);
   });
 
+  it("shows the main crop where its path is at the playhead", () => {
+    const crop: Rect = { x: 0, y: 0, w: 81 / 256, h: 1 };
+    const cropPath = [
+      { at_s: 100, x: 0.3, ease_s: 0 },
+      { at_s: 105, x: 0.7, ease_s: 0 },
+    ];
+    for (const [playheadS, middle] of [
+      [102, 0.3],
+      [105, 0.7],
+    ]) {
+      renderCanvas({ mainCrop: crop, cropPath, playheadS });
+      expect(pct(lead().style.left)).toBeCloseTo(
+        ((crop.w / 2 - middle) / crop.w) * 100,
+        2,
+      );
+      cleanup();
+    }
+  });
+
+  it("follows the path every frame while it plays", async () => {
+    const crop: Rect = { x: 0, y: 0, w: 81 / 256, h: 1 };
+    renderCanvas({
+      layout: "center_crop",
+      mainCrop: crop,
+      cropPath: [
+        { at_s: 100, x: 0.3, ease_s: 0 },
+        { at_s: 105, x: 0.7, ease_s: 0 },
+      ],
+      mediaStartS: 90,
+      playing: true,
+      playheadS: 102, // the last `timeupdate`
+    });
+    const video = lead();
+    video.currentTime = 15.2;
+    await vi.waitFor(() =>
+      expect(pct(video.style.left)).toBeCloseTo(
+        ((crop.w / 2 - 0.7) / crop.w) * 100,
+        2,
+      ),
+    );
+    expect(lead()).toBe(video);
+  });
+
   it("shows the whole frame when Fill has no main crop", () => {
     renderCanvas({ layout: "center_crop", mainCrop: null });
     // The full 16:9 frame's centred 9:16 band starts at x = (1 − 81/256) / 2.

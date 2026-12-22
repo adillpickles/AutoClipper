@@ -54,7 +54,7 @@ type Framed =
   | "middle" // no facecam on screen: a crop from the middle (gameplay, or a camera shot with no game)
   | "camera_and_gameplay" // no facecam, the streamer's camera full screen part of the time
   | "whole_frame" // no facecam: `screenshare` showed the whole frame
-  | "camera" // the streamer's camera fills the frame
+  | "camera" // a camera fills the frame: the streamer's, or a talk video's
   | "part" // the facecam for part of the clip, the camera or the gameplay for the rest
   | "center_crop"; // an older server's "no facecam found" (no `layout_note_kind`)
 
@@ -75,7 +75,7 @@ const FRAMED_MESSAGES: Record<
   whole_frame: (clips, many) =>
     `No facecam was found in ${clips}, so ${many ? "they show" : "it shows"} the whole frame.`,
   camera: (clips, many) =>
-    `The whole frame is the streamer's camera in ${clips}, so ${many ? "they're" : "it's"} framed on the streamer.`,
+    `The camera fills the screen in ${clips}, so ${many ? "they're" : "it's"} framed on the people in it.`,
   part: (clips, many) =>
     `The facecam is on screen only for part of ${clips}, so the rest of ${many ? "each" : "it"} is framed on the streamer's camera or the gameplay.`,
 };
