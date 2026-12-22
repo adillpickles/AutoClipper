@@ -85,10 +85,6 @@ namespace AutoClipper.Launcher
     }
 
     /// <summary>
-    /// The first-launch download line and bar: bytes only ever go up, and once uv starts
-    /// installing the line says so instead.
-    /// </summary>
-    /// <summary>
     /// Drives the setup bar through one <see cref="SetupPhase"/>. Bytes and percentages only move
     /// forward: a retry inside the phase never pulls the bar back.
     /// </summary>
@@ -124,6 +120,25 @@ namespace AutoClipper.Launcher
             }
         }
 
+        /// <summary>The connection dropped: say so until the download moves again.</summary>
+        public void Reconnecting()
+        {
+            lock (_lock)
+            {
+                Show(_percent, "The connection dropped. Trying again...");
+            }
+        }
+
+        /// <summary>Download from the start again; the bar waits where it is until this passes it.</summary>
+        public void StartOver()
+        {
+            lock (_lock)
+            {
+                _installing = false;
+                _doneBytes = -1;
+            }
+        }
+
         /// <summary>uv finished downloading this phase's packages.</summary>
         public void Prepared()
         {
@@ -155,12 +170,15 @@ namespace AutoClipper.Launcher
     internal static class Program
     {
         private const string LauncherVersion = "2";
-        private const int DefaultReadinessTimeoutSeconds = 120;
+        // A slow laptop can need minutes the first time; a server that crashed is noticed at once.
+        private const int DefaultReadinessTimeoutSeconds = 300;
         private const int BrowserWindowTimeoutMs = 30000;
         private const int MaxStartAttempts = 3;
         private static readonly object LogLock = new object();
 
         private static string _launcherLogPath;
+        private static string _dataDir;
+        private static string _step = "opening AutoClipper";
         private static volatile bool _cancelRequested = false;
         private static volatile bool _shuttingDown = false;
         private static volatile bool _repairRequested = false;
@@ -230,6 +248,7 @@ namespace AutoClipper.Launcher
             }
 
             string dataDir = options.DataDir;
+            _dataDir = dataDir;
             string logsDir = Path.Combine(dataDir, "logs");
             try
             {
@@ -249,7 +268,8 @@ namespace AutoClipper.Launcher
                         LauncherLogic.DataFolderErrorMessage,
                         null,
                         LoadAppIcon(installDir),
-                        false);
+                        false,
+                        BuildDetails("creating the data folder", SetupLogic.DescribeError(ex)));
                 }
                 return 1;
             }
@@ -279,7 +299,8 @@ namespace AutoClipper.Launcher
                                 LauncherLogic.RepairBlockedMessage,
                                 _launcherLogPath,
                                 LoadAppIcon(installDir),
-                                false);
+                                false,
+                                null);
                         }
                         return 1;
                     }
@@ -433,7 +454,8 @@ namespace AutoClipper.Launcher
                         LauncherLogic.TranslateFriendlyError("job", ex.Message),
                         _launcherLogPath,
                         appIcon,
-                        false);
+                        false,
+                        BuildDetails(_step, ex.Message));
                 }
                 return 1;
             }
@@ -460,7 +482,8 @@ namespace AutoClipper.Launcher
                             folderProblem,
                             _launcherLogPath,
                             appIcon,
-                            false);
+                            false,
+                            BuildDetails("checking the install folder", folderDetail));
                     }
                     return LauncherLogic.UnsafeInstallFolderExitCode;
                 }
@@ -474,16 +497,17 @@ namespace AutoClipper.Launcher
                 bool startupSucceeded = false;
                 bool userCancelled = false;
 
-                Action<Action<int, string, string>, Func<string, bool>, Action<string, string, string, Action, string>> runStartup =
+                Action<Action<int, string, string>, Func<string, bool>, Action<string, string, string, string, Action, string>> runStartup =
                     delegate(
                         Action<int, string, string> setProgress,
                         Func<string, bool> askYesNo,
-                        Action<string, string, string, Action, string> onError)
+                        Action<string, string, string, string, Action, string> onError)
                     {
                         string activeStage = "startup";
                         string relevantLog = _launcherLogPath;
                         try
                         {
+                            _step = "creating the settings file";
                             setProgress(5, "Preparing settings...", null);
                             string envFile = Path.Combine(dataDir, ".env");
                             LauncherLogic.EnsureUserEnvFile(envFile, LauncherLogic.DesktopEnvTemplate);
@@ -491,9 +515,23 @@ namespace AutoClipper.Launcher
                             string setupLogPath = Path.Combine(logsDir, "setup.log");
                             if (!needsSetup)
                             {
+                                _step = "checking the components";
                                 setProgress(20, "Checking AutoClipper...", null);
-                                if (!VerifyInterpreter(installDir, appDir, setupJob, setupLogPath, true))
+                                bool works;
+                                using (StreamWriter setupLog = OpenLogWriter(setupLogPath, true))
                                 {
+                                    works = CheckPython(installDir, appDir, setupJob, setupLog, SetupLogic.QuickCheckImports) == null;
+                                }
+                                if (!works)
+                                {
+                                    ThrowIfCancelled();
+                                    // The same rule as a planned setup: repairing deletes folders.
+                                    string folderDetail;
+                                    string folderProblem = LauncherLogic.CheckInstallFolder(installDir, out folderDetail);
+                                    if (folderProblem != null)
+                                    {
+                                        throw new SetupException("Repair refused: " + folderDetail + ". Nothing was changed.", folderProblem);
+                                    }
                                     Log("The Python environment failed its check; repairing it.");
                                     needsSetup = true;
                                     setProgress(8, "Repairing AutoClipper's components...", "Repairing AutoClipper...");
@@ -513,6 +551,7 @@ namespace AutoClipper.Launcher
                             ThrowIfCancelled();
 
                             activeStage = "ports";
+                            _step = "starting AutoClipper";
                             relevantLog = _launcherLogPath;
                             StartServers(
                                 installDir,
@@ -529,6 +568,7 @@ namespace AutoClipper.Launcher
                             ThrowIfCancelled();
 
                             activeStage = "browser";
+                            _step = "opening the window";
                             setProgress(99, "Opening AutoClipper...", null);
                             if (!options.NoBrowser)
                             {
@@ -559,15 +599,26 @@ namespace AutoClipper.Launcher
                             {
                                 activeStage = serverError.Stage;
                                 relevantLog = serverError.LogPath;
+                                _step = "starting AutoClipper (" + serverError.Stage + ")";
                             }
                             Log("Startup failed in stage=" + activeStage + " log=" + relevantLog + ": " + ex);
-                            string friendly = LauncherLogic.TranslateFriendlyError(activeStage, ex.Message);
+                            string error = SetupLogic.DescribeError(ex);
+                            SetupException setupError = ex as SetupException;
+                            string friendly = setupError != null && setupError.Friendly != null
+                                ? setupError.Friendly
+                                : LauncherLogic.TranslateFriendlyError(activeStage, error);
                             Action repair = null;
                             if (activeStage == "setup" || activeStage == "backend")
                             {
                                 repair = delegate { _repairRequested = true; };
                             }
-                            onError("Couldn't start AutoClipper", friendly, relevantLog, repair, LauncherLogic.ErrorActionLabel(activeStage));
+                            onError(
+                                activeStage == "setup" ? "Couldn't set up AutoClipper" : "Couldn't start AutoClipper",
+                                friendly,
+                                BuildDetails(_step, error),
+                                relevantLog,
+                                repair,
+                                LauncherLogic.ErrorActionLabel(activeStage));
                         }
                     };
 
@@ -579,9 +630,10 @@ namespace AutoClipper.Launcher
                             Log("Progress " + pct + "%: " + status);
                         },
                         delegate { return false; },
-                        delegate(string head, string friendly, string logPath, Action repair, string actionLabel)
+                        delegate(string head, string friendly, string details, string logPath, Action repair, string actionLabel)
                         {
                             Log(head + ": " + friendly.Replace("\n", " | "));
+                            Log("Details:\n" + details);
                         });
                 }
                 else
@@ -622,10 +674,10 @@ namespace AutoClipper.Launcher
                                 {
                                     return form.AskYesNoSafe(question);
                                 },
-                                delegate(string head, string friendly, string logPath, Action repair, string actionLabel)
+                                delegate(string head, string friendly, string details, string logPath, Action repair, string actionLabel)
                                 {
                                     showedError = true;
-                                    form.ShowErrorSafe(head, friendly, logPath, repair, actionLabel);
+                                    form.ShowErrorSafe(head, friendly, details, logPath, repair, actionLabel);
                                 });
                             if (!showedError)
                             {
@@ -897,15 +949,19 @@ namespace AutoClipper.Launcher
             env["UV_PYTHON_PREFERENCE"] = "only-managed";
             env["UV_PYTHON_DOWNLOADS"] = "automatic";
             env["UV_NO_CONFIG"] = "1";
+            // School and work networks that inspect traffic add their certificate to Windows.
+            env["UV_SYSTEM_CERTS"] = "1";
             env["NO_COLOR"] = "1";
             env["CLICOLOR"] = "0";
             return env;
         }
 
         /// <summary>
-        /// Install Python and the locked dependencies with the bundled uv. The old stamp is removed
-        /// first, and the new one (with the extras that installed) is written only after the
-        /// environment passes its check.
+        /// Install Python and the locked dependencies with the bundled uv. Setup always starts
+        /// from an empty .venv, because uv takes an interrupted or damaged one for a finished one;
+        /// packages already downloaded come from uv's cache. If the result doesn't work, the
+        /// second try downloads everything again. The stamp that lets later launches skip setup is
+        /// written last, once the components load.
         /// </summary>
         private static void RunSetup(
             string installDir,
@@ -915,94 +971,169 @@ namespace AutoClipper.Launcher
             Action<int, string, string> setProgress,
             Func<string, bool> askYesNo)
         {
+            _step = "checking the installed files";
             string uvExe = Path.Combine(installDir, "runtime", "uv", "uv.exe");
             if (!File.Exists(uvExe))
             {
-                throw new FileNotFoundException("Bundled uv.exe was not found at " + uvExe);
-            }
-
-            string stampPath = LauncherLogic.StampPath(installDir);
-            if (File.Exists(stampPath))
-            {
-                File.Delete(stampPath);
+                throw new SetupException(
+                    "Bundled uv.exe was not found at " + uvExe,
+                    "Some of AutoClipper's files are missing. Your antivirus may have removed them. Run AutoClipper-Setup.exe again.");
             }
 
             Dictionary<string, string> env = UvEnvironment(installDir);
             string pythonDir = env["UV_PYTHON_INSTALL_DIR"];
             string uvCacheDir = env["UV_CACHE_DIR"];
-            Directory.CreateDirectory(pythonDir);
-            Directory.CreateDirectory(uvCacheDir);
+            string venvDir = env["UV_PROJECT_ENVIRONMENT"];
+            long downloadBytes = LauncherLogic.PythonDownloadBytes + LauncherLogic.ReadPackageDownloadBytes(appDir);
 
-            long packageBytes = LauncherLogic.ReadPackageDownloadBytes(appDir);
-            DownloadProgress progress = new DownloadProgress(
-                LauncherLogic.ComponentsPhase, LauncherLogic.PythonDownloadBytes + packageBytes, setProgress);
+            _step = "checking free space";
+            long needed = SetupLogic.BytesNeeded(downloadBytes, MeasureDirectoryBytes(pythonDir) + MeasureDirectoryBytes(uvCacheDir));
+            string spaceMessage = SetupLogic.SpaceMessage(needed, SetupLogic.FreeBytes(installDir));
+            if (spaceMessage != null)
+            {
+                throw new SetupException("Not enough free space: setup needs " + SetupLogic.FormatGigabytes(needed) + ".", spaceMessage);
+            }
+
+            DownloadProgress progress = new DownloadProgress(LauncherLogic.ComponentsPhase, downloadBytes, setProgress);
             progress.Report(0);
-            string extras = LauncherLogic.ExtrasCaptions;
-
+            string stampPath = LauncherLogic.StampPath(installDir);
+            string extras;
             using (StreamWriter setupLog = OpenLogWriter(setupLogPath))
             {
                 setupLog.WriteLine("=== AutoClipper setup (" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + ") ===");
                 setupLog.Flush();
-
-                string pyError;
-                int pyExit = RunUvStep(uvExe, LauncherLogic.UvPythonInstallArguments, appDir, env, pythonDir,
-                    setupLog, childJob, progress, 0, LauncherLogic.PythonDownloadBytes, out pyError);
-                ThrowIfCancelled();
-                if (pyExit != 0)
+                for (int attempt = 1; ; attempt++)
                 {
-                    throw new InvalidOperationException("uv python install failed: " + pyError);
-                }
-                progress.Report(LauncherLogic.PythonDownloadBytes);
-
-                string syncError;
-                int syncExit = RunUvStep(uvExe, LauncherLogic.UvSyncArguments, appDir, env, uvCacheDir,
-                    setupLog, childJob, progress, LauncherLogic.PythonDownloadBytes, progress.TotalBytes, out syncError);
-                ThrowIfCancelled();
-                if (syncExit != 0)
-                {
-                    Log("uv sync --extra captions failed (exit " + syncExit + "); retrying without captions.");
-                    setupLog.WriteLine("=== Retrying uv sync without the captions extra ===");
-                    setupLog.Flush();
-                    extras = LauncherLogic.ExtrasNone;
-                    syncExit = RunUvStep(uvExe, LauncherLogic.UvSyncCoreArguments, appDir, env, uvCacheDir,
-                        setupLog, childJob, progress, LauncherLogic.PythonDownloadBytes, progress.TotalBytes, out syncError);
-                    ThrowIfCancelled();
-                    if (syncExit != 0)
+                    bool lastAttempt = attempt == 2;
+                    _step = "clearing unfinished files";
+                    // The stamp goes first, so a launch interrupted here still starts over.
+                    if (File.Exists(stampPath))
                     {
-                        throw new InvalidOperationException("uv sync failed: " + syncError);
+                        SetupLogic.RetryLocked(delegate { File.Delete(stampPath); });
                     }
-                }
-
-                if (extras == LauncherLogic.ExtrasNone)
-                {
-                    bool retry = askYesNo(LauncherLogic.CaptionsRetryQuestion);
-                    if (retry)
+                    SetupLogic.DeleteFolder(venvDir);
+                    if (lastAttempt)
                     {
-                        // A fresh stretch of the bar that counts only the captions download.
-                        DownloadProgress captions = new DownloadProgress(
-                            LauncherLogic.CaptionsPhase, LauncherLogic.ReadCaptionsDownloadBytes(appDir), setProgress);
-                        captions.Report(0);
-                        string err;
-                        int exit = RunUvStep(uvExe, LauncherLogic.UvSyncArguments, appDir, env, uvCacheDir,
-                            setupLog, childJob, captions, 0, captions.TotalBytes, out err);
-                        ThrowIfCancelled();
-                        if (exit == 0)
+                        SetupLogic.DeleteFolder(uvCacheDir);
+                        SetupLogic.DeleteFolder(pythonDir);
+                        progress.StartOver();
+                    }
+                    Directory.CreateDirectory(pythonDir);
+                    Directory.CreateDirectory(uvCacheDir);
+                    try
+                    {
+                        extras = InstallComponents(uvExe, appDir, env, setupLog, childJob, progress, setProgress, askYesNo, lastAttempt);
+                        setProgress(87, "Checking the components. This can take a few minutes...", null);
+                        _step = "checking the components";
+                        // Side by side: the first import of a new package waits for antivirus.
+                        string captionsProblem = null;
+                        Thread captionsCheck = null;
+                        if (extras == LauncherLogic.ExtrasCaptions)
                         {
-                            extras = LauncherLogic.ExtrasCaptions;
+                            captionsCheck = new Thread(delegate()
+                            {
+                                captionsProblem = CheckPython(installDir, appDir, childJob, setupLog, SetupLogic.CaptionsCheckImports);
+                            });
+                            captionsCheck.Start();
                         }
+                        string problem = CheckPython(installDir, appDir, childJob, setupLog, SetupLogic.FullCheckImports);
+                        if (captionsCheck != null)
+                        {
+                            captionsCheck.Join();
+                        }
+                        if (problem != null)
+                        {
+                            throw new SetupException("The components didn't load: " + problem, null);
+                        }
+                        if (captionsProblem != null)
+                        {
+                            // Downloading again doesn't help when antivirus blocks the file.
+                            if (!lastAttempt && SetupLogic.ClassifyFailure(captionsProblem) != SetupFailure.Locked)
+                            {
+                                throw new SetupException("Captions didn't load: " + captionsProblem, null);
+                            }
+                            // Everything else works, so open without them.
+                            Log("Captions don't load on this PC: " + captionsProblem);
+                        }
+                        break;
+                    }
+                    catch (SetupException ex)
+                    {
+                        ThrowIfCancelled();
+                        if (lastAttempt || SetupLogic.ClassifyFailure(ex.Message) != SetupFailure.Other)
+                        {
+                            throw;
+                        }
+                        Log("Setup failed (" + ex.Message + "); downloading the components again.");
                     }
                 }
             }
-
-            setProgress(87, "Checking AutoClipper...", null);
-            if (!VerifyInterpreter(installDir, appDir, childJob, setupLogPath, true))
-            {
-                throw new InvalidOperationException("The Python environment didn't pass its check after setup.");
-            }
+            ThrowIfCancelled();
 
             WriteFileAtomic(stampPath, LauncherLogic.FormatStamp(LauncherLogic.ComputeEnvironmentStamp(appDir, LauncherVersion), extras));
             Log("Setup finished extras=" + extras);
             setProgress(88, "AutoClipper is ready.", null);
+        }
+
+        /// <summary>
+        /// Download and install Python and the packages; returns the extras that installed. Only
+        /// the last attempt settles for an install without captions.
+        /// </summary>
+        private static string InstallComponents(
+            string uvExe,
+            string appDir,
+            Dictionary<string, string> env,
+            StreamWriter setupLog,
+            NativeMethods.ChildProcessJob childJob,
+            DownloadProgress progress,
+            Action<int, string, string> setProgress,
+            Func<string, bool> askYesNo,
+            bool lastAttempt)
+        {
+            string pythonDir = env["UV_PYTHON_INSTALL_DIR"];
+            string uvCacheDir = env["UV_CACHE_DIR"];
+            string error;
+
+            _step = "downloading Python";
+            if (RunUvStep(uvExe, LauncherLogic.UvPythonInstallArguments, appDir, env, pythonDir,
+                setupLog, childJob, progress, 0, LauncherLogic.PythonDownloadBytes, out error) != 0)
+            {
+                throw new SetupException("uv python install failed: " + error, null);
+            }
+            progress.Report(LauncherLogic.PythonDownloadBytes);
+
+            _step = "downloading the components";
+            if (RunUvStep(uvExe, LauncherLogic.UvSyncArguments, appDir, env, uvCacheDir,
+                setupLog, childJob, progress, LauncherLogic.PythonDownloadBytes, progress.TotalBytes, out error) == 0)
+            {
+                return LauncherLogic.ExtrasCaptions;
+            }
+            if (!lastAttempt || SetupLogic.ClassifyFailure(error) != SetupFailure.Other)
+            {
+                throw new SetupException("uv sync failed: " + error, null);
+            }
+
+            Log("uv sync --extra captions failed; retrying without captions.");
+            setupLog.WriteLine("=== Retrying uv sync without the captions extra ===");
+            setupLog.Flush();
+            if (RunUvStep(uvExe, LauncherLogic.UvSyncCoreArguments, appDir, env, uvCacheDir,
+                setupLog, childJob, progress, LauncherLogic.PythonDownloadBytes, progress.TotalBytes, out error) != 0)
+            {
+                throw new SetupException("uv sync failed: " + error, null);
+            }
+            if (askYesNo(LauncherLogic.CaptionsRetryQuestion))
+            {
+                // A fresh stretch of the bar that counts only the captions download.
+                DownloadProgress captions = new DownloadProgress(
+                    LauncherLogic.CaptionsPhase, LauncherLogic.ReadCaptionsDownloadBytes(appDir), setProgress);
+                captions.Report(0);
+                if (RunUvStep(uvExe, LauncherLogic.UvSyncArguments, appDir, env, uvCacheDir,
+                    setupLog, childJob, captions, 0, captions.TotalBytes, out error) == 0)
+                {
+                    return LauncherLogic.ExtrasCaptions;
+                }
+            }
+            return LauncherLogic.ExtrasNone;
         }
 
         private static void ThrowIfCancelled()
@@ -1013,72 +1144,94 @@ namespace AutoClipper.Launcher
             }
         }
 
-        /// <summary>Run the venv's interpreter once to prove it and the server packages load.</summary>
-        private static bool VerifyInterpreter(
+        /// <summary>Give antivirus or the network a moment before trying again; cancelling ends the wait.</summary>
+        private static void WaitBeforeRetry()
+        {
+            for (int waited = 0; waited < SetupLogic.StepRetryDelayMs && !_cancelRequested; waited += 250)
+            {
+                Thread.Sleep(250);
+            }
+        }
+
+        /// <summary>
+        /// Import <paramref name="modules"/> with the installed Python. Returns null when they
+        /// load, or what went wrong. A failure counts only when it happens twice: antivirus can
+        /// hold a file just as it's opened.
+        /// </summary>
+        private static string CheckPython(
             string installDir,
             string appDir,
             NativeMethods.ChildProcessJob childJob,
-            string setupLogPath,
-            bool append)
+            StreamWriter setupLog,
+            string modules)
+        {
+            if (ImportWithPython(installDir, appDir, childJob, setupLog, modules) == null)
+            {
+                return null;
+            }
+            WaitBeforeRetry();
+            return ImportWithPython(installDir, appDir, childJob, setupLog, modules);
+        }
+
+        /// <summary>One try of <see cref="CheckPython"/>. A PC too slow to finish isn't a broken install.</summary>
+        private static string ImportWithPython(
+            string installDir,
+            string appDir,
+            NativeMethods.ChildProcessJob childJob,
+            StreamWriter setupLog,
+            string modules)
         {
             string python = Path.Combine(installDir, ".venv", "Scripts", "python.exe");
             if (!File.Exists(python))
             {
-                return false;
+                return "python.exe is missing";
             }
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             env["PYTHONUTF8"] = "1";
             List<string> output = new List<string>();
-            ChildProcess check;
+            string result;
             try
             {
-                check = ChildProcess.Start("the Python check", python, "-c \"import autoclipper, fastapi, uvicorn\"",
-                    appDir, env, childJob, delegate(string line) { lock (output) { output.Add(line); } }, true);
+                using (ChildProcess check = ChildProcess.Start("the Python check", python, "-c \"import " + modules + "\"",
+                    appDir, env, childJob, delegate(string line) { lock (output) { output.Add(line); } }, true))
+                {
+                    if (!check.WaitForExit(180000))
+                    {
+                        check.Kill();
+                        Log("The Python check was still loading after 3 minutes; carrying on.");
+                        return null;
+                    }
+                    check.WaitForOutput(2000);
+                    if (check.ExitCode == 0)
+                    {
+                        return null;
+                    }
+                    result = "exit " + check.ExitCode.ToString(CultureInfo.InvariantCulture);
+                }
             }
             catch (Exception ex)
             {
-                Log("Python check couldn't start: " + ex.Message);
-                return false;
+                return SetupLogic.DescribeError(ex);
             }
-            using (check)
+            lock (setupLog)
+            lock (output)
             {
-                bool finished = check.WaitForExit(120000);
-                if (!finished)
+                setupLog.WriteLine("=== Python environment check failed (" + result + ") ===");
+                foreach (string line in output)
                 {
-                    check.Kill();
+                    setupLog.WriteLine(line);
                 }
-                check.WaitForOutput(2000);
-                bool ok = finished && check.ExitCode == 0;
-                if (!ok)
-                {
-                    try
-                    {
-                        using (StreamWriter log = OpenLogWriter(setupLogPath, append))
-                        {
-                            log.WriteLine("=== Python environment check failed (exit "
-                                + (finished ? check.ExitCode.ToString(CultureInfo.InvariantCulture) : "timeout") + ") ===");
-                            lock (output)
-                            {
-                                foreach (string line in output)
-                                {
-                                    log.WriteLine(line);
-                                }
-                            }
-                        }
-                    }
-                    catch
-                    {
-                        // The launcher log still says it failed.
-                    }
-                }
-                return ok;
+                setupLog.Flush();
+                // A traceback's last line names the error.
+                return output.Count == 0 ? result : result + ": " + output[output.Count - 1];
             }
         }
 
         /// <summary>
         /// Run one uv command. While it runs, the bytes uv has unpacked into <paramref name="watchDir"/>
         /// move the download line from <paramref name="stepStartBytes"/> towards
-        /// <paramref name="stepEndBytes"/>; uv's "Prepared"/"Installed" lines end the download.
+        /// <paramref name="stepEndBytes"/>; uv's "Prepared"/"Installed" lines end the download. A
+        /// dropped connection or a file antivirus holds is tried again: uv keeps what it finished.
         /// </summary>
         private static int RunUvStep(
             string uvExe,
@@ -1093,10 +1246,51 @@ namespace AutoClipper.Launcher
             long stepEndBytes,
             out string errorTail)
         {
+            long baselineBytes = MeasureDirectoryBytes(watchDir);
+            Stopwatch watch = Stopwatch.StartNew();
+            for (int attempt = 1; ; attempt++)
+            {
+                long mostBytes;
+                int exitCode = RunUv(uvExe, arguments, workingDir, extraEnv, watchDir, baselineBytes,
+                    setupLog, childJob, progress, stepStartBytes, stepEndBytes, out errorTail, out mostBytes);
+                ThrowIfCancelled();
+                SetupFailure failure = SetupLogic.ClassifyFailure(errorTail);
+                if (exitCode == 0
+                    || attempt == 2
+                    || !SetupLogic.WorthAnotherRun(failure, watch.ElapsedMilliseconds, mostBytes))
+                {
+                    return exitCode;
+                }
+                Log("uv failed (" + failure + "); trying again.");
+                if (failure == SetupFailure.Network)
+                {
+                    progress.Reconnecting();
+                }
+                WaitBeforeRetry();
+                ThrowIfCancelled();
+            }
+        }
+
+        private static int RunUv(
+            string uvExe,
+            string arguments,
+            string workingDir,
+            Dictionary<string, string> extraEnv,
+            string watchDir,
+            long baselineBytes,
+            StreamWriter setupLog,
+            NativeMethods.ChildProcessJob childJob,
+            DownloadProgress progress,
+            long stepStartBytes,
+            long stepEndBytes,
+            out string errorTail,
+            out long mostBytes)
+        {
+            // The most it held at any time: uv deletes a half-finished download when it fails.
+            mostBytes = 0;
             List<string> tail = new List<string>();
             object stateLock = new object();
             bool downloadsDone = false;
-            long baselineBytes = MeasureDirectoryBytes(watchDir);
 
             setupLog.WriteLine("> " + uvExe + " " + arguments);
             setupLog.Flush();
@@ -1143,6 +1337,7 @@ namespace AutoClipper.Launcher
                         break;
                     }
                     long grown = MeasureDirectoryBytes(watchDir) - baselineBytes;
+                    mostBytes = Math.Max(mostBytes, grown);
                     lock (stateLock)
                     {
                         if (!downloadsDone)
@@ -1164,7 +1359,7 @@ namespace AutoClipper.Launcher
 
             lock (stateLock)
             {
-                errorTail = string.Join(" | ", tail.ToArray());
+                errorTail = string.Join("\n", tail.ToArray());
             }
             int exitCode = proc.ExitCode;
             proc.Dispose();
@@ -1417,6 +1612,8 @@ namespace AutoClipper.Launcher
             env["HOSTNAME"] = "127.0.0.1";
             env["PORT"] = webPort.ToString(CultureInfo.InvariantCulture);
             env["NODE_ENV"] = "production";
+            // Options meant for the user's own Node.js can stop this one from starting.
+            env["NODE_OPTIONS"] = null;
             env["NEXT_TELEMETRY_DISABLED"] = "1";
             env["AUTOCLIPPER_RUNTIME_API_ORIGIN"] = apiOrigin;
             env["AUTOCLIPPER_RUNTIME_API_MODE"] = "http";
@@ -1506,7 +1703,7 @@ namespace AutoClipper.Launcher
             throw new ServerStartException(
                 late.Stage,
                 (late == backend ? "The backend server" : "The web server") + " did not respond within "
-                    + timeoutSeconds + " seconds.",
+                    + timeoutSeconds + " seconds.\n" + late.TailText(),
                 late.LogPath,
                 false);
         }
@@ -1520,7 +1717,7 @@ namespace AutoClipper.Launcher
             server.Process.WaitForOutput(1500);
             throw new ServerStartException(
                 server.Stage,
-                label + " exited with code " + server.Process.ExitCode + ".",
+                label + " exited with code " + server.Process.ExitCode + ".\n" + server.TailText(),
                 server.LogPath,
                 LauncherLogic.IsBindConflict(server.TailText()));
         }
@@ -1685,11 +1882,31 @@ namespace AutoClipper.Launcher
                 detail,
                 server.LogPath,
                 appIcon,
-                server.Stage == "backend");
+                server.Stage == "backend",
+                BuildDetails("running (" + server.Stage + ")", "Exited with code " + server.Process.ExitCode + ".\n" + server.TailText()));
             return 1;
         }
 
-        private static void ShowRuntimeError(string heading, string message, string logPath, Icon appIcon, bool offerRepair)
+        /// <summary>
+        /// The text behind <b>Copy details</b>: what someone helping needs to know, without the
+        /// user's folder name, keys or tokens.
+        /// </summary>
+        private static string BuildDetails(string step, string error)
+        {
+            string installDir = AppDomain.CurrentDomain.BaseDirectory;
+            return SetupLogic.FormatDetails(
+                SetupLogic.ReadAppVersion(Path.Combine(installDir, "app")),
+                NativeMethods.WindowsVersion(),
+                step,
+                SetupLogic.HidePrivateText(
+                    error,
+                    Environment.GetEnvironmentVariable("USERPROFILE"),
+                    Path.Combine(_dataDir, ".env")),
+                SetupLogic.FreeBytes(installDir));
+        }
+
+        private static void ShowRuntimeError(
+            string heading, string message, string logPath, Icon appIcon, bool offerRepair, string details)
         {
             SetupForm err = new SetupForm(heading, string.Empty, appIcon, null);
             Action repair = null;
@@ -1697,7 +1914,7 @@ namespace AutoClipper.Launcher
             {
                 repair = delegate { _repairRequested = true; };
             }
-            err.ShowErrorSafe(heading, message, logPath, repair, "Repair");
+            err.ShowErrorSafe(heading, message, details, logPath, repair, "Repair");
             Application.Run(err);
         }
 
@@ -1742,31 +1959,17 @@ namespace AutoClipper.Launcher
             try
             {
                 File.WriteAllText(temp, text, new UTF8Encoding(false));
-                for (int attempt = 1; ; attempt++)
+                SetupLogic.RetryLocked(delegate
                 {
-                    try
+                    if (File.Exists(path))
                     {
-                        if (File.Exists(path))
-                        {
-                            File.Replace(temp, path, null, true);
-                        }
-                        else
-                        {
-                            File.Move(temp, path);
-                        }
-                        break;
+                        File.Replace(temp, path, null, true);
                     }
-                    catch (IOException)
+                    else
                     {
-                        if (attempt >= 4) throw;
-                        Thread.Sleep(40 * attempt);
+                        File.Move(temp, path);
                     }
-                    catch (UnauthorizedAccessException)
-                    {
-                        if (attempt >= 4) throw;
-                        Thread.Sleep(40 * attempt);
-                    }
-                }
+                });
             }
             finally
             {

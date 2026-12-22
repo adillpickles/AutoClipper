@@ -47,6 +47,10 @@ namespace AutoClipper.Launcher
             Run("Python and uv children drop the user's Python environment", TestPythonEnvironmentIsolation);
             Run("BuildBackendServeArguments emits serve flags", TestBuildBackendServeArguments);
             Run("TranslateFriendlyError covers every stage and hides traces", TestTranslateFriendlyError);
+            Run("ClassifyFailure reads uv's and Windows' errors", TestClassifyFailure);
+            Run("RetryLocked waits for a held file and gives up on other errors", TestRetryLocked);
+            Run("Setup asks for enough disk space", TestSetupSpace);
+            Run("Copy details hides the user's folder, keys and logins", TestDetails);
             Run("InstancePipe restricts ACL scopes name and bounds reads", TestInstancePipe);
             Run("ChildProcessJob kills child and real grandchild on close", TestJobKillsGrandchild);
             Run("ChildProcessJob aborts suspended child on assignment failure", TestJobAssignmentFailure);
@@ -56,6 +60,7 @@ namespace AutoClipper.Launcher
             Run("App window title falls back to AutoClipper", TestAppWindowTitle);
             Run("App window placement round-trips and stays on a screen", TestAppWindowPlacement);
             Run("Browser page data is copied into the app window once", TestCopyBrowserStorageOnce);
+            Run("A failed uv run is tried again unless the network never answered", TestWorthAnotherRun);
             Run("App window thread is per-monitor DPI aware and the launcher's windows aren't", TestAppWindowDpiScope);
             Run("DevTools stay off unless AUTOCLIPPER_WINDOW=devtools", TestDevToolsAllowed);
 
@@ -925,7 +930,18 @@ namespace AutoClipper.Launcher
             Assert(!AppWindowLogic.DevToolsAllowed("browser"), "browser setting: no DevTools");
             Assert(AppWindowLogic.DevToolsAllowed("devtools"), "devtools turns them on");
             Assert(AppWindowLogic.DevToolsAllowed(" DevTools "), "case and spaces don't matter");
-            Assert(AppWindowLogic.LoadTimeoutMs == 30000, "the window waits 30 s before falling back");
+            Assert(AppWindowLogic.LoadTimeoutMs == 75000, "the window gives a slow WebView2 75 s, less than the ticket's 90 s");
+        }
+
+        private static void TestWorthAnotherRun()
+        {
+            const long Quick = 2000, Slow = SetupLogic.SilentNetworkMs + 30000, Megabytes = 9800000;
+            Assert(SetupLogic.WorthAnotherRun(SetupFailure.Network, Quick, 0), "dropped at once");
+            Assert(SetupLogic.WorthAnotherRun(SetupFailure.Network, Slow, Megabytes), "dropped near the end");
+            // uv leaves a 1-byte .gitignore even when nothing answers.
+            Assert(!SetupLogic.WorthAnotherRun(SetupFailure.Network, Slow, 1), "never answered");
+            Assert(SetupLogic.WorthAnotherRun(SetupFailure.Locked, Slow, 0), "a held file after a slow install");
+            Assert(!SetupLogic.WorthAnotherRun(SetupFailure.Other, Quick, Megabytes), "anything else");
         }
 
         private static void TestCopyBrowserStorageOnce()
@@ -955,8 +971,24 @@ namespace AutoClipper.Launcher
 
                 // Once the app window has its own profile, later launches never overwrite it.
                 File.WriteAllText(Path.Combine(storage, "000003.log"), "older browser data");
+                LauncherLogic.AppWindowOpened(window);
                 Assert(!LauncherLogic.CopyBrowserStorageOnce(profile, window), "copies only once");
                 Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "trims", "app window data kept");
+
+                // A WebView2 that never showed the app leaves its profile behind, and the user
+                // works in the browser window: the next launch still brings that data over.
+                Directory.Delete(window, true);
+                Directory.CreateDirectory(window);
+                LauncherLogic.CopyBrowserStorageOnce(profile + "-missing", window);
+                Directory.CreateDirectory(Path.Combine(window, "EBWebView", "Default"));
+                Assert(LauncherLogic.CopyBrowserStorageOnce(profile, window), "copied after a failed first try");
+                Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "older browser data", "the browser's data");
+
+                // A window from before the note existed has opened: its data stays.
+                LauncherLogic.AppWindowOpened(window);
+                File.WriteAllText(Path.Combine(copied, "000003.log"), "window data");
+                Assert(!LauncherLogic.CopyBrowserStorageOnce(profile, window), "no note: never copied over");
+                Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "window data", "window data kept");
             }
             finally
             {
@@ -1182,8 +1214,12 @@ namespace AutoClipper.Launcher
             string backendExit = LauncherLogic.TranslateFriendlyError("backend", "exited with code 1");
             Assert(backendExit.Contains("server stopped") && backendExit.Contains("Repair"), "backend exit message");
             Assert(netErr.Contains("Try again"), "network message names the Try again button");
-            Assert(LauncherLogic.IsNetworkFailure("setup", "error: Failed to download `numpy`"), "network failure detected");
-            Assert(!LauncherLogic.IsNetworkFailure("backend", "timed out"), "only setup failures are network failures");
+            string blocked = LauncherLogic.TranslateFriendlyError("setup", "cause: invalid peer certificate: UnknownIssuer");
+            Assert(blocked.Contains("network is blocking") && blocked.Contains("Try again"), "certificate message names a way out");
+            string held = LauncherLogic.TranslateFriendlyError("setup", "failed to rename file: Zugriff verweigert (os error 5)");
+            Assert(held.Contains("antivirus"), "a held file points at antivirus, whatever Windows' language");
+            Assert(LauncherLogic.TranslateFriendlyError("backend", "exited with code 1.\nrequest timed out").Contains("server stopped"),
+                "a server's log doesn't turn its error into a download error");
             Assert(LauncherLogic.ErrorActionLabel("setup") == "Try again", "setup errors offer Try again");
             Assert(LauncherLogic.ErrorActionLabel("backend") == "Repair", "server errors offer Repair");
 
@@ -1199,6 +1235,94 @@ namespace AutoClipper.Launcher
             Assert(LauncherLogic.CaptionsRetryQuestion.Contains("close AutoClipper, then"), "captions steps close the app first");
             Assert(!LauncherLogic.DataFolderErrorMessage.Contains(@":\") && LauncherLogic.DataFolderErrorMessage.Split(' ').Length <= 20,
                 "data folder error is one short sentence without a path");
+        }
+
+        private static void TestClassifyFailure()
+        {
+            // Texts printed by uv 0.13.1.
+            Assert(SetupLogic.ClassifyFailure(
+                "error: Failed to fetch: https://pypi.org/simple/idna/\n  cause: client error (Connect)\n  cause: dns error\n"
+                + "  cause: No such host is known. (os error 11001)") == SetupFailure.Network, "no internet");
+            Assert(SetupLogic.ClassifyFailure(
+                "  cause: tunnel error: failed to create underlying connection\n  cause: tcp connect error\n"
+                + "  cause: Verbindung verweigert (os error 10061)") == SetupFailure.Network, "refusing proxy, translated Windows");
+            Assert(SetupLogic.ClassifyFailure(
+                "error: Failed to fetch: https://pypi.org/simple/idna/\n  cause: invalid peer certificate: UnknownIssuer")
+                == SetupFailure.Certificate, "inspected traffic");
+            Assert(SetupLogic.ClassifyFailure(
+                "error: Failed to download `numpy==2.5.4`\n  cause: Access is denied. (os error 5)") == SetupFailure.Locked, "held while unpacking");
+            Assert(SetupLogic.ClassifyFailure(
+                "error: Failed to download `numpy==2.5.4`\n  cause: Espacio insuficiente (os error 112)") == SetupFailure.DiskSpace, "full disk");
+            Assert(SetupLogic.ClassifyFailure("ImportError: DLL load failed while importing _ext") == SetupFailure.Other, "broken package");
+            Assert(SetupLogic.ClassifyFailure(null) == SetupFailure.Other, "no text");
+        }
+
+        private static void TestRetryLocked()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "ac-lock-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            string file = Path.Combine(dir, "held.dll");
+            File.WriteAllText(file, "x");
+            FileStream holder = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None);
+            Thread release = new Thread(delegate() { Thread.Sleep(700); holder.Dispose(); });
+            release.Start();
+            SetupLogic.DeleteFolder(dir);
+            release.Join();
+            Assert(!Directory.Exists(dir), "deletes the folder once the file is free");
+            SetupLogic.DeleteFolder(dir);
+
+            int calls = 0;
+            AssertThrows<FileNotFoundException>(delegate
+            {
+                SetupLogic.RetryLocked(delegate { calls++; throw new FileNotFoundException("gone"); });
+            }, "other errors pass through");
+            Assert(calls == 1, "other errors aren't retried");
+        }
+
+        private static void TestSetupSpace()
+        {
+            const long GB = 1024L * 1024 * 1024;
+            long fresh = SetupLogic.BytesNeeded(280L * 1024 * 1024, 0);
+            Assert(fresh > GB && fresh < 2 * GB, "a first launch needs one to two GB");
+            Assert(SetupLogic.BytesNeeded(280L * 1024 * 1024, 5 * GB) == SetupLogic.MinimumSetupBytes, "a repair reuses the downloads");
+            Assert(SetupLogic.SpaceMessage(fresh, fresh) == null, "exactly enough is enough");
+            Assert(SetupLogic.SpaceMessage(fresh, null) == null, "an unknown amount never blocks setup");
+            string message = SetupLogic.SpaceMessage(GB * 3 / 2, GB / 2);
+            Assert(message.Contains("1.5 GB") && message.Contains("0.5 GB") && message.Contains("Free up"), "says both sizes and what to do");
+        }
+
+        private static void TestDetails()
+        {
+            string env = Path.Combine(Path.GetTempPath(), "ac-details-" + Guid.NewGuid().ToString("N") + ".env");
+            File.WriteAllText(env, "TWITCH_CLIENT_ID=abc123clientid\nTWITCH_CLIENT_SECRET=\nAUTOCLIPPER_DATA_DIR=D:/clips\n");
+            try
+            {
+                string home = "C:\\Users\\Jos\u00e9 \u00d1and\u00fa";
+                string error = "failed at " + home + "\\AppData\\Local\\x.dll and c:/users/jos\u00e9 \u00d1and\u00fa/y\n"
+                    + "repr 'C:\\\\Users\\\\Jos\u00e9 \u00d1and\u00fa\\\\z' short C:\\Users\\JOSAND~1\\t\n"
+                    + "id abc123clientid via http://jose:hunter22@proxy.school.edu:8080\n"
+                    + "AUTOCLIPPER_DESKTOP_SESSION_TOKEN=feedbeef Authorization: Bearer qwerty data D:/clips";
+                string text = SetupLogic.FormatDetails(
+                    "0.1.0", "10.0.22631", "downloading Python", SetupLogic.HidePrivateText(error, home, env), 1288490189L);
+                foreach (string secret in new string[] { "Jos", "jos\u00e9", "JOSAND", "abc123", "hunter22", "feedbeef", "qwerty" })
+                {
+                    Assert(!text.Contains(secret), "hides " + secret + " in: " + text);
+                }
+                foreach (string kept in new string[] { "AutoClipper 0.1.0", "Windows 10.0.22631", "Step: downloading Python", "Free space: 1.2 GB",
+                    "~\\AppData\\Local\\x.dll", "proxy.school.edu:8080", "D:/clips" })
+                {
+                    Assert(text.Contains(kept), "keeps " + kept + " in: " + text);
+                }
+                Assert(NativeMethods.WindowsVersion().StartsWith("10.0.", StringComparison.Ordinal), "the real Windows version");
+
+                string log = new string('x', 5000);
+                string cut = SetupLogic.FormatDetails("0.1.0", "10.0.22631", "starting AutoClipper", log + "the last line", null);
+                Assert(cut.Length < 4200 && cut.EndsWith("the last line", StringComparison.Ordinal), "keeps the end of a long log");
+            }
+            finally
+            {
+                File.Delete(env);
+            }
         }
 
         private static void TestInstancePipe()

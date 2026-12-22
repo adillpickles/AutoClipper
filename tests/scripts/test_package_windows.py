@@ -517,6 +517,10 @@ def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None
     assert "unchecked" not in tasks
     # The first launch adds about 1 GB, which the folder page counts.
     assert "ExtraDiskSpaceRequired=1073741824" in iss
+    # Windows too old for the app's parts, or 32-bit, is refused in plain words.
+    assert "MinVersion=10.0.17763" in iss
+    assert "WinVersionTooLowError=AutoClipper needs Windows 11, or Windows 10 version 1809" in iss
+    assert "OnlyOnTheseArchitectures=AutoClipper needs 64-bit Windows" in iss
     # Uninstall removes Python registry entries that point into the install folder.
     assert r"Software\Python\Astral" in iss
     assert "RegDeleteKeyIncludingSubkeys" in iss
@@ -744,6 +748,7 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
             f"/out:{test_exe}",
             f"/reference:{','.join(LAUNCHER_REFERENCES)}",
             str(repo / "packaging/windows/launcher/LauncherLogic.cs"),
+            str(repo / "packaging/windows/launcher/SetupLogic.cs"),
             str(repo / "packaging/windows/launcher/NativeMethods.cs"),
             str(repo / "packaging/windows/launcher/ChildProcess.cs"),
             str(repo / "packaging/windows/launcher/BrowserSession.cs"),
@@ -840,8 +845,23 @@ public static class StubServer {
 """
 
 _STUB_PYTHON_CS = r"""
+using System;
+using System.IO;
+
 public static class StubPython {
-    public static int Main() { return 0; }
+    // Importing STUB_PY_FAIL fails with STUB_PY_ERROR: only the first time when STUB_PY_ONCE
+    // names a file to remember it in.
+    public static int Main(string[] args) {
+        string module = Environment.GetEnvironmentVariable("STUB_PY_FAIL");
+        if (string.IsNullOrEmpty(module) || !string.Join(" ", args).Contains(module)) return 0;
+        string once = Environment.GetEnvironmentVariable("STUB_PY_ONCE");
+        if (!string.IsNullOrEmpty(once)) {
+            if (File.Exists(once)) return 0;
+            File.WriteAllText(once, "");
+        }
+        Console.Error.WriteLine(Environment.GetEnvironmentVariable("STUB_PY_ERROR"));
+        return 1;
+    }
 }
 """
 
@@ -1012,10 +1032,32 @@ using System;
 using System.IO;
 
 public static class StubUv {
+    // Installs what STUB_VENV holds. STUB_UV_FAIL makes the first sync fail: "network" with uv's
+    // own words for a lost connection, "always" on every call.
     public static int Main(string[] args) {
-        File.AppendAllText(
-            Environment.GetEnvironmentVariable("STUB_UV_LOG"), string.Join(" ", args) + "\n");
+        string log = Environment.GetEnvironmentVariable("STUB_UV_LOG");
+        bool retry = File.Exists(log) && File.ReadAllText(log).Contains("sync");
+        File.AppendAllText(log, string.Join(" ", args)
+            + " certs=" + Environment.GetEnvironmentVariable("UV_SYSTEM_CERTS") + "\n");
+        string fail = Environment.GetEnvironmentVariable("STUB_UV_FAIL");
+        if (fail == "always") {
+            Console.Error.WriteLine("error: broken at "
+                + Environment.GetEnvironmentVariable("USERPROFILE") + " token=abcdef123456");
+            return 2;
+        }
         if (args.Length > 0 && args[0] == "sync") {
+            if (fail == "network" && !retry) {
+                Console.Error.WriteLine("error: Failed to fetch: https://pypi.org/simple/idna/");
+                Console.Error.WriteLine("  cause: dns error");
+                return 2;
+            }
+            string source = Environment.GetEnvironmentVariable("STUB_VENV");
+            string target = Environment.GetEnvironmentVariable("UV_PROJECT_ENVIRONMENT");
+            foreach (string file in Directory.GetFiles(source, "*", SearchOption.AllDirectories)) {
+                string copy = target + file.Substring(source.Length);
+                Directory.CreateDirectory(Path.GetDirectoryName(copy));
+                File.Copy(file, copy);
+            }
             Console.WriteLine("Resolved 121 packages in 1ms");
             Console.WriteLine("Downloading pyarrow (27.2MiB)");
             Console.WriteLine("Prepared 58 packages in 0.10s");
@@ -1027,10 +1069,8 @@ public static class StubUv {
 """
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
-def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
-    tmp_path: Path,
-) -> None:
+def _stub_uv_install(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """A stub install that still has to run setup, with a uv that installs its .venv."""
     install_dir, launcher_exe, _ = _prepare_stub_install(tmp_path)
     uv_exe = install_dir / "runtime" / "uv" / "uv.exe"
     uv_exe.parent.mkdir(parents=True, exist_ok=True)
@@ -1044,46 +1084,65 @@ def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
     (install_dir / "app" / "setup-size.txt").write_text(
         f"download_bytes={250 * 1024 * 1024}\n", encoding="utf-8"
     )
-
-    uv_log = tmp_path / "uv-args.txt"
-    data_dir = tmp_path / "data-setup"
-    launcher_log = data_dir / "logs" / "launcher.log"
+    # A fresh install has no .venv: uv makes it.
+    template = tmp_path / "venv-template"
+    (install_dir / ".venv").rename(template)
+    (template / ".autoclipper-stamp").unlink()
     env = _launcher_env(tmp_path)
-    env["STUB_UV_LOG"] = str(uv_log)
+    env["STUB_UV_LOG"] = str(tmp_path / "uv-args.txt")
+    env["STUB_VENV"] = str(template)
+    return install_dir, launcher_exe, env
+
+
+def _launch_headless(launcher_exe: Path, env: dict[str, str], data_dir: Path, *flags: str) -> str:
+    """Start AutoClipper without a window until its servers answer or it gives up; its log."""
+    launcher_log = data_dir / "logs" / "launcher.log"
     proc = subprocess.Popen(
         [
             str(launcher_exe),
             "--no-browser",
-            "--repair",
             "--data-dir",
             str(data_dir),
             "--web-port",
             str(_free_port()),
             "--api-port",
             str(_free_port()),
+            *flags,
         ],
         env=env,
     )
     try:
-        deadline = time.monotonic() + 30.0
-        while time.monotonic() < deadline:
+        deadline = time.monotonic() + 40.0
+        while time.monotonic() < deadline and proc.poll() is None:
             if launcher_log.is_file() and "Servers ready" in launcher_log.read_text(
                 encoding="utf-8"
             ):
                 break
-            assert proc.poll() is None, launcher_log.read_text(encoding="utf-8")
             time.sleep(0.1)
-        log_text = launcher_log.read_text(encoding="utf-8")
-        assert "Servers ready" in log_text
     finally:
         proc.kill()
         proc.wait(timeout=5)
+    return launcher_log.read_text(encoding="utf-8")
 
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
+    tmp_path: Path,
+) -> None:
+    _, launcher_exe, env = _stub_uv_install(tmp_path)
+    data_dir = tmp_path / "data-setup"
+
+    log_text = _launch_headless(launcher_exe, env, data_dir)
+
+    assert "Servers ready" in log_text
     # uv installs Python only inside the install folder: no python3.12.exe shim on PATH and no
     # HKCU\Software\Python entry for the uninstaller to leave behind.
-    calls = uv_log.read_text(encoding="utf-8").splitlines()
-    assert calls[0] == "python install 3.12 --no-bin --no-registry"
-    assert calls[1] == "sync --locked --no-dev --extra captions"
+    # uv trusts the certificates Windows trusts (filtered school and work networks).
+    calls = (tmp_path / "uv-args.txt").read_text(encoding="utf-8").splitlines()
+    assert calls == [
+        "python install 3.12 --no-bin --no-registry certs=1",
+        "sync --locked --no-dev --extra captions certs=1",
+    ]
 
     # One plain progress line driven by bytes (21 MB of Python + the recorded 250 MB), then
     # installing; never uv's own words.
@@ -1098,6 +1157,120 @@ def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
     assert "TWITCH_CLIENT_ID=\n" in env_text
     assert re.search(r"^AUTOCLIPPER_CHAT_HASH_SALT=[0-9a-f]{64}$", env_text, re.MULTILINE)
     assert len(env_text) < 600
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_downloads_again_after_the_connection_drops(tmp_path: Path) -> None:
+    _, launcher_exe, env = _stub_uv_install(tmp_path)
+    env["STUB_UV_FAIL"] = "network"
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert "The connection dropped. Trying again..." in log_text
+    assert "Setup finished extras=captions" in log_text
+    assert "Servers ready" in log_text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_starts_over_from_a_half_finished_setup(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    # What an interrupted uv leaves: some files, no pyvenv.cfg and no stamp.
+    leftover = install_dir / ".venv" / "Lib" / "site-packages" / "numpy-2.5.4.dist-info" / "RECORD"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("half", encoding="utf-8")
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert "Servers ready" in log_text
+    assert not leftover.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_failed_setup_downloads_again_then_gives_details_to_copy(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    env["STUB_UV_FAIL"] = "always"
+    cached = install_dir / "runtime" / "uv-cache" / "damaged"
+    python = install_dir / "runtime" / "python" / "damaged"
+    for path in (cached, python):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert "downloading the components again" in log_text
+    assert not cached.exists()
+    assert not python.exists()
+    details = log_text.split("Details:\n", 1)[1]
+    assert details.startswith("AutoClipper 0.1.0\nWindows 10.0.")
+    assert "\nStep: downloading Python\nFree space: " in details
+    assert "error: broken at ~ token=[hidden]" in details
+
+
+def _syncs(tmp_path: Path) -> int:
+    """How many times the stub uv installed the components."""
+    calls = (tmp_path / "uv-args.txt").read_text(encoding="utf-8").splitlines()
+    return sum(call.startswith("sync ") for call in calls)
+
+
+_HELD = "ImportError: DLL load failed: the file is being used by another process."
+_BLOCKED = "OSError: [WinError 5] Access is denied: 'ctranslate2.dll'"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+@pytest.mark.parametrize("module", ["cv2", "faster_whisper"])
+def test_windows_launcher_checks_again_when_a_new_component_is_held(
+    tmp_path: Path, module: str
+) -> None:
+    _, launcher_exe, env = _stub_uv_install(tmp_path)
+    env.update(STUB_PY_FAIL=module, STUB_PY_ERROR=_HELD, STUB_PY_ONCE=str(tmp_path / "held"))
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert (tmp_path / "held").exists()
+    assert "Servers ready" in log_text
+    assert "Captions don't load" not in log_text
+    assert _syncs(tmp_path) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_opens_without_captions_antivirus_blocks(tmp_path: Path) -> None:
+    _, launcher_exe, env = _stub_uv_install(tmp_path)
+    env.update(STUB_PY_FAIL="faster_whisper", STUB_PY_ERROR=_BLOCKED)
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert "Captions don't load on this PC" in log_text
+    assert "Servers ready" in log_text
+    assert _syncs(tmp_path) == 1  # downloading again wouldn't unblock it
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_never_opens_with_a_damaged_component(tmp_path: Path) -> None:
+    _, launcher_exe, env = _stub_uv_install(tmp_path)
+    env.update(STUB_PY_FAIL="lightgbm", STUB_PY_ERROR="ImportError: not a valid Win32 application")
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert _syncs(tmp_path) == 2
+    assert "Servers ready" not in log_text
+    assert "\nStep: checking the components\n" in log_text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_says_how_much_space_setup_needs_before_downloading(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    (install_dir / "app" / "setup-size.txt").write_text(
+        f"download_bytes={10**15}\n", encoding="utf-8"
+    )
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert "of free space to set up, and this PC has" in log_text
+    assert not (tmp_path / "uv-args.txt").exists()
 
 
 def test_smoke_run_installer_shows_the_log_tail_on_an_unexpected_exit(tmp_path: Path) -> None:
@@ -1279,6 +1452,43 @@ def test_windows_launcher_repair_refuses_junctions_and_unmarked_folders(
     finally:
         if redirected is not None:
             (install_dir / redirected).rmdir()  # removes only the junction
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_never_repairs_through_a_junction_when_a_component_breaks(
+    tmp_path: Path,
+) -> None:
+    """A finished install that stops loading follows the same rule as a planned repair."""
+    install_dir, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    outside = tmp_path / "outside"
+    (install_dir / "runtime").rename(outside)
+    _make_junction(install_dir / "runtime", outside)
+    mine = outside / "python" / "mine.txt"
+    mine.write_text("keep", encoding="utf-8")
+    env = _launcher_env(tmp_path)
+    env.update(STUB_PY_FAIL="fastapi", STUB_PY_ERROR="ImportError: broken")
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    try:
+        assert "runtime is a junction or symlink. Nothing was changed." in log_text
+        assert mine.exists()
+        assert (install_dir / ".venv" / ".autoclipper-stamp").is_file()
+    finally:
+        (install_dir / "runtime").rmdir()  # removes only the junction
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_keeps_a_working_install_whose_file_was_held(tmp_path: Path) -> None:
+    _, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    env = _launcher_env(tmp_path)
+    env.update(STUB_PY_FAIL="fastapi", STUB_PY_ERROR=_HELD, STUB_PY_ONCE=str(tmp_path / "held"))
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert (tmp_path / "held").exists()
+    assert "repairing it" not in log_text
+    assert "Servers ready" in log_text
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
@@ -1597,6 +1807,7 @@ def test_launcher_serve_arguments_accepted_by_cli_and_pipeline_starts_without_ff
                 f"/out:{probe_exe}",
                 "/reference:System.Core.dll",
                 str(repo / "packaging/windows/launcher/LauncherLogic.cs"),
+                str(repo / "packaging/windows/launcher/SetupLogic.cs"),
                 str(probe_cs),
             ],
             probe_exe,

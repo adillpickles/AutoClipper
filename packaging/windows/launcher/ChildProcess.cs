@@ -134,20 +134,24 @@ namespace AutoClipper.Launcher
                 }
 
                 envBlock = BuildEnvironmentBlock(envOverrides, isolatePython);
-                if (!NativeMethods.CreateProcessW(
-                    null,
-                    commandLine,
-                    IntPtr.Zero,
-                    IntPtr.Zero,
-                    capture,
-                    flags,
-                    envBlock,
-                    string.IsNullOrEmpty(workingDir) ? null : workingDir,
-                    ref si,
-                    out pi))
+                SetupLogic.RetryLocked(delegate
                 {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Couldn't start " + name + " (" + exe + ")");
-                }
+                    if (!NativeMethods.CreateProcessW(
+                        null,
+                        commandLine,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        capture,
+                        flags,
+                        envBlock,
+                        string.IsNullOrEmpty(workingDir) ? null : workingDir,
+                        ref si,
+                        out pi))
+                    {
+                        int error = Marshal.GetLastWin32Error();
+                        throw new Win32Exception(error, "Couldn't start " + name + " (" + exe + "): " + new Win32Exception(error).Message);
+                    }
+                });
                 created = true;
             }
             finally

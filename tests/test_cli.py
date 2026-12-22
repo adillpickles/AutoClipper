@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import sysconfig
 from importlib.metadata import version
 
@@ -158,3 +159,19 @@ def test_errors_raised_by_a_command_keep_their_exit_code() -> None:
 def test_usage_error_is_still_where_the_cli_imports_it_from() -> None:
     # cli.py imports UsageError from Typer's private vendored Click; fail loudly if it moves.
     assert issubclass(UsageError, typer.TyperException)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' certificate store")
+def test_commands_trust_the_certificates_windows_trusts() -> None:
+    """In a process of its own: the switch is for the whole process."""
+    code = (
+        "import ssl, truststore\n"
+        "from typer.testing import CliRunner\n"
+        "from autoclipper.cli import app\n"
+        "CliRunner().invoke(app, ['synth', '--help'])\n"
+        "assert ssl.SSLContext is truststore.SSLContext\n"
+    )
+
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr

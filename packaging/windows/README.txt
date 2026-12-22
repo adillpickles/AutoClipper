@@ -11,6 +11,9 @@ window downloads AutoClipper's components (about 280 MB, once). After that,
 AutoClipper opens in its own window in a few seconds. Closing that window
 quits AutoClipper.
 
+If it can't open, do what the message says. If it fails again, choose Copy
+details and paste them into your report.
+
 Add your Twitch keys
 --------------------
 AutoClipper needs a free Twitch app's keys to read streams:

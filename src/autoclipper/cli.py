@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import re
+import sys
 import threading
 from enum import IntEnum, StrEnum
 from pathlib import Path
@@ -137,6 +138,12 @@ def root(
     ] = False,
 ) -> None:
     """Find, rank and export the highlights of a long Twitch VOD."""
+    if sys.platform == "win32":
+        # Trust what Windows trusts: school and work networks that inspect traffic install their
+        # own certificate there, and httpx and yt-dlp only know a fixed public list.
+        import truststore
+
+        truststore.inject_into_ssl()
     # Runs before every subcommand (not for --help or --version), so all commands log the same
     # way. Invalid settings are a user error: report them without a traceback.
     try:

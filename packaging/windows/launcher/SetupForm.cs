@@ -206,11 +206,13 @@ namespace AutoClipper.Launcher
         private readonly AccentProgressBar _progressBar;
         private readonly PillButton _cancelButton;
         private readonly PillButton _openLogsButton;
+        private readonly PillButton _copyButton;
         private readonly PillButton _repairButton;
         private readonly Panel _errorPanel;
         private readonly TextBox _errorBox;
         private readonly Action _onCancel;
         private string _logFolder;
+        private string _details;
         private bool _inErrorState;
         private Action _onRepair;
 
@@ -246,15 +248,17 @@ namespace AutoClipper.Launcher
             _titleLabel.Text = heading;
             _titleLabel.Font = new Font("Segoe UI", 13f, FontStyle.Bold);
             _titleLabel.ForeColor = Theme.Primary;
-            _titleLabel.Location = new Point(Margin_, 22);
-            _titleLabel.Size = new Size(ContentWidth, 28);
+            // Tall enough for the heading at 150% scaling.
+            _titleLabel.TextAlign = ContentAlignment.MiddleLeft;
+            _titleLabel.Location = new Point(Margin_, 15);
+            _titleLabel.Size = new Size(ContentWidth, 42);
             Controls.Add(_titleLabel);
 
             _statusLabel = new Label();
             _statusLabel.Text = initialStatus;
             _statusLabel.ForeColor = Theme.InkSecondary;
             _statusLabel.Location = new Point(Margin_, 58);
-            _statusLabel.Size = new Size(356, 22);
+            _statusLabel.Size = new Size(356, 28);
             _statusLabel.AutoEllipsis = true;
             Controls.Add(_statusLabel);
 
@@ -305,7 +309,7 @@ namespace AutoClipper.Launcher
             _errorBox.HandleCreated += delegate { NativeMethods.TryUseDarkScrollbars(_errorBox.Handle); };
             _errorPanel.Controls.Add(_errorBox);
 
-            _openLogsButton = new PillButton("Open logs folder", false);
+            _openLogsButton = new PillButton("Open logs", false);
             _openLogsButton.FitWidth();
             _openLogsButton.Location = new Point(Margin_, 192);
             _openLogsButton.Visible = false;
@@ -327,6 +331,23 @@ namespace AutoClipper.Launcher
                 }
             };
             Controls.Add(_openLogsButton);
+
+            _copyButton = new PillButton("Copy details", false);
+            _copyButton.FitWidth();
+            _copyButton.Visible = false;
+            _copyButton.Click += delegate
+            {
+                try
+                {
+                    Clipboard.SetDataObject(_details, true, 5, 100);
+                    _copyButton.Text = "Copied";
+                }
+                catch (System.Runtime.InteropServices.ExternalException)
+                {
+                    // Another program is holding the clipboard; the button can be clicked again.
+                }
+            };
+            Controls.Add(_copyButton);
 
             _repairButton = new PillButton("Repair", true);
             _repairButton.Visible = false;
@@ -405,16 +426,13 @@ namespace AutoClipper.Launcher
             _percentLabel.Text = clamped.ToString() + "%";
         }
 
-        public void ShowErrorSafe(string heading, string readableMessage, string logPath)
-        {
-            ShowErrorSafe(heading, readableMessage, logPath, null, "Repair");
-        }
-
         /// <summary>
         /// Show a readable error. With <paramref name="onRepair"/>, a primary button labelled
-        /// <paramref name="actionLabel"/> ("Try again" or "Repair") reruns setup.
+        /// <paramref name="actionLabel"/> ("Try again" or "Repair") reruns setup. With
+        /// <paramref name="details"/>, <b>Copy details</b> puts that text on the clipboard.
         /// </summary>
-        public void ShowErrorSafe(string heading, string readableMessage, string logPath, Action onRepair, string actionLabel)
+        public void ShowErrorSafe(
+            string heading, string readableMessage, string details, string logPath, Action onRepair, string actionLabel)
         {
             if (IsDisposed)
             {
@@ -422,15 +440,33 @@ namespace AutoClipper.Launcher
             }
             if (InvokeRequired)
             {
-                try { Invoke(new Action(delegate { ShowErrorSafe(heading, readableMessage, logPath, onRepair, actionLabel); })); }
+                try { Invoke(new Action(delegate { ShowErrorSafe(heading, readableMessage, details, logPath, onRepair, actionLabel); })); }
                 catch { }
                 return;
             }
             _inErrorState = true;
             _onRepair = onRepair;
+            _details = details != null ? details.Replace("\r\n", "\n").Replace("\n", "\r\n") : null;
             _logFolder = !string.IsNullOrEmpty(logPath) ? Path.GetDirectoryName(logPath) : null;
 
-            ClientSize = new Size(460, 246);
+            // Buttons, left to right: help (logs, details), then Close and the action. Their labels
+            // grow with Windows' text scaling, so the window grows to fit them.
+            bool hasAction = onRepair != null;
+            bool hasLogs = !string.IsNullOrEmpty(_logFolder) && Directory.Exists(_logFolder);
+            _repairButton.Text = string.IsNullOrEmpty(actionLabel) ? "Repair" : actionLabel;
+            _repairButton.FitWidth();
+            _cancelButton.Text = "Close";
+            _cancelButton.Primary = !hasAction;
+            _cancelButton.FitWidth();
+            int buttonsWidth = _cancelButton.Width
+                + (hasAction ? _repairButton.Width + 8 : 0)
+                + (hasLogs ? _openLogsButton.Width + 8 : 0)
+                + (_details != null ? _copyButton.Width + 8 : 0);
+            int contentWidth = Math.Max(ContentWidth, buttonsWidth + 16);
+            ClientSize = new Size(contentWidth + 2 * Margin_, 246);
+            _titleLabel.Width = contentWidth;
+            _errorPanel.Width = contentWidth;
+            _errorBox.Width = contentWidth - 20;
             _titleLabel.Text = heading;
             _titleLabel.ForeColor = Theme.Failed;
             _statusLabel.Visible = false;
@@ -449,26 +485,22 @@ namespace AutoClipper.Launcher
             _errorBox.SelectionLength = 0;
 
             const int buttonsY = 194;
-            int right = Margin_ + ContentWidth;
-            bool hasAction = onRepair != null;
+            int right = Margin_ + contentWidth;
             if (hasAction)
             {
-                _repairButton.Text = string.IsNullOrEmpty(actionLabel) ? "Repair" : actionLabel;
-                _repairButton.FitWidth();
                 _repairButton.Location = new Point(right - _repairButton.Width, buttonsY);
                 right = _repairButton.Left - 8;
             }
             _repairButton.Visible = hasAction;
 
             // One primary button: the action when there is one, otherwise Close.
-            _cancelButton.Text = "Close";
-            _cancelButton.Primary = !hasAction;
-            _cancelButton.FitWidth();
             _cancelButton.Enabled = true;
             _cancelButton.Location = new Point(right - _cancelButton.Width, buttonsY);
 
             _openLogsButton.Location = new Point(Margin_, buttonsY);
-            _openLogsButton.Visible = !string.IsNullOrEmpty(_logFolder) && Directory.Exists(_logFolder);
+            _openLogsButton.Visible = hasLogs;
+            _copyButton.Location = new Point(hasLogs ? _openLogsButton.Right + 8 : Margin_, buttonsY);
+            _copyButton.Visible = _details != null;
             AcceptButton = hasAction ? (IButtonControl)_repairButton : _cancelButton;
             (hasAction ? (Control)_repairButton : _cancelButton).Focus();
             BringToFrontSafe();

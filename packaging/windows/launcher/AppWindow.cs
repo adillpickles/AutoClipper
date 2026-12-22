@@ -63,6 +63,8 @@ namespace AutoClipper.Launcher
         private readonly WebView2 _webView;
         private readonly Timer _healthTimer;
         private readonly Timer _loadTimer;
+        private readonly Label _opening;
+        private bool _closing;
         private bool _failed;
         private bool _ready;
         private bool _fullScreen;
@@ -109,6 +111,17 @@ namespace AutoClipper.Launcher
             _webView.DefaultBackgroundColor = Canvas;
             _webView.BackColor = Canvas;
             Controls.Add(_webView);
+
+            // Covers the empty view until the app shows, so a slow start doesn't look broken.
+            _opening = new Label();
+            _opening.Dock = DockStyle.Fill;
+            _opening.BackColor = Canvas;
+            _opening.ForeColor = Color.FromArgb(161, 161, 170);
+            _opening.Font = new Font("Segoe UI", 12f);
+            _opening.TextAlign = ContentAlignment.MiddleCenter;
+            _opening.Text = "Opening AutoClipper...";
+            Controls.Add(_opening);
+            _opening.BringToFront();
 
             // A server that stops closes the window; the launcher then says what happened.
             _healthTimer = new Timer();
@@ -173,6 +186,7 @@ namespace AutoClipper.Launcher
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            _closing = true;
             SavePlacement();
             base.OnFormClosing(e);
         }
@@ -304,6 +318,15 @@ namespace AutoClipper.Launcher
                 // Ready means signed in and showing one of AutoClipper's own pages.
                 _ready = true;
                 _loadTimer.Stop();
+                _opening.Visible = false;
+                try
+                {
+                    LauncherLogic.AppWindowOpened(_userDataDir);
+                }
+                catch (Exception ex)
+                {
+                    _log("Couldn't note that the app window opened: " + ex.Message);
+                }
                 _log("App window ready (WebView2) hwnd=" + Handle.ToInt64()
                     + " dpi=" + Win32.WindowDpi(Handle)
                     + " perMonitorV2=" + (Win32.IsPerMonitorV2(Handle) ? "yes" : "no"));
@@ -330,7 +353,8 @@ namespace AutoClipper.Launcher
 
         private void Fail(string reason)
         {
-            if (_failed)
+            // Closing the window stops a WebView2 that is still starting: that isn't a failure.
+            if (_failed || _closing)
             {
                 return;
             }

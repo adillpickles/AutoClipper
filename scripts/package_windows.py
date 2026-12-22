@@ -70,6 +70,7 @@ ROOT_FILES = {
 }
 LAUNCHER_SOURCES = (
     "packaging/windows/launcher/LauncherLogic.cs",
+    "packaging/windows/launcher/SetupLogic.cs",
     "packaging/windows/launcher/NativeMethods.cs",
     "packaging/windows/launcher/ChildProcess.cs",
     "packaging/windows/launcher/BrowserSession.cs",
