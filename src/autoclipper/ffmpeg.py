@@ -80,7 +80,7 @@ COMMAND_SUMMARY_CHARS = 1000
 # The ffprobe fields `probe` reads. Asking for only these (instead of -show_format and
 # -show_streams) keeps the output small and leaves out metadata tags, which can hold any text.
 _PROBE_ENTRIES = (
-    "format=format_name,duration"
+    "format=format_name,duration,start_time"
     ":stream=index,codec_type,codec_name,width,height,pix_fmt,sample_rate,channels"
     ":stream_disposition=attached_pic"
 )
@@ -576,12 +576,15 @@ class MediaInfo:
             names, e.g. ``"mov,mp4,m4a,3gp,3g2,mj2"`` for MP4.
         duration_s: Duration of the whole file in seconds, as the container reports it.
         streams: Every stream in the file, in file order.
+        start_s: The file's first timestamp in seconds, 0 when it reports none. In an MP4 made of
+            fragments `duration_s` counts from 0, so it includes this.
     """
 
     path: Path
     format_name: str
     duration_s: float
     streams: tuple[Stream, ...]
+    start_s: float = 0.0
 
     @property
     def video_streams(self) -> tuple[VideoStream, ...]:
@@ -655,6 +658,9 @@ def _parse_probe_json(stdout: bytes, path: Path) -> MediaInfo:
             "remux the file into a container such as MP4, MKV or WAV"
         )
     duration_s = _get_float(container, "duration", "format")
+    start_s = 0.0
+    if _is_present(container.get("start_time")):
+        start_s = _get_float(container, "start_time", "format", minimum=-math.inf)
 
     raw_streams = root.get("streams")
     if not isinstance(raw_streams, list):
@@ -696,7 +702,11 @@ def _parse_probe_json(stdout: bytes, path: Path) -> MediaInfo:
             streams.append(OtherStream(index=index, codec_type=codec_type, codec_name=codec_name))
 
     return MediaInfo(
-        path=path, format_name=format_name, duration_s=duration_s, streams=tuple(streams)
+        path=path,
+        format_name=format_name,
+        duration_s=duration_s,
+        streams=tuple(streams),
+        start_s=start_s,
     )
 
 
@@ -749,7 +759,9 @@ def _get_int(container: dict[str, object], key: str, where: str, *, minimum: int
     return number
 
 
-def _get_float(container: dict[str, object], key: str, where: str) -> float:
+def _get_float(
+    container: dict[str, object], key: str, where: str, *, minimum: float = 0.0
+) -> float:
     value = _get_present(container, key, where)
     number: float | None = None
     if isinstance(value, int | float) and not isinstance(value, bool):
@@ -759,9 +771,9 @@ def _get_float(container: dict[str, object], key: str, where: str) -> float:
             number = float(value)
         except ValueError:
             number = None
-    if number is None or not math.isfinite(number) or number < 0:
+    if number is None or not math.isfinite(number) or number < minimum:
         raise _InvalidProbeOutput(
-            f"{where} {key!r} should be a number of seconds >= 0, got {_preview(value)}"
+            f"{where} {key!r} should be a number of seconds >= {minimum:g}, got {_preview(value)}"
         )
     return number
 

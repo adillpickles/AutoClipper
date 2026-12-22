@@ -2056,9 +2056,12 @@ def _check_normalized(info: MediaInfo, source: MediaInfo, played_s: float) -> Me
     expected = [("plays for", played_s)]
     # MPEG-TS has no index: its container duration is only the first-to-last timestamp span,
     # which timestamp resets make meaningless. Other containers (MP4) store the duration, and a
-    # truncated file plays shorter than that.
+    # truncated file plays shorter than that. One made of fragments (many Twitch VODs) can start
+    # its clock at, say, 62 s and count its length from 0: then the audio is that much shorter.
     if "mpegts" not in source.format_name.split(","):
-        expected.append(("says it lasts", source.duration_s))
+        lengths = (source.duration_s, source.duration_s - source.start_s)
+        says_s = min(lengths, key=lambda length_s: abs(length_s - info.duration_s))
+        expected.append(("says it lasts", says_s))
     for how, expected_s in expected:
         if not _durations_agree(
             info.duration_s,

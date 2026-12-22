@@ -161,6 +161,7 @@ def probe_output(
     sample_rate_hz: int = 16_000,
     channels: int = 1,
     duration_s: float = 3.0,
+    start_s: float = 0.0,
     audio: bool = True,
 ) -> bytes:
     stream = {
@@ -172,7 +173,11 @@ def probe_output(
     }
     return json.dumps(
         {
-            "format": {"format_name": format_name, "duration": str(duration_s)},
+            "format": {
+                "format_name": format_name,
+                "duration": str(duration_s),
+                "start_time": str(start_s),
+            },
             "streams": [stream] if audio else [],
         }
     ).encode()
@@ -1173,6 +1178,25 @@ def test_output_shorter_than_the_source_is_an_error_and_leaves_no_file(
     assert list(normalized_audio_path(data_dir, VIDEO_ID).parent.iterdir()) == []
 
 
+@pytest.mark.parametrize("wav_s", [16_820.032, 16_700.0], ids=["whole", "cut-short"])
+def test_an_mp4_whose_clock_starts_late_is_as_long_as_its_audio(
+    source: Path, data_dir: Path, wav_s: float
+) -> None:
+    # What ffprobe says about a real 16,820 s Twitch VOD made of fragments.
+    source_probe = probe_output(
+        format_name="mov,mp4,m4a,3gp,3g2,mj2", duration_s=16_882.049, start_s=62.017
+    )
+    runner = FakeFFmpeg(probe_output(duration_s=wav_s), source_probe, played_s=wav_s)
+
+    if wav_s > 16_800:
+        assert normalize_audio(
+            source, VIDEO_ID, data_dir=data_dir, runner=runner
+        ).duration_s == pytest.approx(wav_s)
+    else:
+        with pytest.raises(FFmpegOutputError, match=r"says it lasts 16820\.032 s"):
+            normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner)
+
+
 def test_mpegts_is_checked_against_how_long_it_plays_not_its_timestamp_span(
     source: Path, data_dir: Path
 ) -> None:
@@ -1527,6 +1551,31 @@ def test_normalize_keeps_the_timeline_across_a_timestamp_gap(
     audio = normalize_audio(gap, VIDEO_ID, data_dir=data_dir)
 
     # Without filling the gap the WAV is 2 s long and the beep moves to 1.2 s.
+    assert audio.duration_s == pytest.approx(4.0, abs=0.05)
+    assert first_loud_sample_s(audio.path) == pytest.approx(3.2, abs=0.05)
+
+
+@pytest.mark.ffmpeg
+def test_normalize_accepts_a_fragmented_mp4_whose_clock_starts_late(
+    tmp_path: Path, data_dir: Path
+) -> None:
+    # Silence with a beep at 3.2 s, in fragments whose first timestamp is 62 s, as Twitch sends
+    # many VODs.
+    late = tmp_path / "late.mp4"
+    beep = "aevalsrc=if(between(t\\,3.2\\,3.4)\\,0.5*sin(2*PI*440*t)\\,0):s=48000:d=4"
+    command = ffmpeg_command(
+        *("-f", "lavfi", "-i", beep, "-c:a", "aac", "-output_ts_offset", "62"),
+        *("-movflags", "+empty_moov+default_base_moof+frag_discont+negative_cts_offsets"),
+        *("-frag_duration", "1000000"),
+        late,
+    )
+    run_command(command, timeout_s=GENERATE_TIMEOUT_S)
+    info = probe(late)
+    assert info.start_s == pytest.approx(62.0, abs=0.05)
+    assert info.duration_s == pytest.approx(66.0, abs=0.05)  # counted from 0
+
+    audio = normalize_audio(late, VIDEO_ID, data_dir=data_dir)
+
     assert audio.duration_s == pytest.approx(4.0, abs=0.05)
     assert first_loud_sample_s(audio.path) == pytest.approx(3.2, abs=0.05)
 
