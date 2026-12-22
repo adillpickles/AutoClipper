@@ -48,8 +48,10 @@ export function TrackChannelForm({
   autoSubmit?: boolean;
   autoFocus?: boolean;
   submitLabel?: string;
-  /** Called with the channel's key and, when it was looked up, its listing. */
-  /** `added`: it wasn't tracked before. A YouTube @handle can turn out to be. */
+  /**
+   * Called with the channel's key and, when it was looked up, its listing. `added` is false when
+   * it was tracked before, which only the lookup can say for a YouTube @handle.
+   */
   onTracked: (
     login: string,
     data: ChannelVodsResponse | null,
