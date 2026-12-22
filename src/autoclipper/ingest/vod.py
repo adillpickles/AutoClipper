@@ -817,10 +817,7 @@ def _not_saved(exc: OSError, data_dir: Path) -> str:
     """
     _raise_if_disk_full(exc, data_dir)
     log.warning("video details not saved", exc_info=exc)
-    return (
-        "the video's details couldn't be saved: another program may have the file open, or the "
-        "data folder can't be written to"
-    )
+    return DETAILS_NOT_SAVED
 
 
 def _youtube_meta(
@@ -867,6 +864,12 @@ LOCAL_FILE_TOOL: Final = "local-file"
 
 _NO_YOUTUBE_CHAT: Final = "YouTube has no chat replay for this video"
 """The chat step's detail when a YouTube video has no live chat replay to read."""
+
+DETAILS_NOT_SAVED: Final = (
+    "the video's details couldn't be saved: another program may have the file open, or the "
+    "data folder can't be written to"
+)
+"""The ``vod_meta`` error when the details arrived but couldn't be written."""
 
 # Bytes hashed from the start, middle and end of a local media file to detect in-place edits
 # without reading multi-gigabyte VODs in full on every cached re-run.

@@ -2074,6 +2074,30 @@ def test_the_cli_exits_1_for_a_vod_that_is_not_a_past_broadcast(
     assert "vod_unsupported" in result.output
 
 
+def test_details_that_could_not_be_saved_are_not_called_unfetched(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def in_use(data_dir: Path, vod: object) -> None:
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr("autoclipper.ingest.vod._write_vod", in_use)
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(
+                chat_binary, downloader=FakeDownloader(None, AssertionError("must not download"))
+            ),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert excinfo.value.code == "upstream_unavailable"
+    assert excinfo.value.message.startswith("the video's details couldn't be saved")
+
+
 def test_the_cli_exits_2_when_the_metadata_keeps_failing(
     tmp_path: Path, chat_binary: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:

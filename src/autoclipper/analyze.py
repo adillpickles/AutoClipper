@@ -124,6 +124,7 @@ from autoclipper.ingest.chat_coverage import binned_chat_coverage, lost_chat_mes
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id, video_path_key
 from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
+    DETAILS_NOT_SAVED,
     IngestTools,
     StepResult,
     chat_path,
@@ -1201,6 +1202,8 @@ def _require_vod_meta(catalog: dict[tuple[str, str], CatalogEntry], video_id: st
     if youtube and meta is not None and meta.status == "failed" and meta.error:
         raise AnalyzeError("upstream_unavailable", meta.error)
     if meta is None or meta.status != "ok":
+        if meta is not None and meta.error == DETAILS_NOT_SAVED:
+            raise AnalyzeError("upstream_unavailable", DETAILS_NOT_SAVED)
         detail = "no details" if meta is None else (meta.error or "no details")
         raise AnalyzeError(
             "upstream_unavailable", f"the VOD's metadata couldn't be fetched: {detail}"
