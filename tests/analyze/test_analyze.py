@@ -35,6 +35,7 @@ from autoclipper.features.activity import mark_missing_chat
 from autoclipper.features.audio import AUDIO_FEATURE_VERSION
 from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
+from autoclipper.ingest import vod as vod_module
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
 from autoclipper.ingest.chat import PINNED_TOOL_VERSION, CommandResult
 from autoclipper.ingest.chat_coverage import ChatCoverage
@@ -495,6 +496,27 @@ def test_missing_chat_warns_and_degrades_the_scorer(
     assert result.activity is not None
     assert result.activity.chat is None  # missing, not zeros
     assert result.activity.loudness is not None
+
+
+def test_a_full_drive_while_saving_the_details_is_insufficient_disk_space(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(vod_module, "_write_vod", full)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(chat_binary),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert caught.value.code == "insufficient_disk_space"
+    assert caught.value.message.startswith("Not enough disk space to save this video's details.")
 
 
 def test_missing_audio_warns_and_degrades_the_scorer(

@@ -57,7 +57,7 @@ import pyarrow.parquet as pq
 from pydantic import SecretStr
 
 from autoclipper import tables
-from autoclipper.disk_space import InsufficientDiskSpaceError
+from autoclipper.disk_space import InsufficientDiskSpaceError, disk_filled_up, is_disk_full
 from autoclipper.ffmpeg import FFmpegError, Runner, probe, says_file_is_bad
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest import chat as chat_module
@@ -96,6 +96,7 @@ from autoclipper.ingest.youtube import (
     UNSUPPORTED_PREFIX,
     InfoFetcher,
     YouTubeLookupError,
+    YouTubeVideo,
     curve_recheck_due,
     download_youtube_video,
     fetch_youtube_video,
@@ -288,7 +289,8 @@ def ingest_vod(
 
     Raises:
         InvalidVideoIdError: `video_id` isn't a Twitch video ID.
-        InsufficientDiskSpaceError: A download's free-space check failed; no download started.
+        InsufficientDiskSpaceError: A download's free-space check failed and it didn't start, or
+            the drive was full when the video's details were saved.
         FileNotFoundError: `media_file` doesn't exist.
     """
     validate_video_id(video_id)
@@ -319,11 +321,12 @@ def ingest_vod(
         entry = CatalogEntry(step, video_id, status, tool, version, tools.clock(), error)
         try:
             record(data_dir, entry)
-        except OSError:
+        except OSError as exc:
             # The video step runs last and often fails on a full drive, which can stop the
             # catalog write too (#377). The step's outcome still goes back in the report; the
             # next run doesn't see it, so it checks the file again or retries.
             if step != "video":
+                _raise_if_disk_full(exc, data_dir)
                 raise
             log.warning(
                 "ingest catalog not written step=video video_id=%s", video_id, exc_info=True
@@ -388,8 +391,13 @@ def ingest_vod(
         except Exception as exc:  # recorded, not fatal
             finish("vod_meta", "failed", "helix", _describe(exc), fire=False)
         else:
-            _write_vod(data_dir, vod)
-            finish("vod_meta", "ok", "helix", f"wrote {vods_path(data_dir)}", fire=False)
+            try:
+                _write_vod(data_dir, vod)
+            except OSError as exc:
+                finish("vod_meta", "failed", "helix", _not_saved(exc, data_dir), fire=False)
+                vod = None
+            else:
+                finish("vod_meta", "ok", "helix", f"wrote {vods_path(data_dir)}", fire=False)
 
     if after_vod_meta is not None:
         # The one point where the resolved VOD is known before anything is downloaded.
@@ -751,17 +759,42 @@ def _recheck_youtube_curve(
     """
     try:
         video = fetch_youtube_video(video_id, fetch_info=tools.youtube_info, clock=tools.clock)
+        vod, meta = _save_youtube_details(data_dir, video)
     except Exception as exc:  # the saved details are still good
         log.warning("youtube curve recheck failed video_id=%s error=%s", video_id, exc)
         return None
-    vod = to_vod(video)
-    _write_vod(data_dir, vod)
-    write_broadcaster(data_dir, to_broadcaster(video))
-    meta = write_youtube_meta(data_dir, video)
     curve = "still no Most replayed curve" if video.heatmap is None else "a Most replayed curve"
     log.info("youtube curve recheck video_id=%s found=%s", video_id, video.heatmap is not None)
     finish("vod_meta", "ok", _ytdlp_tool(), f"read again: {meta} ({curve})", fire=False)
     return vod
+
+
+def _save_youtube_details(data_dir: Path, video: YouTubeVideo) -> tuple[Vod, Path]:
+    """Save a video's ``vods`` and channel rows and its details file; the row and the file."""
+    vod = to_vod(video)
+    _write_vod(data_dir, vod)
+    write_broadcaster(data_dir, to_broadcaster(video))
+    return vod, write_youtube_meta(data_dir, video)
+
+
+def _raise_if_disk_full(exc: OSError, data_dir: Path) -> None:
+    """Raise the app's disk-space error when `exc`, from saving a small file, is a full drive."""
+    if is_disk_full(exc):
+        raise disk_filled_up(data_dir, 0, what="save this video's details") from exc
+
+
+def _not_saved(exc: OSError, data_dir: Path) -> str:
+    """The metadata step's error when the details arrived but couldn't be written.
+
+    Raises:
+        InsufficientDiskSpaceError: The drive is full.
+    """
+    _raise_if_disk_full(exc, data_dir)
+    log.warning("video details not saved", exc_info=exc)
+    return (
+        "the video's details couldn't be saved: another program may have the file open, or the "
+        "data folder can't be written to"
+    )
 
 
 def _youtube_meta(
@@ -791,10 +824,11 @@ def _youtube_meta(
     except Exception as exc:  # recorded, not fatal
         finish("vod_meta", "failed", tool, _describe(exc), fire=False)
         return None
-    vod = to_vod(video)
-    _write_vod(data_dir, vod)
-    write_broadcaster(data_dir, to_broadcaster(video))
-    meta = write_youtube_meta(data_dir, video)
+    try:
+        vod, meta = _save_youtube_details(data_dir, video)
+    except OSError as exc:
+        finish("vod_meta", "failed", tool, _not_saved(exc, data_dir), fire=False)
+        return None
     curve = "no Most replayed curve" if video.heatmap is None else "a Most replayed curve"
     finish("vod_meta", "ok", tool, f"wrote {vods_path(data_dir)} and {meta} ({curve})", fire=False)
     return vod

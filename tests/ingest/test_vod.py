@@ -1916,12 +1916,70 @@ def test_a_catalog_write_failure_for_a_non_video_step_is_raised(
     tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken_record(_data_dir: Path, _entry: CatalogEntry) -> None:
-        raise OSError("disk full")
+        raise OSError("read-only folder")
 
     monkeypatch.setattr(vod_module, "record", broken_record)
 
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(OSError, match="read-only folder"):
         ingest_vod(VIDEO_ID, data_dir=tmp_path / "data", tools=tools(chat_binary))
+
+
+def disk_full() -> OSError:
+    """What Windows raises when a drive is full (elsewhere it's a plain ENOSPC)."""
+    return OSError(28, "No space left on device")
+
+
+def test_a_full_drive_found_by_the_catalog_write_is_the_disk_space_error(
+    tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(_data_dir: Path, _entry: CatalogEntry) -> None:
+        raise disk_full()
+
+    monkeypatch.setattr(vod_module, "record", full)
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        ingest_vod(VIDEO_ID, data_dir=tmp_path / "data", tools=tools(chat_binary))
+    assert caught.value.message.startswith("Not enough disk space to save this video's details.")
+
+
+@pytest.mark.parametrize("video_id", [VIDEO_ID, "yt-AbCdEfGhIjK"], ids=["twitch", "youtube"])
+def test_details_a_full_drive_has_no_room_for_are_the_disk_space_error(
+    tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch, video_id: str
+) -> None:
+    def full(*_args: object) -> None:
+        raise disk_full()
+
+    monkeypatch.setattr(vod_module, "_write_vod", full)
+    ingest = replace(tools(chat_binary), youtube_info=lambda _: youtube_info())
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        ingest_vod(video_id, data_dir=tmp_path / "data", tools=ingest)
+    assert caught.value.message.startswith("Not enough disk space to save this video's details.")
+
+
+@pytest.mark.parametrize("video_id", [VIDEO_ID, "yt-AbCdEfGhIjK"], ids=["twitch", "youtube"])
+def test_details_that_cannot_be_saved_are_a_failed_step(
+    tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch, video_id: str
+) -> None:
+    def refused(*_args: object) -> None:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(vod_module, "_write_vod", refused)
+    data = tmp_path / "data"
+    offline = FakeDownloader(None, RuntimeError("offline"))
+    ingest = replace(
+        tools(chat_binary, downloader=offline),
+        youtube_info=lambda _: youtube_info(),
+        youtube_live_chat=lambda *_: False,
+    )
+
+    report = ingest_vod(video_id, data_dir=data, tools=ingest)
+
+    assert outcomes(report)["vod_meta"] == "failed"
+    error = read_catalog(data)[("vod_meta", video_id)].error or ""
+    assert error.startswith("the video's details couldn't be saved")
+
+
 
 
 def test_a_legacy_saved_chat_that_cannot_be_read_is_kept_and_skipped(
@@ -2277,3 +2335,34 @@ def test_a_failed_youtube_curve_recheck_keeps_saved_metadata(
     assert read_vod(data, YOUTUBE_ID) is not None
     assert read_catalog(data)[("vod_meta", YOUTUBE_ID)].error is None
     assert youtube_meta_path(data, YOUTUBE_ID).is_file()
+
+
+def test_a_curve_recheck_that_cannot_be_saved_keeps_the_saved_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    video = fetch_youtube_video(
+        YOUTUBE_ID, fetch_info=lambda _: youtube_info(heatmap=None), clock=lambda: NOW
+    )
+    _write_vod(data, to_vod(video))
+    write_broadcaster(data, to_broadcaster(video))
+    write_youtube_meta(data, video)
+    record(data, CatalogEntry("vod_meta", YOUTUBE_ID, "ok", "yt-dlp", STAGE_VERSION, NOW, None))
+
+    def refused(*_args: object) -> None:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(vod_module, "_write_vod", refused)
+    ingest = IngestTools(
+        clock=lambda: NOW + timedelta(hours=2),
+        downloader=FakeDownloader(None, RuntimeError("offline")),
+        youtube_info=lambda _: youtube_info(),
+        youtube_live_chat=lambda *_: False,
+    )
+
+    report = ingest_vod(YOUTUBE_ID, data_dir=data, tools=ingest)
+
+    assert outcomes(report)["vod_meta"] == "skipped"
+    assert read_vod(data, YOUTUBE_ID) is not None
+
+
