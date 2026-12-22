@@ -4808,6 +4808,66 @@ def test_a_pipeline_jobs_media_prepares_then_serves_the_segment(
     assert (video_id, begin, end) == ("9000000001", 88.0, 178.0)
 
 
+class HeldRenderer:
+    """Renders clips instantly, except that the first one waits for `release`."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, spec: ClipSpec, /, **_: object) -> None:
+        if not self.started.is_set():
+            self.started.set()
+            assert self.release.wait(timeout=10)
+        spec.output.parent.mkdir(parents=True, exist_ok=True)
+        spec.output.write_bytes(b"clip")
+
+
+@pytest.mark.parametrize("early_fetch_fails", [False, True])
+def test_the_next_clips_footage_downloads_while_the_first_one_renders(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    make_test_media: Callable[..., Path],
+    tmp_path: Path,
+    early_fetch_fails: bool,
+) -> None:
+    """The renders take the same segments; one whose early fetch failed fetches it itself."""
+    video = make_test_media("vod.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    renderer = HeldRenderer()
+
+    class Fetcher(FakeSegmentFetcher):
+        def __call__(self, video_id: str, begin_s: float, end_s: float, /) -> VideoSegment:
+            segment = super().__call__(video_id, begin_s, end_s)
+            if early_fetch_fails and threading.current_thread().name.endswith("fetch-ahead"):
+                raise RuntimeError("offline")
+            return segment
+
+    fetcher = Fetcher(video, tmp_path / "raw" / "video")
+    client, _ = segment_client(
+        make_client,
+        tmp_path,
+        fetcher,
+        synchronous=False,
+        auto_export_top=3,
+        render=renderer,
+    )
+
+    job = client.post(f"{API}/jobs", json={"vod": "9000000001"}).json()
+    assert renderer.started.wait(timeout=10)
+    try:
+        wait_until(lambda: len(fetcher.calls) == 3)  # one render worker, still on the first clip
+    finally:
+        renderer.release.set()
+
+    def progress() -> dict[str, Any]:
+        found: dict[str, Any] = client.get(f"{API}/jobs/{job['job_id']}").json()
+        return found["automatic_renders"] or {}
+
+    wait_until(lambda: progress().get("done") == 3)
+    # A render that comes while its early fetch is ending asks again; the real one is cached.
+    assert len(set(fetcher.calls[:3])) == 3
+    assert set(fetcher.calls) == set(fetcher.calls[:3])
+
+
 def test_a_segment_fetch_failure_reports_the_contract_reasons(
     make_client: Callable[..., tuple[TestClient, MockService]],
     tmp_path: Path,

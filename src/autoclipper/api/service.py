@@ -1136,6 +1136,8 @@ class MockService:
     )
     _render_seq: "itertools.count[int]" = field(default_factory=itertools.count, init=False)
     _fetch_queue: "queue.Queue[_FetchWork | None]" = field(default_factory=queue.Queue, init=False)
+    # Jobs whose waiting automatic clips get their footage early (`_fetch_ahead`).
+    _ahead_queue: "queue.Queue[str | None]" = field(default_factory=queue.Queue, init=False)
     _copy_queue: "queue.Queue[tuple[str, Path] | None]" = field(
         default_factory=queue.Queue, init=False
     )
@@ -1216,6 +1218,8 @@ class MockService:
             *analyses,
             *renders,
             ("fetch", self._run_fetches),
+            # Its own worker, so a preview the user asks for never waits for these downloads.
+            ("fetch-ahead", self._run_fetches_ahead),
             # Copies get their own worker so a long copy never holds up the next render.
             ("copy", self._run_copies),
             ("read-ahead", functools.partial(self._read_results_ahead, _READ_AHEAD_DELAY_S)),
@@ -1532,7 +1536,7 @@ class MockService:
                 self._analysis_pending.clear()
                 self._analysis_stopped = True
                 self._analysis_ready.notify_all()
-            queues = (self._fetch_queue, self._copy_queue)
+            queues = (self._fetch_queue, self._ahead_queue, self._copy_queue)
             for work in (*queues, self._render_queue):
                 while True:  # queued work is dropped; on next startup it becomes interrupted
                     try:
@@ -5754,6 +5758,8 @@ class MockService:
                             "auto highlights skipped job_id=%s code=%s", job_id, exc.error.code
                         )
             self._drop_waiting_auto_renders(job_id)
+            if not self.synchronous:
+                self._ahead_queue.put(job_id)
         except Exception:  # a bug here must not fail the finished job
             log.exception("auto outputs failed job_id=%s", job_id)
 
@@ -6029,6 +6035,60 @@ class MockService:
     def _run_fetches(self) -> None:
         while (item := self._fetch_queue.get()) is not None:
             self._run_fetch_item_safely(item)
+
+    def _run_fetches_ahead(self) -> None:
+        while (job_id := self._ahead_queue.get()) is not None:
+            try:
+                self._fetch_ahead(job_id)
+            except Exception:  # a bug: the renders download what they need themselves
+                log.exception("fetching footage ahead failed job_id=%s", job_id)
+
+    def _fetch_ahead(self, job_id: str) -> None:
+        """Download the footage of a job's waiting automatic clips while earlier ones render.
+
+        A render without it downloads its own first, with the CPU idle meanwhile. One clip at a
+        time, in render order, and only while its render still waits, so a dropped clip or a
+        deleted job downloads nothing more. The segment is the one the render would fetch and is
+        recorded as if the clip's preview had asked for it (`_run_fetch`); a render that comes to
+        a clip being fetched waits for it (`_fetch_coordinated`), and one whose fetch failed
+        tries again itself.
+        """
+        while not self.download_stop.is_set():
+            with self._lock:
+                record = self._jobs.get(job_id)
+                if (
+                    record is None
+                    or job_id in self._deleting
+                    or self.segment_fetcher is None
+                    or not self._needs_segment(record)
+                ):
+                    return
+                renders = [r for r in self._renders.values() if r.auto and r.kind == "export"]
+                running = sum(r.state == "running" for r in self._renders.values())
+                waiting = [r for r in renders if r.state == "queued"]
+                # Free render workers are about to take the first ones and fetch those.
+                ahead = [
+                    r.request.candidate_id
+                    for r in waiting[max(self.render_workers - running, 0) :]
+                    if r.job_id == job_id and r.request is not None
+                ]
+                work = next(
+                    (
+                        found
+                        for candidate_id in ahead
+                        if (job_id, candidate_id) not in self._segments
+                        and (
+                            found := self._start_media_work_locked(
+                                record, self._candidate(record, candidate_id)
+                            )
+                        )
+                        is not None
+                    ),
+                    None,
+                )
+            if work is None:
+                return
+            self._run_fetch_item_safely(work)
 
     def _run_fetch_item_safely(self, item: _FetchWork) -> None:
         with self._lock:
