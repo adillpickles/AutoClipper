@@ -5,7 +5,7 @@ on:
   # check. The `changes` job applies the old paths-ignore list inside the workflow: when a PR
   # changes only docs, the landing page, the web app or the other ignored paths, the heavy jobs
   # are skipped and `CI result` still reports success. The web app has web.yml and e2e.yml; the
-  # landing page has site.yml, which runs tests/test_site.py (the only test that reads site/).
+  # landing page and the docs have site.yml, which runs the few tests that read them.
   # Every push to main runs this workflow.
   pull_request:
   push:

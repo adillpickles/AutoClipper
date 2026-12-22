@@ -34,21 +34,21 @@ gitGraph
 | Conversation resolution | All review threads must be resolved |
 | Merge method | **Squash only** |
 | History | Linear. No force pushes, no deletion of `main`. |
-| Status checks | The result checks listed in [Required checks](#required-checks) are required on every PR. |
+| Status checks | None required yet (#3). Merge only when the [result checks](#result-checks) pass. |
 
 The repo is also set to **squash merge only** and **delete branches after merge**. The squash commit title defaults to the PR title.
 
 Repository admins have a pull-request-only bypass. It does not permit direct pushes to `main`. Second-person review is optional for all contributors, not just during setup.
 
-## Required checks
+## Result checks
 
-The required status checks for PRs to `main` are:
+Every PR to `main` gets one result per workflow:
 
 - `CI result` (workflow `CI`)
 - `Web result` (workflow `Web`)
 - `E2E result` (workflow `E2E`)
 
-Each of these workflows runs on every pull request: its `changes` job applies the path filter, and the result job always reports. The result check passes when the heavy jobs were skipped and fails when any of them failed or was cancelled. `site.yml` keeps its own `paths` filter, so its check does not always report and must not be required. The owner sets these required checks in the GitHub repository ruleset settings.
+Each of these workflows runs on every pull request: its `changes` job applies the path filter, and the result job always reports. The result check passes when the heavy jobs were skipped and fails when any of them failed or was cancelled. That makes them safe to mark as required in the repository ruleset, which is still to do (#3). `site.yml` (the landing page and the docs' links, commands and routes) runs only when a PR touches those files, so its check doesn't always report and must not be required.
 
 ## Day-to-day
 

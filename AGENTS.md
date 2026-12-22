@@ -8,7 +8,7 @@ The operating manual for **anyone changing this repository**: AI coding agents (
 
 ## 1. What we're building (30-second version)
 
-AutoClipper finds the best moments in a long **Twitch VOD** and turns them into ready-to-post vertical clips. The user gives the app a VOD (a link, or a VOD they already downloaded). The app pulls the stream's chat and audio, finds the moments that were funniest or most hype, and comes back with the **top 10 clips already cut to 9:16, captioned and ranked**, each with a one-line reason. The user can preview a clip, nudge its start/end and download it, or join the top moments into one 16:9 **highlights video** to watch.
+AutoClipper finds the best moments in a long **Twitch VOD** and turns them into ready-to-post vertical clips. The user gives the app a VOD (a link, or a VOD they already downloaded). The app pulls the stream's chat and audio, finds the moments that were funniest or most hype, and comes back with the **best clips (5 to 20, by stream length) already cut to 9:16, captioned and ranked**, each with a one-line reason. The user can preview a clip, nudge its start/end and download it, or join the top moments into one 16:9 **highlights video** to watch.
 
 Three users, one app: **clippers** and **small streamers** want the vertical clips to post; **viewers** who missed a stream want the highlights video.
 

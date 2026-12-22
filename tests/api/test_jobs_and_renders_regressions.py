@@ -500,9 +500,7 @@ def test_a_failed_delete_renders_the_clips_it_had_stopped(
         doomed = client.post(f"{API}/jobs", json={"vod": "9000000001"}).json()["job_id"]
         for job_id in (busy, doomed):
             assert _wait_until(
-                lambda job_id=job_id: (
-                    client.get(f"{API}/jobs/{job_id}").json()["state"] == "done"
-                )
+                lambda job_id=job_id: client.get(f"{API}/jobs/{job_id}").json()["state"] == "done"
             )
 
         def export(job_id: str) -> str:

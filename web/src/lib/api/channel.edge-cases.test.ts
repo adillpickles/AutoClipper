@@ -17,8 +17,6 @@ describe("parseChannel with unusual inputs", () => {
     ["twitch.tv/user_001/schedule", "user_001"],
     ["twitch.tv/user_001/clips", "user_001"],
     ["a".repeat(25), "a".repeat(25)],
-    ["videos", "videos"],
-    ["@login", "login"],
   ])("parses %j as %j", (raw, expected) => {
     expect(parseChannel(raw)).toBe(expected);
     expect(channelInputMessage(raw)).toBeNull();
@@ -32,6 +30,8 @@ describe("parseChannel with unusual inputs", () => {
     "@9000000001",
     "twitch.tv/videos/9000000001",
     "twitch.tv/videos",
+    "videos",
+    "@login",
     "twitch.tv/directory",
     "twitch.tv/search?term=x",
     "twitch.tv/settings",

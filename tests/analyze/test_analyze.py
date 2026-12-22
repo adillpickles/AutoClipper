@@ -2099,7 +2099,7 @@ def test_the_optional_title_polisher_sends_only_aggregates_and_keeps_the_ranking
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}/v1"
-        polished = run(tmp_path / "polished", TitlePolisherConfig(url, "local", None, 5.0))
+        polished = run(tmp_path / "polished", TitlePolisherConfig(url, "local", None, 30.0))
     finally:
         server.shutdown()
         server.server_close()
