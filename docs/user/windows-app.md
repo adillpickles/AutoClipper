@@ -9,6 +9,8 @@ AutoClipper finds the best moments in a long Twitch stream and turns them into v
 3. If Windows shows **"Windows protected your PC"**, click **More info**, then **Run anyway**. The installer isn't signed yet, so Windows doesn't recognize it.
 4. Click through the installer. It installs for your account only (in `%LOCALAPPDATA%\Programs\AutoClipper`) and doesn't need an admin password.
 
+To open AutoClipper again, use its **AutoClipper** entry in the Start menu. Setup also puts an **AutoClipper** shortcut on your desktop unless you clear **Create a desktop shortcut** (it's ticked by default). To uninstall, open Windows **Settings > Apps > Installed apps**, find **AutoClipper** and choose **Uninstall**.
+
 ## First launch
 
 The first time you open AutoClipper, a small window downloads its components (about 280 MB, once). This takes a minute or two on a good connection. After that, AutoClipper opens in its own window in a few seconds. It remembers the window's size and position, and works with Windows' snap layouts like any other app.

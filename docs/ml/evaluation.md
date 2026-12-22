@@ -42,16 +42,16 @@ If a learned model does not beat chat + loudness, report that outcome for the ev
 ## 3. Top-10 metrics
 
 The unit is the top 10 candidates of one held-out VOD. Average per-VOD metrics
-over the reported split.
+over the reported split. The app's `clip_count` (automatic 5–20 by analyzed length, or the user's 1–20) never changes this: evaluation always measures the top 10 (`TOP_K = 10`), independent of the app's clip count.
 
-**Matching.** A candidate `[s, e)` matches an observed moment `[ms, me)` when the intervals overlap after widening the moment by `TOL_S = 15` s on each side: `s < me + 15` and `e > ms − 15`. Matching is one-to-one: process candidates in descending score (earlier start, then candidate ID breaks ties); each takes the unclaimed matching moment with the largest overlap with its widened interval `[ms − 15, me + 15)` (then earliest start, then `moment_id`). Each moment is matched at most once. Candidates are produced without ground-truth access.
+**Matching.** A candidate `[s, e)` matches an observed moment `[ms, me)` when the intervals overlap after widening the moment by `TOL_S = 15` s on each side: `s < me + 15` and `e > ms − 15`. Matching is one-to-one: process candidates in descending score (earlier start, then candidate ID breaks ties); each takes the unclaimed matching moment with the largest overlap with its widened interval `[ms − 15, me + 15)` (then earliest start, then `moment_id`). Each moment is matched at most once. Candidates are produced without ground-truth access. Candidate IDs must be unique; a duplicate candidate ID is rejected with a `ValueError`.
 
 | Metric | Definition | Role |
 |---|---|---|
 | **Top-clip recall@10** | Fraction of the moments holding the VOD's 5 most-viewed clips that the top 10 match. The 5 are chosen among all of the VOD's clips (view ties to the smaller clip ID); one without a VOD offset holds no moment and isn't replaced | **Primary** (from #346): do we find the *big* moments? |
 | Hit rate@10 | Fraction of the top 10 candidates per VOD that match an observed moment | Secondary, kept for continuity (primary in exp-004 to exp-006) |
 | NDCG@10 | DCG = Σ rel<sub>i</sub> / log₂(i + 1) over the top 10 in rank order, where rel<sub>i</sub> is the strength of the moment candidate *i* matched (0 if none; [labeling § 6](../data/labeling.md#6-normalization-across-channels)); divided by the ideal DCG of the VOD's 10 strongest moments. Strength is a moment's most-viewed clip's views over the channel's median, and the median is one number per VOD, so the moment's most-viewed clip's views give the same value | Secondary: are the biggest moments ranked first? |
-| Recall@10 | Fraction of all observed moments matched by the top 10 | Diagnostic coverage; capped by 10 / number of moments |
+| Recall@10 | Fraction of all observed moments matched by the top 10 | Diagnostic coverage; capped by 10 / number of moments. **Planned; not implemented in `autoclipper.eval`** |
 
 **Edge cases.** A VOD that yields fewer than 10 candidates is scored on what it returns (hit rate divides by the number returned). VODs with no observed moments are excluded from these metrics and counted in the report. VODs whose clip snapshot is flagged ([labeling § 7](../data/labeling.md#7-view-count-maturity)) are excluded from the view-weighted metrics (top-clip recall@10 and NDCG@10). A VOD whose moments all have zero strength (no listed clip views) has no ideal ranking, so it is left out of NDCG@10 with the reason "no positive moment strength for NDCG".
 
@@ -71,6 +71,8 @@ Fixed before exp-007 ran, so #47's choice can't be made after seeing the numbers
 
 ## 4. Window-level diagnostics
 
+**Planned; not implemented in `autoclipper.eval` yet.** The table below is the diagnostic to add.
+
 | Metric | Definition | Role |
 |---|---|---|
 | PR-AUC | All annotated test windows, including the training-excluded buffer windows; observed clips mark positives, other windows count as nonmatches for this diagnostic | Weak-label diagnostic, not true highlight precision |
@@ -79,7 +81,7 @@ The training negative-buffer filter does not alter this evaluation population. R
 
 ## 5. Ranking agreement with viewer clips (secondary)
 
-Does the scorer order the moments viewers clipped the way their views do? Score each observed moment of a test VOD with the scorer's maximum window score over its span, then compare with moment strength. VODs with a flagged clip snapshot are excluded.
+**Planned; not implemented in `autoclipper.eval` yet.** Does the scorer order the moments viewers clipped the way their views do? Score each observed moment of a test VOD with the scorer's maximum window score over its span, then compare with moment strength. VODs with a flagged clip snapshot are excluded.
 
 | Metric | Definition |
 |---|---|
@@ -173,7 +175,7 @@ The release model and ranking settings were fixed before the test.
 
 ## 9. Implementation notes
 
-- All metrics live in `autoclipper.eval` with unit tests on hand-computed toy examples.
+- All implemented metrics live in `autoclipper.eval` with unit tests on hand-computed toy examples. The metrics marked planned above are not implemented yet.
 - The [dataset v1 baseline runner](../../experiments/exp-004-baselines/README.md#reproduce-the-run)
   selects VODs from the saved validation fold and uses every window. It runs
   the named scorers on the saved features in their original windows with the

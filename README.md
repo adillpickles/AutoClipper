@@ -30,20 +30,20 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 
 ## What AutoClipper does
 
-- Finds a stream's 10 best moments from its chat and audio.
+- Finds a stream's best moments from its chat and audio: 5 to 20 of them, by its length, or as many as you ask for.
 - Cuts each one into a vertical 9:16 clip with burned-in captions.
 - Gives every pick a score and a one-line reason.
 - Lets you trim, crop and restyle a clip before you download it.
 - Joins the best moments into one 16:9 highlights video to watch.
-- Works on YouTube videos too, ranked by YouTube's "Most replayed" data.
+- Works on YouTube videos too: ranked by YouTube's "Most replayed" data, with a live replay's chat replay feeding the Chat grade, explanations and timeline.
 
 ## How it works
 
-1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio. A YouTube video's details, "Most replayed" curve and video come from yt-dlp instead.
+1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio. A YouTube video's details, "Most replayed" curve, live chat replay (when it has one) and video come from yt-dlp instead.
 2. **Windows.** Cut the stream into 10-second time windows.
 3. **Features.** Measure each window's signals: how fast chat moves, how much it laughs, and how loud the stream is.
-4. **Scoring.** Rate every window with a LightGBM model (machine learning), five copies trained on viewers' own clips with different seeds and averaged. It reads only chat and audio, so it works on a stream nobody has clipped. If the model can't be used, the app falls back to chat plus loudness, with rules that play down silence and the stream's first and last minutes. The model isn't proven better than those rules: it found more of the biggest clips in validation, and the rules found more on the held-out streamer ([results](#evaluation-results)).
-5. **Top 10.** Pick the 10 best moments. Moments viewers clipped join the shortlist, and clip edges move to nearby pauses.
+4. **Scoring.** Rate every window with a LightGBM model (machine learning), five copies trained on viewers' own clips with different seeds and averaged. It reads only chat and audio, so it works on a stream nobody has clipped. If the model can't be used, the app falls back to chat plus loudness, with rules that play down silence and the stream's first and last 3 minutes. The model isn't proven better than those rules: it found more of the biggest clips in validation, and the rules found more on the held-out streamer ([results](#evaluation-results)).
+5. **Top moments.** Pick the best ones, more for a longer stream. Moments viewers clipped join the shortlist, and clip edges move to nearby pauses.
 6. **Clips.** FFmpeg cuts each moment and reframes it to 9:16. faster-whisper (speech-to-text) writes the captions.
 7. **Highlights.** On request, join the top moments into one 16:9 video with short fades.
 
@@ -61,7 +61,7 @@ of highlights, and the pilot covered large channels.
 <table>
   <tr>
     <td width="50%"><img src="site/assets/shot-start.webp" alt="The start page: a box for a Twitch VOD or channel link, output choices and recent streams."><br><sub><b>Start:</b> paste a VOD link</sub></td>
-    <td width="50%"><img src="site/assets/shot-results.webp" alt="The top 10 moments of a real stream as a grid of vertical clips, each with a score and a title."><br><sub><b>Results:</b> the top 10 moments, ranked</sub></td>
+    <td width="50%"><img src="site/assets/shot-results.webp" alt="The top moments of a real stream as a grid of vertical clips, each with a score and a title."><br><sub><b>Results:</b> the top moments, ranked</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="site/assets/shot-popup.webp" alt="One clip open beside its score, its chat, audio and viewer-clip grades and a one-line reason."><br><sub><b>Clip:</b> score, grades and why it was picked</sub></td>
@@ -87,6 +87,8 @@ of highlights, and the pilot covered large channels.
 bash scripts/demo.sh                                        # macOS, Linux
 powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows, from a terminal
 ```
+
+To run the live demo, follow the [demo runbook](docs/demo.md).
 
 Or step by step:
 

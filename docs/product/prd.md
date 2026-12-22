@@ -8,16 +8,16 @@
 
 ## Scope at a glance
 
-**The MVP, end to end by demo night:** give the app a Twitch VOD → it pulls the chat and audio → it scores every moment of the stream → it comes back with the **top 10 moments as ready-made vertical clips** (9:16, captioned), ranked, each with a one-line reason → the user previews, nudges start/end if needed, and downloads them one by one or all at once, **or turns the top moments into one highlights video** to watch.
+**The MVP, end to end by demo night:** give the app a Twitch VOD → it pulls the chat and audio → it scores every moment of the stream → it comes back with the **top moments as ready-made vertical clips** (9:16, captioned; the default count scales with the analyzed length, 5–20 clips, or the user chooses 1–20), ranked, each with a one-line reason → the user previews, nudges start/end if needed, and downloads them one by one or all at once, **or turns the top moments into one highlights video** to watch.
 
 | Priority | What's in it |
 |---|---|
-| **Must (MVP)** | VOD in (Twitch link, or an already-downloaded VOD plus its link) · download chat and audio with TwitchDownloader · viewer-clip list from the Twitch API · chat and audio features for every few seconds of the VOD · baselines (random, biggest chat spike, loudest moment, chat + loudness) and a trained model (logistic regression, then LightGBM) tested on a streamer it never saw · top 10 clips auto-rendered as 9:16 MP4s with burned-in captions · results screen: ranked clip cards with preview, score and a one-line reason · trim and re-export · download · **highlights video**: the top moments joined into one 16:9 video |
+| **Must (MVP)** | VOD in (Twitch link, or an already-downloaded VOD plus its link) · download chat with TwitchDownloader and audio with yt-dlp · viewer-clip list from the Twitch API · chat and audio features for every few seconds of the VOD · baselines (random, biggest chat spike, loudest moment, chat + loudness) and a trained model (logistic regression, then LightGBM) tested on a streamer it never saw · top clips auto-rendered as 9:16 MP4s with burned-in captions (automatic count 5–20 by analyzed length, or chosen 1–20) · results screen: ranked clip cards with preview, score ring and title (one-line reason in a tooltip) · trim and re-export · download · **highlights video**: the top moments joined into one 16:9 video |
 | **Should (polish)** | Laughter/scream/cheer detection with a pretrained audio model · speech (Whisper) signals for the shortlist · an LLM rerank of the top ~30 moments that also writes the reason and a title · clip start/end snapped to natural speech pauses · a whole-VOD timeline/heatmap view · signal-by-signal comparison · blind taste test with classmates · caching analyzed VODs |
 | **Could (stretch)** | Facecam stacked over gameplay (smart crop) · track channels and auto-analyze each new VOD · desktop app download plus a project website · video signals (scene cuts, motion) · thumbs up/down feedback · Docker |
-| **Won't (this semester)** | Clipping live streams in real time · auto-posting to TikTok, Reels or Shorts · training video models from scratch · predicting TikTok/Reels views · YouTube or Kick input · accounts and payments · mobile app |
+| **Won't (this semester)** | Clipping live streams in real time · auto-posting to TikTok, Reels or Shorts · training video models from scratch · predicting TikTok/Reels views · Kick input · accounts and payments · mobile app |
 
-**Editing stays small:** trim, a 9:16 crop, captions on/off, and picking which moments go into the highlights video. No timeline editor or effects.
+**Editing stays small:** trim on the clip timeline, a 9:16 crop (center crop or a named layout), captions on/off with a choice of style, and picking which moments go into the highlights video. No effects beyond these export choices.
 
 **The model goal** is to beat the baselines on a streamer it never trained on. If it doesn't, we say so; the app still ships with the best scorer we have.
 
@@ -27,7 +27,7 @@
 
 AutoClipper turns a long Twitch VOD into its best moments. It reads the two cheapest, strongest signals of a great moment, **chat going wild** and **the streamer getting loud**, scores every few seconds of the stream, and hands back two things:
 
-- **Vertical clips:** the top 10 moments as ranked, captioned 9:16 clips (20–45 s each by default), ready to post on TikTok, Reels or Shorts.
+- **Vertical clips:** the top moments as ranked, captioned 9:16 clips (20–45 s each by default; automatic count 5–20 by analyzed length, or chosen 1–20), ready to post on TikTok, Reels or Shorts.
 - **A highlights video:** the same top moments, in stream order, joined into one 16:9 video for someone who wants to watch the best of the stream.
 
 Viewer-made clips on Twitch tell us which moments people already cared about. We use them as training examples, not as the answer: the app also finds moments nobody clipped.
@@ -59,9 +59,9 @@ Inspired by tools like Opus Clip: the analysis is a black box to the user; the o
 
 1. **Start.** Paste a Twitch VOD link for metadata, chat and viewer clips. If you already downloaded the VOD, upload or drop the video file, or paste its absolute path when the server runs on the same computer.
 2. **Wait.** A progress screen: "Downloading chat… Listening to audio… Finding moments… Rendering clips (4 of 10)".
-3. **Results.** When analysis finishes, the app opens the results by itself. A grid of 10 clip cards, ranked 1–10. Each card shows the vertical clip (playable), its rank and score bar, the time in the stream, and a one-line reason, e.g. "Chat exploded to 9× normal and the streamer screamed".
-4. **Adjust.** Open a card to nudge start/end and re-render, or toggle captions.
-5. **Download or share** one clip or all of them. A Share button sends a finished clip or highlights video to another app through the browser's share sheet where it can (the MP4 itself, or the caption and link), and otherwise offers Download, "Copy caption" (title, channel and a Twitch VOD link at the moment) and "Copy VOD timestamp link". Posting to TikTok or YouTube directly is out of scope.
+3. **Results.** When analysis finishes, the app opens the results by itself. A grid of 10 clip cards, ranked 1–10. Each card shows the vertical clip (playable), its rank and 0–100 score ring, and its length. Its title is on the card; the one-line reason, e.g. "Chat exploded to 9× normal and the streamer screamed", is in a tooltip and in the list and the clip pop-up.
+4. **Adjust.** Open a card to trim it on the clip timeline and re-render, or change its captions (on/off and style) or framing layout.
+5. **Download or share** one clip or all of them. A Share button sends a finished clip or highlights video to another app through the browser's share sheet where it can (the MP4 itself, or the caption and link), and offers "Copy title, channel and VOD link" (title, channel and a Twitch VOD link at the moment) and "Copy VOD link at this moment"; Download sits beside it. Posting to TikTok or YouTube directly is out of scope.
 6. **Highlights video.** A "Make highlights video" button joins the top moments (all 10 by default; untick any you don't want; uses your trims) in stream order into one 16:9 video, then offers it for download.
 
 A whole-stream timeline with the top moments highlighted is a Should, as a secondary view. It works like a video editor's timeline: a scrub bar across the VOD with shaded and numbered spans for the ranked moments, hover or drag to see the time, the moment there and a preview frame when the video is available, and click to open that moment.
@@ -83,7 +83,7 @@ A whole-stream timeline with the top moments highlighted is a Should, as a secon
 | G4 | Be easy to use | A classmate goes from VOD to downloaded clip and highlights video without help |
 | G5 | Credible data science | Reproducible evaluation; which signals matter |
 
-**Non-goals:** auto-publishing, other platforms as input, end-to-end video models, live clipping, predicting short-form views, accounts and billing.
+**Non-goals:** auto-publishing, Kick input, end-to-end video models, live clipping, predicting short-form views, accounts and billing.
 
 ## 7. Functional requirements
 
@@ -91,7 +91,7 @@ A whole-stream timeline with the top moments highlighted is a Should, as a secon
 
 - Accept a Twitch VOD link or ID; resolve its metadata (channel, duration, muted segments) with the Twitch API.
 - Accept an already-downloaded VOD file (plus its link for chat and clips) instead of downloading again.
-- Fetch the VOD's viewer clips (start time in the VOD, duration, views) with the Twitch API.
+- Fetch the VOD's viewer clips (clip position in the VOD — Helix reports the clip's end, see [labeling § 2](../data/labeling.md#2-from-clips-to-moments) — duration, views) with the Twitch API.
 - Download the chat replay with TwitchDownloader; hash usernames and redact mentions at parse time; keep the pseudonymized messages and compute per-window totals.
 - Download audio-only with TwitchDownloader or yt-dlp; report missing or muted audio.
 - Cache downloads and processed tables locally so re-running a VOD is fast.
@@ -109,9 +109,9 @@ A whole-stream timeline with the top moments highlighted is a Should, as a secon
 The cutting rules are in [architecture § Export](../architecture/overview.md#46-export); the API is in the [API contract](../architecture/api-contract.md).
 
 - **Vertical clips.** Cut the selected interval from the source video exactly as trimmed (times are already aligned; no extra chat-lag shift). Reframe to 9:16 by center crop or a configured region (smart crop is a Could). Burn in captions from speech-to-text (faster-whisper). Output H.264/AAC MP4, 1080×1920, at most 90 s.
-- **Auto-render.** When analysis finishes, the server renders what the job asked for before anyone opens the results (#187, #268): clip exports of the top 10 candidates with the job's layout, captions (on when `/health` reports `captions_available`, unless the job turned them off) and caption style, and a highlights video of the same moments when the job asked for one. The results page asks for the same exports, gets those renders back instead of new ones, falls back to uncaptioned exports when captioning fails for a clip, and fills in the cards as they finish; the highlights dialog opens on the job's video.
+- **Auto-render.** When analysis finishes, the server renders what the job asked for before anyone opens the results (#187, #268): clip exports of the job's `clip_count` candidates (automatic 5–20 by analyzed length, or the user's chosen 1–20) with the job's layout, captions (on when `/health` reports `captions_available`, unless the job turned them off) and caption style, and a highlights video of the same moments when the job asked for one. The results page asks for the same exports, gets those renders back instead of new ones, falls back to uncaptioned exports when captioning fails for a clip, and fills in the cards as they finish; the highlights dialog opens on the job's video.
 - **Re-analyze.** Analyzing a VOD again reuses its finished analysis. A "Re-analyze" action on the results page and in the Library's ⋯ menu (each with a confirm) runs a fresh analysis of the same VOD and video source, which then replaces the old one in the Library (#187).
-- **Highlights video.** On request, join the chosen moments (default: the top 10 with their current trims) in stream order into one H.264/AAC MP4 at 1920×1080, original framing, with a 0.5 s fade between moments, captions optional (off by default), at most 15 minutes.
+- **Highlights video.** On request, join the chosen moments (default: the job's clips with their current trims, automatic 5–20 by analyzed length or chosen 1–20) in stream order into one H.264/AAC MP4 at 1920×1080, original framing, with a 0.5 s fade between moments, captions optional (off by default), at most 15 minutes.
 
 ### Interface
 
@@ -134,7 +134,7 @@ See [evaluation](../ml/evaluation.md). In short, starting simple:
 
 | Stage | Metric | Must beat |
 |---|---|---|
-| First | **Hit rate@10**: of our top 10 moments, how many overlap a real viewer clip, on a held-out streamer | Random, chat spike, loudness, chat + loudness |
+| First | **Hit rate@10**: of our top 10 moments (evaluation remains at 10 independent of the app's clip count), how many overlap a real viewer clip, on a held-out streamer | Random, chat spike, loudness, chat + loudness |
 | Next | Recall of the most-viewed clips; NDCG@10 weighted by clip views | Same |
 | Polish | Blind taste test: classmates rate our clips vs. the chat-spike baseline's (1–5) | Chat-spike baseline |
 

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Binding. Branch protection on `main` requires pull requests; second-person review is optional. |
-| **Last updated** | 2026-10-21 |
+| **Last updated** | 2026-12-20 |
 
 ## Model
 
@@ -34,11 +34,21 @@ gitGraph
 | Conversation resolution | All review threads must be resolved |
 | Merge method | **Squash only** |
 | History | Linear. No force pushes, no deletion of `main`. |
-| Status checks | None required yet. The `CI` workflow (`Python (ubuntu-latest)`, `Python (windows-latest)`) runs on every PR; #3 makes its checks required. |
+| Status checks | The result checks listed in [Required checks](#required-checks) are required on every PR. |
 
 The repo is also set to **squash merge only** and **delete branches after merge**. The squash commit title defaults to the PR title.
 
 Repository admins have a pull-request-only bypass. It does not permit direct pushes to `main`. Second-person review is optional for all contributors, not just during setup.
+
+## Required checks
+
+The required status checks for PRs to `main` are:
+
+- `CI result` (workflow `CI`)
+- `Web result` (workflow `Web`)
+- `E2E result` (workflow `E2E`)
+
+Each of these workflows runs on every pull request: its `changes` job applies the path filter, and the result job always reports. The result check passes when the heavy jobs were skipped and fails when any of them failed or was cancelled. `site.yml` keeps its own `paths` filter, so its check does not always report and must not be required. The owner sets these required checks in the GitHub repository ruleset settings.
 
 ## Day-to-day
 
@@ -89,4 +99,4 @@ Preserve another contributor's intended changes when resolving conflicts. For se
 
 ## Releases and tags
 
-Tag milestones (`m3-model-export`) so results can be reproduced from a tag. The Windows installer (#70) uses SemVer tags (`v0.1.0`). See [build and release](windows-download.md#build-and-release) for `AutoClipper-Setup.exe` and the draft release workflow.
+Tag milestones (`m3-model-export`) so results can be reproduced from a tag. The Windows installer (#70) uses SemVer tags (`v0.1.0`). See [build and release](windows-download.md) for `AutoClipper-Setup.exe` and the draft release workflow.
