@@ -56,7 +56,7 @@ SAMPLES_PER_S: Final = 5
 _SAMPLE_EVERY: Final = FRAMES_PER_S // SAMPLES_PER_S
 _SAMPLE_WIDTH: Final = 640
 _CUT_WIDTH, _CUT_HEIGHT = 64, 36
-# The clip is read in pieces this long, a few at once, so the frames in memory stay few.
+# The clip is read in pieces this long, a few at once: faster than one long read.
 _CHUNK_S: Final = 15.0
 _PARALLEL: Final = 4
 _READ_TIMEOUT_S: Final = 120.0
@@ -70,9 +70,10 @@ CUT_RATIO: Final = 3.0
 _MIN_SHOT_S: Final = 0.5
 
 # People: a face this wide (share of the frame) is close up; several of at least the smaller
-# width make a group. The clip is followed when that much of it shows either.
+# width make a group. The clip is followed when that much of it shows either. On recorded streams
+# the smaller of two webcam faces over a game is nearly always narrower than a group's.
 CLOSE_FACE: Final = 0.08
-GROUP_FACE: Final = 0.025
+GROUP_FACE: Final = 0.045
 MIN_PEOPLE_SHARE: Final = 0.4
 # A face this much smaller than the largest one in the picture is a poster or a passer-by.
 _SMALL_FACE: Final = 0.45
@@ -352,8 +353,10 @@ def _read(
     with tempfile.TemporaryDirectory(prefix="autoclipper-follow-") as folder:
         small = Path(folder) / "small.gray"
         graph = (
-            f"[0:v:0]setpts=PTS-{lead_s:.6f}/TB,fps=fps={FRAMES_PER_S}:round=up,"
-            f"trim=start=0:end={interval.duration_s:.6f},split=2[a][b];"
+            # A picture that holds still may have no frame near an end of this piece: the frame
+            # before (or after) fills it, so the next piece's frames keep their number.
+            f"[0:v:0]setpts=PTS-{lead_s:.6f}/TB,fps=fps={FRAMES_PER_S}:round=up:start_time=0,"
+            f"tpad=stop=-1:stop_mode=clone,trim=end={interval.duration_s:.6f},split=2[a][b];"
             f"[a]scale=w={_CUT_WIDTH}:h={_CUT_HEIGHT}:flags=area,format=gray[small];"
             f"[b]select='not(mod(n,{_SAMPLE_EVERY}))',"
             f"scale=w={_SAMPLE_WIDTH}:h={height}:flags=area,format=yuv420p[sampled]"

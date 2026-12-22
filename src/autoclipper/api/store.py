@@ -295,8 +295,9 @@ class RenderFraming:
             ``detected``, ``estimated``, ``preset`` or ``configured``), or None when it showed
             none or was saved before this was kept. A box that was only estimated or a preset
             gives way to one found in the clip or remembered (`_framing_matches`).
-        followed: Its crop followed the people in it (`FollowLayout`); `layout` and
-            `fingerprint` are then its base's.
+        followed: Whether its crop followed the people in it (`FollowLayout`; `layout` and
+            `fingerprint` are then its base's). None when it wasn't asked to: a clip saved
+            before following existed, or another export of one, which keeps its framing.
     """
 
     fingerprint: str | None = None
@@ -305,7 +306,7 @@ class RenderFraming:
     remembered: Literal["vod", "channel"] | None = None
     layout: object = None
     facecam_source: str | None = None
-    followed: bool = False
+    followed: bool | None = None
 
     def to_json(self) -> str:
         """The framing as saved in the ``framing_json`` column."""
@@ -335,6 +336,7 @@ class RenderFraming:
                 raise ValueError("framing_json must be a JSON object")
             parts = data.get("parts")
             remembered = data.get("remembered")
+            followed = data.get("followed")
             return cls(
                 fingerprint=_parse_opt_str(data.get("fingerprint"), "fingerprint"),
                 note_kind=_parse_opt_str(data.get("note_kind"), "note_kind"),
@@ -344,7 +346,7 @@ class RenderFraming:
                 remembered=remembered if remembered in ("vod", "channel") else None,
                 layout=data.get("layout"),
                 facecam_source=_parse_opt_str(data.get("facecam_source"), "facecam_source"),
-                followed=data.get("followed") is True,
+                followed=followed if isinstance(followed, bool) else None,
             )
         except (ValueError, TypeError) as exc:
             log.warning("ignoring an unreadable saved framing: %s", exc)

@@ -992,7 +992,7 @@ export function ClipEditor() {
   const facecamFocus =
     facecamCrop !== null && !facecamMoved ? framingFace(framingReady) : null;
   const mainShape = mainBoxShape(paneLayout, source, facecamFraction);
-  const mainEdit = mainEdits[paneLayout];
+  const mainEdit = mainEdits[layout];
   // Where the main box is until the user moves it. For Split facecam that's off the facecam box
   // shown, where the server puts its own gameplay pane (`stackedGameplayCrop`).
   const startingMain: Rect | null =
@@ -1257,7 +1257,7 @@ export function ClipEditor() {
 
   function changeBox(id: CropBoxSpec["id"], rect: Rect) {
     if (id === "main") {
-      setMainEdits((current) => ({ ...current, [paneLayout]: rect }));
+      setMainEdits((current) => ({ ...current, [layout]: rect }));
     } else {
       setFacecamEdit(rect);
     }

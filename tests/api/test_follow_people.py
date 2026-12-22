@@ -233,9 +233,34 @@ def test_a_clip_saved_before_keeps_the_framing_it_has(
 
     assert (status, again["export_id"]) == (200, saved["export_id"])
     assert _path(framing) == [(0.5, 0.5, 0)]  # the editor shows the clip as it is
-    # Adding captions to it doesn't move its picture either.
+    # Adding captions to it doesn't move its picture either, however often.
     assert captioned[0] == 201
-    assert studio.encoded == [CenterCrop(), CenterCrop()]
+    _export(client, job_id, captions=True, caption_style="bold")
+    assert studio.encoded == [CenterCrop(), CenterCrop(), CenterCrop()]
+
+
+def test_a_clip_that_couldnt_be_followed_is_tried_again(
+    start: Callable[[], TestClient],
+    studio: Studio,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def fail(*_: object, **__: object) -> object:
+        raise OSError("the disk was busy")
+
+    client = start()
+    job_id = _job(client, tmp_path)
+    with monkeypatch.context() as broken:
+        broken.setattr(clip_module, "follow_people", fail)
+        _export(client, job_id)
+    client = start()
+
+    _export(client, job_id, captions=True)
+
+    assert studio.encoded == [
+        CenterCrop(),
+        FollowLayout((CropMove(0, 0.3), CropMove(0.5, 0.7, 0.1)), CenterCrop()),
+    ]
 
 
 def test_a_new_trim_of_a_clip_saved_before_is_a_new_clip(

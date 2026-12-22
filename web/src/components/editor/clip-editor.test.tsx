@@ -1726,6 +1726,22 @@ describe("ClipEditor", () => {
       await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.3, 3));
     });
 
+    it("still follows them after a box was moved in Fill", async () => {
+      render(<ClipEditor />);
+      const canvas = await readyCanvas();
+      await pickLayout("Fill");
+      fireEvent.click(screen.getByRole("button", { name: /^Crop/ }));
+      fireEvent.keyDown(screen.getByRole("group", { name: /^Frame/ }), {
+        key: "ArrowRight",
+      });
+      await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.51, 3));
+
+      await pickLayout("Split facecam");
+
+      expect(canvas.dataset.layout).toBe("center_crop");
+      await vi.waitFor(() => expect(shownMiddle()).toBeCloseTo(0.3, 3));
+    });
+
     it("asks for the framing of a new trim once it settles", async () => {
       render(<ClipEditor />);
       await readyCanvas();

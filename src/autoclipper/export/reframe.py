@@ -816,6 +816,10 @@ class TimedReframePlan:
         return ";".join(graph)
 
 
+# Moves summed together in a `FollowReframePlan`'s expression.
+_MOVES_PER_GROUP: Final = 40
+
+
 @dataclass(frozen=True, slots=True)
 class FollowReframePlan:
     """Exact geometry of a crop that moves across the frame (`FollowLayout`).
@@ -840,12 +844,12 @@ class FollowReframePlan:
     def filters(self) -> tuple[str, ...]:
         """The FFmpeg video filters for this plan, in order, ending with square pixels.
 
-        The left edge is a sum with one term per move, so a clip with many cuts doesn't nest the
-        expression past what FFmpeg reads. A move adds its distance times how far it has got:
-        0 before it, 1 after, and an ease in and out between.
+        The left edge is a sum with one term per move, in groups of `_MOVES_PER_GROUP`: FFmpeg
+        refuses a longer sum (from about 95 terms). A move adds its distance times how far it has
+        got: 0 before it, 1 after, and an ease in and out between.
         """
         c = self.crop
-        terms = [str(c.x)]
+        terms: list[str] = []
         before = c.x
         # A frame is shown from its own time on; half a millisecond absorbs the rounding of both.
         for at_s, x, ease_s in self.moves:
@@ -856,8 +860,12 @@ class FollowReframePlan:
                 share = f"gte(t,{at_s - 0.0005:.4f})"
             terms.append(f"{x - before:+d}*{share}")
             before = x
+        groups = [
+            f"+({''.join(terms[i : i + _MOVES_PER_GROUP])})"
+            for i in range(0, len(terms), _MOVES_PER_GROUP)
+        ]
         return (
-            f"crop=w={c.width}:h={c.height}:x='{''.join(terms)}':y={c.y}",
+            f"crop=w={c.width}:h={c.height}:x='{c.x}{''.join(groups)}':y={c.y}",
             f"scale=w={self.output_width}:h={self.output_height}:flags=lanczos",
             "setsar=1",
         )

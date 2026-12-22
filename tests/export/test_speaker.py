@@ -206,8 +206,9 @@ def test_the_plan_is_a_valid_layout_whatever_people_do() -> None:
     ("samples", "followed"),
     [
         (seconds(10, Person(0.5, 0.12, 0)), True),
-        (seconds(10, Person(0.3, 0.03, 0), Person(0.7, 0.03, 1)), True),  # a wide shot
+        (seconds(10, Person(0.3, 0.05, 0), Person(0.7, 0.05, 1)), True),  # a wide shot
         (seconds(10, Person(0.1, 0.05, 0)), False),  # a webcam over a game
+        (seconds(10, Person(0.1, 0.06, 0), Person(0.9, 0.04, 1)), False),  # two of them
         ([*seconds(3, Person(0.5, 0.2, 0)), *seconds(7)], False),  # mostly something else
         ([], False),
     ],
@@ -378,6 +379,42 @@ def test_an_eased_move_glides_and_then_stands_still(tmp_path: Path) -> None:
     assert np.all(np.diff(left[30:61]) <= 1)  # one way only
     assert left[0] - left[-1] == pytest.approx(0.1 * 320 * 2, abs=3)
     assert left[0] - left[45] == pytest.approx(0.05 * 320 * 2, abs=4)  # half-way at half time
+
+
+@pytest.mark.ffmpeg
+def test_a_picture_that_holds_still_doesnt_move_the_cuts_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("autoclipper.export.speaker._PHOTO", -1.0)  # the drawn face never moves
+    drawn, video = tmp_path / "drawn.mp4", tmp_path / "held.mp4"
+    draw_video(drawn, [(13, 60, 20), (7, 150, 250), (4, 60, 20)])
+    # As screen and call recordings are stored: no frames while nothing changes, here across the
+    # end of the first piece the clip is read in.
+    held = "select='not(between(t,13.52,18.48))'"
+    run_command(
+        ffmpeg_command("-y", "-i", drawn, "-vf", held, "-fps_mode", "vfr", video), timeout_s=60
+    )
+
+    moves = follow_people(video, Interval(0, 23.5), SIZE, find_square)
+
+    assert moves is not None
+    assert [m.at_s for m in moves] == pytest.approx([0, 13, 20], abs=0.001)
+
+
+@pytest.mark.ffmpeg
+def test_a_clip_that_cuts_every_half_second_renders(tmp_path: Path) -> None:
+    video = tmp_path / "still.mp4"
+    draw_video(video, [(1, 60, 130)])
+    # More moves than FFmpeg reads in one sum; the clip only has to be long enough to start.
+    moves = [
+        CropMove(0, 0.3),
+        *(CropMove(k / 2, 0.7 if k % 2 else 0.3, 0.4) for k in range(1, 180)),
+    ]
+    out = tmp_path / "clip.mp4"
+
+    export_clip(ExportRequest(video, Interval(0, 1), out, FollowLayout(tuple(moves), CenterCrop())))
+
+    assert out.is_file()
 
 
 @pytest.mark.ffmpeg

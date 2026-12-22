@@ -3509,7 +3509,7 @@ class MockService:
         return (
             framing is not None
             and framing.layout is not None
-            and not framing.followed
+            and framing.followed is None
             and not _facecam_boxes(framing.layout)
         )
 
@@ -7386,8 +7386,8 @@ class MockService:
             # The layout the render encoded (`ExportResult.layout`), for reuse; a stand-in
             # renderer that returns none leaves its render without a fingerprint.
             encoded = getattr(result, "layout", None)
-            followed = isinstance(encoded, FollowLayout)
-            if followed:
+            followed = isinstance(encoded, FollowLayout) if spec.follow_people else None
+            if isinstance(encoded, FollowLayout):
                 encoded = encoded.base
             record.framing = RenderFraming(
                 layout=None if encoded is None else layout_signature(encoded),
