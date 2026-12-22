@@ -6073,20 +6073,10 @@ class MockService:
                     for r in waiting[max(self.render_workers - running, 0) :]
                     if r.job_id == job_id and r.request is not None
                 ]
-                work = next(
-                    (
-                        found
-                        for candidate_id in ahead
-                        if (job_id, candidate_id) not in self._segments
-                        and (
-                            found := self._start_media_work_locked(
-                                record, self._candidate(record, candidate_id)
-                            )
-                        )
-                        is not None
-                    ),
-                    None,
-                )
+                missing = next((c for c in ahead if (job_id, c) not in self._segments), None)
+                if missing is None:
+                    return
+                work = self._start_media_work_locked(record, self._candidate(record, missing))
             if work is None:
                 return
             self._run_fetch_item_safely(work)
