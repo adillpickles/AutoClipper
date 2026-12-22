@@ -6,6 +6,7 @@ Every test replaces the network with `httpx.MockTransport`; nothing calls a real
 import json
 import time
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -633,21 +634,22 @@ def test_random_nudges_never_swap_moments_more_than_ten_percent_apart() -> None:
                     assert gap <= AI_NUDGE_MAX * (abs(a.score) + abs(b.score)) + 1e-12
 
 
-def test_the_total_deadline_skips_the_second_request() -> None:
+def test_the_total_deadline_skips_the_second_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [100.0]  # moved by hand, so a busy computer can't change the outcome
+    monkeypatch.setattr(ai_helper, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
     def slowish(request: httpx.Request) -> httpx.Response:
-        time.sleep(0.6)
+        clock[0] += 25.0
         return echo()(request)
 
     seen: list[httpx.Request] = []
-    started = time.monotonic()
     outcome = run_ai_helper(
         ranked([1.0 - i * 0.01 for i in range(10)]),
         [MomentText()] * MAX_HELPED,
-        config(request_timeout_s=1.0, total_timeout_s=1.5),
+        config(request_timeout_s=30.0, total_timeout_s=26.0),
         transport=transport(slowish, seen),
     )
 
-    assert time.monotonic() - started < 1.5
     assert len(seen) == 1
     assert outcome.info.state == "used"
     assert outcome.info.n_summaries == 5
