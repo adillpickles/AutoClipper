@@ -371,17 +371,29 @@ def test_export_does_not_case_fold_distinct_missing_paths(
         )
 
 
+def _refused_only_if_same_file(output: Path) -> pytest.RaisesExc[Exception]:
+    """What rendering `groß.mp4` to `output` (`GROSS.mp4`) ends in, before anything is written.
+
+    They're two files on NTFS and Linux, so rendering goes ahead. Macs' disks take both names for
+    one file, so it must be refused.
+    """
+    if output.exists():
+        return pytest.raises(UnsupportedSourceError)
+    return pytest.raises(AssertionError, match="FFmpeg must not run")
+
+
 def test_export_does_not_case_fold_sharp_s_into_double_s(tmp_path: Path) -> None:
     source = tmp_path / "groß.mp4"
     source.write_bytes(b"video")
     output = tmp_path / "GROSS.mp4"
-    assert not output.exists()  # a distinct file on NTFS and POSIX
 
-    with pytest.raises(AssertionError, match="FFmpeg must not run"):
+    with _refused_only_if_same_file(output):
         export_clip(
             ExportRequest(source, Interval(0.0, 10.0), output, overwrite=True),
             runner=_NeverRunner(),
         )
+
+    assert source.read_bytes() == b"video"
 
 
 def test_highlights_refuse_an_output_that_is_the_source_under_another_case(
@@ -411,9 +423,8 @@ def test_highlights_do_not_case_fold_sharp_s_into_double_s(tmp_path: Path) -> No
     source = tmp_path / "groß.mp4"
     source.write_bytes(b"video")
     output = tmp_path / "GROSS.mp4"
-    assert not output.exists()  # a distinct file on NTFS and POSIX
 
-    with pytest.raises(AssertionError, match="FFmpeg must not run"):
+    with _refused_only_if_same_file(output):
         render_highlights(
             HighlightsRequest(
                 source=source,
@@ -423,3 +434,5 @@ def test_highlights_do_not_case_fold_sharp_s_into_double_s(tmp_path: Path) -> No
             ),
             runner=_NeverRunner(),
         )
+
+    assert source.read_bytes() == b"video"
