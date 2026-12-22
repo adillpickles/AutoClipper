@@ -171,6 +171,7 @@ namespace AutoClipper.Launcher
     internal sealed class AppWindow : Form, ISetupWindow
     {
         private static readonly Color Canvas = Color.FromArgb(14, 14, 16);
+        private const string OpeningText = "Opening AutoClipper...";
 
         private string _url; // The local file it starts on: the setup page or the sign-in handoff.
         private readonly string _userDataDir;
@@ -181,6 +182,7 @@ namespace AutoClipper.Launcher
         private readonly WebView2 _webView;
         private readonly Timer _healthTimer;
         private readonly Timer _loadTimer;
+        private readonly Timer _openingTimer;
         private readonly Label _opening;
         private readonly Action<string> _onWord;
         private readonly object _eventLock = new object();
@@ -247,10 +249,18 @@ namespace AutoClipper.Launcher
             _opening.ForeColor = Color.FromArgb(161, 161, 170);
             _opening.Font = new Font("Segoe UI", 12f);
             _opening.TextAlign = ContentAlignment.MiddleCenter;
-            // The setup page needs a second or two at most: an empty window until then, not a flash of text.
-            _opening.Text = _setupPage ? string.Empty : "Opening AutoClipper...";
+            _opening.Text = _setupPage ? string.Empty : OpeningText;
             Controls.Add(_opening);
             _opening.BringToFront();
+            // The setup page is up in a second or two: an empty window until then, not a flash of
+            // text. A slow PC gets the words.
+            _openingTimer = new Timer();
+            _openingTimer.Interval = AppWindowLogic.QuietOpeningMs;
+            _openingTimer.Tick += delegate
+            {
+                _openingTimer.Stop();
+                _opening.Text = OpeningText;
+            };
 
             // A server that stops closes the window; the launcher then says what happened.
             _healthTimer = new Timer();
@@ -293,6 +303,7 @@ namespace AutoClipper.Launcher
         {
             base.OnLoad(e);
             _loadTimer.Start();
+            _openingTimer.Start();
             StartWebView();
         }
 
@@ -327,6 +338,7 @@ namespace AutoClipper.Launcher
             _healthTimer.Dispose();
             _loadTimer.Stop();
             _loadTimer.Dispose();
+            _openingTimer.Dispose();
             base.OnFormClosed(e);
         }
 
@@ -455,6 +467,19 @@ namespace AutoClipper.Launcher
             }
         }
 
+        /// <summary>
+        /// What the app's welcome screen should know about the setup page's welcome, or null. Kept
+        /// in the app's own storage, so it survives a reload and goes nowhere else.
+        /// </summary>
+        public void TellApp(string intro)
+        {
+            if (intro != null)
+            {
+                _firstRunScript = "if (window === top && location.protocol === 'http:') "
+                    + "try { localStorage.setItem('autoclipper.first-run', '" + intro + "'); } catch (e) {}";
+            }
+        }
+
         private async void LeaveSetupPage(Func<string> url, string intro)
         {
             if (!_setupPage || _failed || _closing)
@@ -467,12 +492,7 @@ namespace AutoClipper.Launcher
                 _loadTimer.Stop();
                 _loadTimer.Interval = AppWindowLogic.LoadTimeoutMs;
                 _loadTimer.Start();
-                if (intro != null)
-                {
-                    // Kept in the app's own storage, so it survives a reload and goes nowhere else.
-                    _firstRunScript = "if (window === top && location.protocol === 'http:') "
-                        + "try { localStorage.setItem('autoclipper.first-run', '" + intro + "'); } catch (e) {}";
-                }
+                TellApp(intro);
                 _url = url();
                 CoreWebView2 core = _webView.CoreWebView2;
                 if (core == null)

@@ -2326,7 +2326,7 @@ namespace AutoClipper.Launcher {
 
         public static Form CreateWindow(string url, string userDataDir, string placementPath,
             Icon icon, Func<bool> serverStopped, Action<string> log, Action<string> initFailed) {
-            Form f = new QuietForm();
+            AppStub f = new AppStub();
             f.Text = "AutoClipper Stub Window";
             f.StartPosition = FormStartPosition.Manual;
             f.Location = new Point(-32000, -32000);
@@ -2345,6 +2345,7 @@ namespace AutoClipper.Launcher {
                 // -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
                 bool pmv2 = AreDpiAwarenessContextsEqual(
                     GetWindowDpiAwarenessContext(f.Handle), new IntPtr(-4));
+                log("Stub app window intro=" + (f.Intro ?? "none"));
                 log("App window ready (WebView2) hwnd=" + f.Handle.ToInt64() + " pmv2=" + pmv2
                     + " url=" + url + " data=" + userDataDir + " placement=" + placementPath);
             };
@@ -2358,9 +2359,17 @@ namespace AutoClipper.Launcher {
         }
     }
 
+    class AppStub : QuietForm, ISetupWindow {
+        public string Intro;
+        public void Send(string json) { }
+        public void OpenApp(Func<string> url, string intro) { }
+        public void TellApp(string intro) { Intro = intro; }
+    }
+
     // The setup page's side of the conversation, without a page: logs every event and answers it.
     // STUB_SETUP=skip skips the welcome, "fail" breaks on the first error or halfway a download,
-    // "close" is closed while it downloads.
+    // "close" is closed while it downloads, "skip-close" skips and is closed once setup is over,
+    // "double" double-clicks Try again on the first error.
     class SetupWindow : QuietForm, ISetupWindow {
         readonly string _url;
         readonly string _mode = Environment.GetEnvironmentVariable("STUB_SETUP") ?? "";
@@ -2370,6 +2379,7 @@ namespace AutoClipper.Launcher {
         readonly Func<bool> _serverStopped;
         bool _started;
         bool _done;
+        int _errors;
 
         public SetupWindow(string url, Func<bool> serverStopped, Action<string> log,
             Action<string> initFailed, Action<string> onWord) {
@@ -2396,7 +2406,7 @@ namespace AutoClipper.Launcher {
             if (_done) return;
             _log("Stub event " + json);
             if (!_started && json.Contains("\"intro\":true")) {
-                _onWord(_mode == "skip" ? "skip" : "seen");
+                _onWord(_mode.StartsWith("skip") ? "skip" : "seen");
             }
             _started = true;
             if (_mode == "fail" && !json.Contains("\"percent\":0")) {
@@ -2406,6 +2416,13 @@ namespace AutoClipper.Launcher {
             } else if (_mode == "close" && json.Contains("Downloading AutoClipper")) {
                 _done = true;
                 Close();
+            } else if (_mode == "double" && json.Contains("\"event\":\"error\"")) {
+                if (++_errors > 1) return;
+                _onWord("retry");
+                Timer second = new Timer();
+                second.Interval = 20;
+                second.Tick += delegate { second.Dispose(); _onWord("retry"); };
+                second.Start();
             } else if (json.Contains("\"event\":\"error\"")) {
                 string retried = Environment.GetEnvironmentVariable("STUB_RETRIED");
                 if (string.IsNullOrEmpty(retried)) {
@@ -2416,9 +2433,16 @@ namespace AutoClipper.Launcher {
                     _onWord("retry");
                 }
             } else if (json.Contains("\"event\":\"ready\"")) {
-                _onWord("continue");
+                if (_mode == "skip-close") {
+                    _done = true;
+                    Close();
+                } else {
+                    _onWord("continue");
+                }
             }
         }
+
+        public void TellApp(string intro) { }
 
         public void OpenApp(Func<string> url, string intro) {
             BeginInvoke(new Action(delegate {
@@ -2723,6 +2747,48 @@ def test_windows_setup_error_is_shown_in_the_window_and_tries_again_there(tmp_pa
         after = events[events.index(error) + 1 :]
         assert not any(event.get("intro") for event in after)
         assert "Relaunching" not in launcher_log.read_text(encoding="utf-8")
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_double_click_on_try_again_tries_once(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    env.update(STUB_UV_FAIL="always", STUB_SETUP="double")
+    proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+    try:
+        _wait_for_log(launcher_log, r'(?s)"event":"error".*"event":"error"', proc)
+        # The second click was on the first error: this one waits for its own.
+        time.sleep(2)
+        text = launcher_log.read_text(encoding="utf-8")
+        assert text.count("Setting up again from the window.") == 1
+        assert _setup_events(launcher_log)[-1]["event"] == "error"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_app_still_knows_the_welcome_was_skipped_after_closing_before_it_opened(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    proc, launcher_log = _open_for_setup(
+        tmp_path, launcher_exe, {**env, "STUB_SETUP": "skip-close"}
+    )
+    try:
+        assert proc.wait(timeout=30) == 0
+        assert (install_dir / ".venv" / ".autoclipper-stamp").exists()
+
+        # Nothing is left to set up: the app opens right away, and doesn't greet again.
+        proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+        assert (
+            _wait_for_log(launcher_log, r"Stub app window intro=(\w+)", proc).group(1) == "skipped"
+        )
+        assert "Stub setup window" not in launcher_log.read_text(encoding="utf-8")
     finally:
         proc.kill()
         proc.wait(timeout=5)

@@ -980,7 +980,11 @@ namespace AutoClipper.Launcher
                 LauncherLogic.CopyBrowserStorageOnce(browser, window);
                 Directory.CreateDirectory(Path.Combine(window, "EBWebView"));
                 Assert(!LauncherLogic.HasOpenedBefore(browser, window), "only setup was shown");
+                Assert(LauncherLogic.IntroToTell(window) == null, "the welcome isn't over");
+                File.WriteAllText(Path.Combine(window, LauncherLogic.IntroFileName), SetupLogic.IntroSkipped);
+                Assert(LauncherLogic.IntroToTell(window) == SetupLogic.IntroSkipped, "skipped, and the app never showed");
                 LauncherLogic.AppWindowOpened(window);
+                Assert(LauncherLogic.IntroToTell(window) == null, "the app knows by itself now");
                 Assert(LauncherLogic.HasOpenedBefore(browser, window), "opened in its own window");
                 Directory.Delete(window, true);
                 Directory.CreateDirectory(Path.Combine(browser, "Default"));

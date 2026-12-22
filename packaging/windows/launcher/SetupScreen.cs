@@ -20,6 +20,11 @@ namespace AutoClipper.Launcher
         /// here, or null.
         /// </summary>
         void OpenApp(Func<string> url, string intro);
+
+        /// <summary>
+        /// The same for a window that opens the app right away. Call it before the window shows.
+        /// </summary>
+        void TellApp(string intro);
     }
 
     /// <summary>
@@ -58,16 +63,7 @@ namespace AutoClipper.Launcher
             _firstSetup = firstSetup;
             _introPath = introPath;
             _log = log;
-            try
-            {
-                if (firstSetup && File.Exists(introPath))
-                {
-                    string saved = File.ReadAllText(introPath, Encoding.UTF8).Trim();
-                    _intro = saved == SetupLogic.IntroSkipped ? saved : SetupLogic.IntroSeen;
-                }
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            _intro = firstSetup ? SetupLogic.ReadIntro(introPath) : null;
         }
 
         /// <summary>The first setup's welcome: seen, skipped, or null (an update, or not over yet).</summary>
@@ -241,6 +237,8 @@ namespace AutoClipper.Launcher
         public void ShowError(
             string heading, string message, string details, string logPath, Action repair, string actionLabel)
         {
+            // A second click on the last error's button (it takes a moment to fade) isn't one on this.
+            _retry.Reset();
             _details = SetupForm.WindowsLines(details);
             _logFolder = string.IsNullOrEmpty(logPath) ? null : Path.GetDirectoryName(logPath);
             ShowingError = true;

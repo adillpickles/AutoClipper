@@ -1061,7 +1061,7 @@ namespace AutoClipper.Launcher
                 {
                     // Like the browser window, the app window signs in by opening a fresh handoff
                     // file, which posts a one-time ticket for the session cookie (#364).
-                    return host.CreateWindow(
+                    Form window = host.CreateWindow(
                         NewHandoffUrl(),
                         windowDir,
                         Path.Combine(windowDir, LauncherLogic.AppWindowPlacementFileName),
@@ -1069,6 +1069,13 @@ namespace AutoClipper.Launcher
                         delegate { return backend.HasExited || web.HasExited; },
                         Log,
                         failed);
+                    // Closed after setup and before the app showed: its welcome was still played.
+                    ISetupWindow app = window as ISetupWindow;
+                    if (app != null)
+                    {
+                        app.TellApp(LauncherLogic.IntroToTell(windowDir));
+                    }
+                    return window;
                 },
                 out failure);
         }
