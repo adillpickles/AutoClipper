@@ -159,7 +159,7 @@ buffer annotations; it must not silently filter on `train_eligible`.
 
 ## `features_<family>`
 
-One table per signal family (`features_chat`, `features_audio`, optional `features_video`), keyed by `window_id`. Definitions live in [features](../ml/features.md).
+One table per signal family (`features_chat`, `features_audio`, `features_reactions` for the app's model, optional `features_video`), keyed by `window_id`. Definitions live in [features](../ml/features.md).
 
 | Column | Type | Notes |
 |---|---|---|

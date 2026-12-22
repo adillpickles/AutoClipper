@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current (#303; the trained model's number, #47). The constants live in `autoclipper.models.explain` and `autoclipper.models.app_model`; this page explains them. |
-| **Last updated** | 2026-12-15 |
+| **Last updated** | 2026-12-22 |
 | **Related** | [Features](features.md) · [Modeling plan](modeling-plan.md) · [API contract § 4.2](../architecture/api-contract.md#42-candidate) |
 
 Every ranked candidate carries a **display score** (0–100) and three **grades**: Chat, Audio and Viewer clips. Each grade is a letter A–D, or none when the signal wasn't available, with one plain line saying why. The grades describe how strong the moment's own signals were, on a fixed scale. The rank comes from the scorer's `score` ([API contract § 4.3](../architecture/api-contract.md#43-score-rank-and-ties)), and the display score never reorders anything. What the display score measures depends on the scorer (§ 3): with the app's trained model it is the model's **overall rating** of the moment within its stream, so it follows the rank; with the `chat_loudness` fallback it is the grades' weighted points.
@@ -51,9 +51,9 @@ high = the VOD's highest window score
 display_score = round( clamp( 100 × (score − low) / (high − low), 0, 100 ) )
 ```
 
-When the user analyzed only a range, both ends come from the range's windows, so 100 is the strongest moment of that range. `score` is the candidate's model score (the 5 seeds' mean log-odds, [modeling plan](modeling-plan.md)) plus what [viewer clips](modeling-plan.md#viewer-clips-in-the-score) added; `low` and `high` include that too. The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b, and the result leaves `display_score_is_model_rating` out.
+When the user analyzed only a range, both ends come from the range's windows, so 100 is the strongest moment of that range. `score` is the candidate's model score (the share of the stream's windows it ranks above, [modeling plan § 2a](modeling-plan.md#2a-the-view-ranker-371)) plus what [viewer clips](modeling-plan.md#viewer-clips-in-the-score) added; `low` and `high` include that too. The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b, and the result leaves `display_score_is_model_rating` out.
 
-**Why this mapping.** Measured on `lightgbm_5seed`'s 200 top-10 picks from the 20 validation VODs, and on the demo VOD ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md#the-0100-number-display-decided-after-the-run-nothing-above-depends-on-it)):
+**Why this mapping.** Chosen on the first model, `lightgbm_5seed`: its 200 top-10 picks from the 20 validation VODs, and on the demo VOD ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md#the-0100-number-display-decided-after-the-run-nothing-above-depends-on-it)):
 
 | Mapping | Validation top 10s | Demo VOD top 10 (#1 … #10) |
 |---|---|---|
@@ -64,11 +64,13 @@ When the user analyzed only a range, both ends come from the range's windows, so
 
 Lower anchors bunch more: with the median or the 75th percentile as 0, the validation #10 medians are 81 and 74. The demo VOD (2941757172, 787 windows) has p90 1.61 and max 3.23, so its #2 (score 2.96) reads 83.
 
+The view ranker keeps the same mapping. On 26 streams from 10 left-out development streamers, with viewer clips counted, the median number is 100 for #1, 93 for #2 and 60 for #10 (the middle 80% of #10s: 43 to 72), much like before. On a stream nobody clipped the picks sit closer together: 100, 99, … 90, because every pick already ranks near the very top of its stream. A higher zero point would spread those but push clipped streams' #10 down to 42 or lower.
+
 What the number can't say:
 
 - **It isn't comparable across streams.** A 70 on one VOD and a 70 on another are each relative to their own stream's best moment.
-- **It isn't a chance.** The model's log-odds come from class-balanced, view-weighted training, so a probability read from them wouldn't mean much (above).
-- **The letters don't add up to it.** A moment can rate 100 with an Audio D: the model weighs 39 chat and audio features and viewer clips are added on top, while the letters grade three signals on fixed scales. The web app says so under the score in the clip's pop-up, and screen readers hear "Model rating" instead of "Score".
+- **It isn't a chance.** The model's score says how a moment ranks within its stream, not how likely it is to be good.
+- **The letters don't add up to it.** A moment can rate 100 with an Audio D: the model weighs 81 chat and audio features and viewer clips are added on top, while the letters grade three signals on fixed scales. The web app says so under the score in the clip's pop-up, and screen readers hear "Model rating" instead of "Score".
 - **Its colour uses the grade bands** (80 and up lime, 60–79 yellow, below 60 orange). On the model's scale that means "near the stream's best", "clearly above its usual good moments" and "in its top windows, but well behind the best". A top-10 pick in orange is still a top-10 pick.
 
 ### 3b. With `chat_loudness` (the fallback): the grades' weighted points

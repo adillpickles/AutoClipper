@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Current. One window scorer; model progression: baselines → logistic regression → LightGBM. Training target: independent discovery/scoring ([data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md)). Metrics and matching: [evaluation](evaluation.md). |
-| **Last updated** | 2026-12-15 |
+| **Status** | Current. One window scorer; model progression: baselines → logistic regression → LightGBM → view ranker (in the app). Training target: independent discovery/scoring ([data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md)). Metrics and matching: [evaluation](evaluation.md). |
+| **Last updated** | 2026-12-22 |
 | **Related** | [Features](features.md) · [Evaluation](evaluation.md) · [Experiments](experiments.md) · [Scores and grades](scores-and-grades.md) · [Labeling](../data/labeling.md) |
 
 ## 0. The plan in plain English
@@ -18,10 +18,10 @@
 
 1. **Baselines:** random, biggest chat spike, loudest moment, and chat + loudness combined. No training.
 2. **Logistic regression** on the Phase 1 features. Shows which signals matter.
-3. **LightGBM.** Learns combinations such as "loud *and* chat laughing".
+3. **LightGBM.** Learns combinations such as "loud *and* chat laughing". Then the **view ranker** ([§ 2a](#2a-the-view-ranker-371)), which learns which moments of a stream were watched most.
 4. **Polish:** pretrained laughter/scream/cheer detection (#63) and Whisper speech features for the shortlist (#64); plus deterministic plain-English explanations and short titles for every ranked moment derived from aggregate signals, with optional off-by-default LLM polish of the title only (#65). The scorer's ranking is final: explanations describe the ranked moments without reordering, dropping or rescoring them.
 
-**Which scorer ships.** One: whichever of the baselines, logistic regression and LightGBM scores best on validation. It scores every window, and the same scores rank the candidates.
+**Which scorer ships.** One: whichever wins the evaluation: now the view ranker. It scores every window, and the same scores rank the candidates.
 
 **Train and test.** Leave-one-streamer-out rotation over the five pilot streamers: each fold trains on 3 streamers, validates on 1 and tests on 1, and the folds rotate so every streamer is tested once. Fold 0 is the primary split. Model and threshold choices use validation only. Windows from one streamer never end up on two sides.
 
@@ -57,15 +57,27 @@ Start with the baselines and a simple trained model. Add complexity only for a m
 | Baselines | Random, chat spike, loudness, chat + loudness ([evaluation § 2](evaluation.md#2-baselines)) | References on the same population and budget |
 | Logistic regression | On standardized features | Sanity check. Coefficients show which signals matter. |
 | LightGBM | Gradient-boosted trees (`LGBMClassifier`) on the same window labels and weights | Strong tabular default. Handles non-linearity and missing values. |
+| View ranker | LightGBM LambdaRank on how viewed each moment was, trained on 36 streamers (§ 2a) | The app's model |
 | Stretch features | Pretrained audio events and Whisper speech features on the shortlist; video features | Measured as ablations on the chosen scorer. Speech features: no clear difference ([exp-010](../../experiments/exp-010-speech-features/README.md)), so they don't change the ranking |
 
 The app's scorer is chosen by [evaluation § 3a](evaluation.md#3a-choosing-the-apps-scorer-346-47): top-clip recall@10 on all four non-test streamers against the shipped rules, then its product checks, even if the answer is a baseline. Include genuine trained-ML work and meaningful signal ablations either way.
 
-**Decision (#47):** the app switches to untuned LightGBM, averaged over 5 seeds. [exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md), pre-registered, measured that average on the same 20 validation VODs: 44.6% top-clip recall@10 against the shipped rules' 25.8% (+18.8 points, 95% interval +4.8 to +31.8, better on 4 of 4 streamers). The #192 ranking rules lowered it by 2.7 points, so the model ranks without them.
+**The first model** (`lightgbm-v1`, #47) was untuned LightGBM averaged over 5 seeds, trained on 4 big streamers. It won validation ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md)) but beat the rules neither on the reserved test streamer ([exp-009](../../experiments/exp-009-held-out-test/README.md), #49) nor on 10 new ones ([exp-012](../../experiments/exp-012-better-ranking/README.md)).
 
-**Not proven better on new streamers.** Those 20 VODs are also the ones the model was chosen on. The one-time test on the reserved streamer ([exp-009](../../experiments/exp-009-held-out-test/README.md), #49) did not repeat the gain: the fallback rules found more of the biggest clips there. Treat the model as a scorer that won validation, not as a measured improvement on streamers it hasn't seen.
+### 2a. The view ranker (#371)
 
-**The shipped model** (`lightgbm-v1`): `scripts/build_app_model.py` trains the 5 seeds (0–4) with `train_on_validation` on all 4 non-test streamers of dataset v1 (the test streamer is still never read), averages their log-odds with `EnsembleScorer` (`autoclipper.models.ensemble`), and writes a deterministic ZIP with `MODEL_CARD.md`, `build.json` and `app.json`. It refuses a dirty checkout and checks the dataset manifest's hash. The app downloads that ZIP from a GitHub release, verifies a pinned SHA-256 and falls back to `chat_loudness` plus the ranking rules whenever it can't use it (`autoclipper.models.app_model`, [setup](../development/setup.md#the-apps-scorer)). Its 0–100 number is the model's rating within the VOD ([scores and grades § 3a](scores-and-grades.md#3a-with-the-trained-model-the-models-rating-within-the-stream)). The model card lists its limits: five big English-speaking streamers only, noisy labels, an English chat lexicon.
+The app's model, `view-ranker-v1`. [exp-012](../../experiments/exp-012-better-ranking/README.md) fixed its settings, how to choose and when it counts as better before scoring it, once, on 10 streamers nobody had used: 34.2% top-clip recall@10 against the rules' 25.3% (+8.8 points, 95% interval −4.0 to +21.7, better on 6 streamers, worse on 3). That beats the rules by the written test, but ten streamers is few.
+
+- **Goal.** Each window gets a grade from 0 (nobody clipped it) to 4 (one of the stream's most-viewed moments) (`autoclipper.labels.view_grades`). LightGBM LambdaRank learns to put a stream's high grades above its other windows, instead of telling clipped from not clipped.
+- **Data.** 116 VODs from 36 streamers with 20 to 5,000+ live viewers; 63 have audio.
+- **Quiet chat.** Every VOD is also seen once with only 20%, 5% or 0% of its chatters, so the model learns to cope with less chat.
+- **Inputs.** 81 chat, [reaction](features.md#reaction-features-features_reactions-371) and audio features. Raw rates and loudness levels are left out because they mean something else on every channel.
+- **Score.** Five copies with different seeds each rank the stream's windows. The score is the average share of windows a window ranks above, 0 to 1. The #192 rules aren't applied: mixing the rules' ranking in did worse on the development streamers. [Viewer clips](#viewer-clips-in-the-score) are added afterwards, so the score can pass 1.
+- **Limits.** With no chat left, and on the three mid-size test channels, the rules did better. Laughter, hype and shock come from an English word list. The app uses the rules when a VOD has no chat replay or no audio.
+
+**Shipping it.** `scripts/build_app_model.py` trains it with the experiment's own code on all development streamers and writes a deterministic ZIP with `MODEL_CARD.md`, `build.json` and `app.json`. It refuses a dirty checkout. The app downloads that ZIP from a GitHub release, verifies a pinned SHA-256 and falls back to `chat_loudness` plus the ranking rules whenever it can't use it (`autoclipper.models.app_model`, [setup](../development/setup.md#the-apps-scorer)). Its 0–100 number is the model's rating within the VOD ([scores and grades § 3a](scores-and-grades.md#3a-with-the-trained-model-the-models-rating-within-the-stream)). The scorer is `autoclipper.models.ranker.ViewRankScorer`.
+
+### 2b. Training runs
 
 **Implementation:** `autoclipper train --config <yaml>` (`autoclipper.models.train`, scorers in `autoclipper.models.trained`) trains `logreg` or `lightgbm` on one saved fold and writes `artifacts/models/<run_id>/` ([experiments](experiments.md)). Choices the plan leaves open:
 
