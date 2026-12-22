@@ -3,8 +3,8 @@
 // "Under the hood" on `/how-it-works` (#354), collapsed by default: the math view. What ranked the
 // stream shown, then its math: the app's model as formulas with clip 1's saved score, or, for a
 // stream the chat + loudness fallback ranked, clip 1's piece step by step with its real numbers.
-// Then what the model learned from, and one table and plot comparing the scorers on streams
-// they never trained on, with the final test's outcome in words. The main page stays the plain,
+// Then what the model learned from, and one table and plot comparing the scorers on streamers
+// none of them had seen. The main page stays the plain,
 // visual view. The numbers live in `@/lib/how-it-works-data` (from `experiments/`).
 
 import { useId, useState, type ReactNode } from "react";
@@ -15,12 +15,10 @@ import { ChevronDownIcon } from "@/components/ui/icons";
 import { scoresAddUpSignals, type Explanation } from "@/lib/how-it-works";
 import {
   MODEL_ROWS,
-  MODEL_RUNS,
-  MODEL_SIGNALS,
-  MODEL_TREES,
   STRONGEST_SIGNALS,
   wholePercent,
   type Estimate,
+  type ModelFacts,
 } from "@/lib/how-it-works-data";
 import {
   fixed,
@@ -180,12 +178,15 @@ function rankedWith(e: Explanation): string {
 
 /** How the app's model turns a piece's signals into a score, with clip 1's saved score. */
 function ModelMath({
+  model,
   score,
   math,
 }: {
+  model: ModelFacts;
   score: number | null;
   math: PieceMath | null;
 }) {
+  const { signals, trees, runs, scoreIsShare } = model;
   return (
     <div
       className="flex flex-col gap-3 rounded-large bg-surface-panel p-4 sm:p-5"
@@ -195,14 +196,16 @@ function ModelMath({
         How the model scores a piece
       </p>
       <div className="flex flex-col">
-        <Row label="Signals" formula={`${MODEL_SIGNALS} numbers per piece`}>
+        <Row label="Signals" formula={`${signals} numbers per piece`}>
           <span className="font-sans">
-            chat speed, laughing, emotes, loudness, its swing…
+            {scoreIsShare
+              ? "who is chatting, laughing, capitals, loudness…"
+              : "chat speed, laughing, emotes, loudness, its swing…"}
           </span>
         </Row>
         <Row
           label="One model"
-          formula={`m = tree₁ + tree₂ + … + tree${subscript(MODEL_TREES)}`}
+          formula={`m = tree₁ + tree₂ + … + tree${subscript(trees)}`}
         >
           <span className="font-sans">
             each tree asks a few yes/no questions
@@ -210,18 +213,22 @@ function ModelMath({
         </Row>
         <Row
           label="Score"
-          formula={`score = (m₁ + … + m${subscript(MODEL_RUNS)}) ÷ ${MODEL_RUNS}`}
+          formula={
+            scoreIsShare
+              ? `share of the stream’s pieces it beats, averaged over ${runs} models`
+              : `score = (m₁ + … + m${subscript(runs)}) ÷ ${runs}`
+          }
         >
           {score !== null ? (
             <span>clip 1 = {fixed(score)}</span>
           ) : (
-            <span className="font-sans">{MODEL_RUNS} runs averaged</span>
+            <span className="font-sans">{runs} runs averaged</span>
           )}
         </Row>
         <ClipsRow math={math} />
       </div>
       <p className="text-2xs text-ink-tertiary">
-        No rules on top: they made the model slightly worse.
+        No rules on top: with them it found fewer of the biggest clips.
       </p>
     </div>
   );
@@ -242,20 +249,21 @@ function ModelCard() {
       data-testid="model-card"
     >
       <p className="text-label font-semibold text-ink-primary">
-        What the model learned from
+        What the app’s model learned from
       </p>
       <dl className="grid gap-3 text-sm sm:grid-cols-3">
         <div className="flex flex-col gap-1">
           <dt className="font-medium text-ink-primary">Examples</dt>
           <dd className="text-ink-secondary">
-            Pieces viewers clipped count as good. Not every great moment gets
-            clipped, so the examples are noisy.
+            The more a clip was watched, the higher its moment should rank. Not
+            every great moment gets clipped, so the examples are noisy.
           </dd>
         </div>
         <div className="flex flex-col gap-1">
           <dt className="font-medium text-ink-primary">Streams</dt>
           <dd className="text-ink-secondary">
-            Streams from 4 big streamers. A 5th was kept out for the final test.
+            116 streams from 36 big and small streamers. 10 more were kept out
+            for the test below.
           </dd>
         </div>
         <div className="flex flex-col gap-1">
@@ -400,7 +408,9 @@ export function UnderTheHood({
             {rankedWith(explanation)}.
           </p>
         )}
-        {trained && <ModelMath score={modelScore} math={math} />}
+        {explanation?.model && (
+          <ModelMath model={explanation.model} score={modelScore} math={math} />
+        )}
         {walk && explanation && <Walkthrough e={explanation} math={walk} />}
         {replayed && (
           <p
@@ -439,8 +449,8 @@ export function UnderTheHood({
 
         <div className="flex flex-col gap-4 rounded-large bg-surface-panel p-4 sm:p-5">
           <p className="text-2xs text-ink-secondary" data-testid="table-scope">
-            20 streams from 4 streamers, each scored by models that never saw
-            that streamer.
+            30 streams from 10 big and small streamers no model had seen. How
+            many of each stream’s 5 most-watched clips the top 10 found.
           </p>
           <table className="w-full text-left" data-testid="model-table">
             <colgroup>
@@ -457,10 +467,10 @@ export function UnderTheHood({
                   Scorer
                 </th>
                 <th scope="col" className="pb-2 text-right font-medium">
-                  Top-10 picks viewers also clipped
+                  Biggest clips found
                 </th>
                 <th scope="col" className="pb-2 pl-3 text-right font-medium">
-                  Biggest clips found
+                  With a quiet chat
                 </th>
               </tr>
             </thead>
@@ -484,40 +494,22 @@ export function UnderTheHood({
                     )}
                   </th>
                   <td className="py-2.5 align-top">
-                    <Value estimate={row.hitRate} />
+                    <Value estimate={row.topClips} />
                   </td>
                   <td className="py-2.5 pl-3 align-top">
-                    <Value estimate={row.topClips} />
+                    <Value estimate={row.quietChat} />
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <dl className="grid gap-2 text-2xs text-ink-secondary sm:grid-cols-2">
-            <div>
-              <dt className="font-medium text-ink-primary">
-                Top-10 picks viewers also clipped
-              </dt>
-              <dd>Share of picks viewers clipped too.</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-ink-primary">
-                Biggest clips found
-              </dt>
-              <dd>Share of the 5 most-watched clips found.</dd>
-            </div>
-          </dl>
-          <p className="text-2xs text-ink-secondary" data-testid="table-gap">
-            Even random picks often match, so biggest clips shows the real gap.
+          <p className="text-2xs text-ink-secondary" data-testid="quiet-chat">
+            Quiet chat: the same streams with only 1 in 20 chatters left.
           </p>
           <RangePlot />
-          <p className="text-sm text-ink-secondary" data-testid="model-why">
-            The model led on all 4 streamers, but it was picked on these same
-            streams, and one streamer gave much of its lead.
-          </p>
           <p className="text-sm text-ink-primary" data-testid="held-out">
-            In the final test, on the 5th streamer, the fallback found more of
-            the biggest clips than the model. So the model isn’t proven better.
+            The model beat the fallback on 6 of the 10 streamers and lost on 3.
+            That’s a small test, so the real gap could be smaller, or none.
           </p>
         </div>
       </div>

@@ -28,6 +28,7 @@ import {
   markerRows,
   scoreWords,
   seriesPath,
+  shareHeight,
   xOf,
   type ClipPick,
   type DrawnMarker,
@@ -35,7 +36,6 @@ import {
   type Span,
   scoresAddUpSignals,
 } from "@/lib/how-it-works";
-import { MODEL_SIGNALS } from "@/lib/how-it-works-data";
 import {
   fixed,
   hasSignals,
@@ -142,9 +142,9 @@ function scoreLine(e: Explanation): string {
     chat: ["chat", "chat jumps above", "chat speed"],
     voice: ["voice", "the voice gets louder than", "voice loudness"],
   }[e.scoredFrom];
-  if (e.trainedModel) {
+  if (e.model) {
     return e.scoredFrom === "chat_and_voice"
-      ? `A trained model scores each piece from ${MODEL_SIGNALS} chat and voice signals.`
+      ? `A trained model scores each piece from ${e.model.signals} chat and voice signals.`
       : `A trained model scores each piece from its ${what[0]}.`;
   }
   return e.pieces
@@ -196,8 +196,14 @@ export function StreamExample({
   );
 
   // The score axis: zero sits where the visible scores put it.
+  const scoreIsShare = e.model?.scoreIsShare ?? false;
   const scale = useMemo(() => {
     const scores = visiblePieces?.map((p) => p.score) ?? [];
+    if (scoreIsShare) {
+      const top = Math.max(1, ...scores);
+      const y = (s: number) => 100 - shareHeight(s, top) * (100 - TOP);
+      return { zeroY: 100, y };
+    }
     const max = Math.max(1, ...scores);
     const min = Math.min(0, ...scores);
     const zeroY = min < 0 ? TOP + (100 - TOP) * ZERO_AT : 100;
@@ -206,7 +212,7 @@ export function StreamExample({
         ? zeroY - (s / max) * (zeroY - TOP)
         : zeroY + (s / min) * (100 - zeroY);
     return { zeroY, y };
-  }, [visiblePieces]);
+  }, [visiblePieces, scoreIsShare]);
 
   // Number markers that would overlap stack into rows.
   const clampX = (raw: number) =>

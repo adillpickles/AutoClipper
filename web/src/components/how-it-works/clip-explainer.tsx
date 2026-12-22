@@ -12,6 +12,7 @@ import { formatTime } from "@/lib/format";
 import {
   pickWhy,
   scoresAddUpSignals,
+  shareWords,
   type ClipPick,
   type Explanation,
 } from "@/lib/how-it-works";
@@ -39,10 +40,20 @@ function capital(text: string): string {
 }
 
 /** The picks' scores as bars, best first, with this clip's bar lit. */
-function Ladder({ picks, rank }: { picks: readonly ClipPick[]; rank: number }) {
+function Ladder({
+  picks,
+  rank,
+  fromLowest,
+}: {
+  picks: readonly ClipPick[];
+  rank: number;
+  /** Start the bars at the lowest clip instead of 0, for scores that are all close to 1. */
+  fromLowest: boolean;
+}) {
   const ladder = scoreLadder(picks);
   const max = Math.max(...ladder.map((l) => l.score));
-  const min = Math.min(0, ...ladder.map((l) => l.score));
+  const lowest = Math.min(...ladder.map((l) => l.score));
+  const min = fromLowest ? lowest : Math.min(0, lowest);
   const height = (s: number) =>
     max > min ? 12 + ((s - min) / (max - min)) * 36 : 48;
   return (
@@ -84,6 +95,8 @@ function scoreLine(
     return `How often YouTube viewers replayed it: ${fixed(pick.rankScore)} (1 is the most replayed part).`;
   if (e.scoredFrom === "no_signals")
     return "No chat or audio was available; listed in stream order from viewer clips.";
+  if (e.model?.scoreIsShare && math)
+    return `A trained model put it above ${shareWords(math.base)} of the stream.`;
   if (e.trainedModel)
     return `A trained model scored it ${fixed(math?.base ?? pick.rankScore)}.`;
   return `It scored ${fixed(pick.rankScore)}.`;
@@ -151,7 +164,13 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
   steps.push({
     key: "rank",
     title: rankLine(pick.rank, e.scoredFrom),
-    body: <Ladder picks={e.picks} rank={pick.rank} />,
+    body: (
+      <Ladder
+        picks={e.picks}
+        rank={pick.rank}
+        fromLowest={e.model?.scoreIsShare ?? false}
+      />
+    ),
   });
   return steps;
 }

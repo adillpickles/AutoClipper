@@ -10,6 +10,7 @@ import type {
   CandidateSource,
   WindowScores,
 } from "@/lib/api/types";
+import { modelFacts, type ModelFacts } from "./how-it-works-data";
 import {
   dbOf,
   hasSignals,
@@ -112,6 +113,8 @@ export interface Explanation {
   scoredFrom: ScoredFrom;
   /** The scores came from a trained model rather than a simple rule. */
   trainedModel: boolean;
+  /** The trained model that ranked it, `null` for a simple rule. */
+  model: ModelFacts | null;
   /** The result's saved score trace, for the step-by-step math; `null` on older results. */
   trace: WindowScores | null;
 }
@@ -306,6 +309,10 @@ export function explain(result: AnalysisResult): Explanation {
     minGapS: result.window_scores?.min_gap_s ?? 60,
     scoredFrom: scoredFrom(result, chatRaw !== null, loudRaw !== null),
     trainedModel: result.scorer?.kind === "trained_model",
+    model:
+      result.scorer?.kind === "trained_model"
+        ? modelFacts(result.scorer.name)
+        : null,
     trace: pieces ? (result.window_scores ?? null) : null,
   };
 }
@@ -389,6 +396,22 @@ export function defaultStretch(
   }
   const fallback = clamp(top.startS - 30);
   return best?.span ?? { startS: fallback, endS: fallback + lengthS };
+}
+
+/**
+ * How tall a score that says what share of the stream a piece beats is drawn, 0 to 1. Those
+ * scores are spread evenly, so drawn as they are every other piece would look tall: only the
+ * better half gets a bar, and the best ones stand out. The order never changes.
+ */
+export function shareHeight(score: number, max: number): number {
+  if (score <= 0.5 || max <= 0.5) return 0;
+  return ((score - 0.5) / (max - 0.5)) ** 3;
+}
+
+/** "99.4%": the share of the stream's pieces a piece beats, never rounded up to 100%. */
+export function shareWords(share: number): string {
+  const percent = Math.floor(Math.min(Math.max(share, 0), 0.999) * 1000) / 10;
+  return `${percent}%`;
 }
 
 /** Plain words for a piece's score (a z-score or sum of two z-scores). */
