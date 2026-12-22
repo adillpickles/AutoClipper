@@ -15,6 +15,7 @@
 *.mp4  binary
 *.webm binary
 *.ico  binary
+*.icns binary
 *.pdf  binary
 *.parquet binary
 

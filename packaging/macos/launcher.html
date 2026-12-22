@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <!-- What AutoClipper.app's window shows while it starts and when something stops it. The window
+       calls show() with each event from mac_launcher.py; buttons send a word back to it. -->
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>AutoClipper</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        display: grid;
+        min-height: 100vh;
+        margin: 0;
+        place-items: center;
+        background: #0e0e10;
+        color: #fafafa;
+        font:
+          15px/1.5 -apple-system,
+          system-ui,
+          sans-serif;
+        -webkit-user-select: none;
+        user-select: none;
+        cursor: default;
+      }
+      main {
+        box-sizing: border-box;
+        width: min(480px, 100%);
+        padding: 24px;
+      }
+      svg {
+        display: block;
+        width: 48px;
+        margin-bottom: 20px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 22px;
+        font-weight: 600;
+        line-height: 1.3;
+      }
+      p {
+        min-height: 1.5em;
+        margin: 0;
+        color: #b4b4bd;
+      }
+      #message {
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      #bar {
+        height: 6px;
+        margin-top: 16px;
+        overflow: hidden;
+        border-radius: 3px;
+        background: #232327;
+      }
+      #fill {
+        width: 0;
+        height: 100%;
+        border-radius: 3px;
+        background: #a78bfa;
+        transition: width 0.4s;
+      }
+      #buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 20px;
+      }
+      button {
+        padding: 8px 14px;
+        border: 0;
+        border-radius: 8px;
+        background: #232327;
+        color: #fafafa;
+        font: inherit;
+      }
+      button:hover {
+        background: #2e2e34;
+      }
+      button:focus-visible {
+        outline: 2px solid #a78bfa;
+        outline-offset: 2px;
+      }
+      #action {
+        background: #a78bfa;
+        color: #0e0e10;
+        font-weight: 600;
+      }
+      #action:hover {
+        background: #b9a3fb;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#a78bfa" />
+        <rect x="7" y="15" width="4" height="10" rx="2" fill="#0e0e10" opacity=".55" />
+        <rect x="14" y="7" width="4" height="18" rx="2" fill="#0e0e10" />
+        <rect x="21" y="12" width="4" height="13" rx="2" fill="#0e0e10" opacity=".55" />
+      </svg>
+      <h1 id="heading">Starting AutoClipper...</h1>
+      <p id="message" role="status"></p>
+      <div id="bar" role="progressbar" aria-labelledby="heading" aria-valuemin="0" aria-valuemax="100">
+        <div id="fill"></div>
+      </div>
+      <div id="buttons" hidden>
+        <button id="action" type="button"></button>
+        <button id="copy" type="button">Copy details</button>
+        <button id="logs" type="button">Open logs</button>
+      </div>
+    </main>
+    <script>
+      const byId = (id) => document.getElementById(id);
+      const send = (word) => window.webkit.messageHandlers.launcher.postMessage(word);
+      let action = "retry";
+
+      function show(event) {
+        const failed = event.event === "error";
+        byId("heading").textContent = event.heading;
+        byId("message").textContent = failed ? event.message : event.status;
+        byId("bar").hidden = failed;
+        byId("buttons").hidden = !failed;
+        byId("copy").textContent = "Copy details";
+        if (failed) {
+          action = event.action;
+          byId("action").textContent = action === "repair" ? "Repair" : "Try again";
+        } else {
+          byId("fill").style.width = `${event.percent}%`;
+          byId("bar").setAttribute("aria-valuenow", event.percent);
+        }
+      }
+
+      byId("action").addEventListener("click", () => {
+        byId("buttons").hidden = true;
+        send(action);
+      });
+      byId("copy").addEventListener("click", () => {
+        send("copy");
+        byId("copy").textContent = "Copied";
+      });
+      byId("logs").addEventListener("click", () => send("logs"));
+    </script>
+  </body>
+</html>
