@@ -240,6 +240,28 @@ def test_no_connection_says_so_and_try_again_finishes(mac: Mac) -> None:
     assert mac.wait_for("ready")["event"] == "ready"
 
 
+def test_a_dropped_connection_never_shows_less_downloaded(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = mac.paths.resources / "app"
+    (app / "setup-size.txt").write_text(f"download_bytes={100 * 1024**2}\n")
+    unpacked = 3 * 1024**2  # What a downloaded MB takes in uv's cache.
+    cache_sizes = iter([0, 60 * unpacked])
+
+    def folder_bytes(folder: Path) -> int:
+        # Empty, then 60 MB in, then 20 MB: uv throws away the files the dropped connection cut.
+        return next(cache_sizes, 20 * unpacked) if folder == mac.paths.uv_cache else 0
+
+    monkeypatch.setattr(mac_launcher, "folder_bytes", folder_bytes)
+    mac.plan("error: Failed to fetch https://pypi.org: dns error", "ok")
+    mac.launcher.start()
+    mac.wait_until_ready()
+
+    shown = [e["status"] for e in mac.events if "Downloading" in e.get("status", "")]
+    assert len(mac.runs) == 2
+    assert {status.partition(": ")[2] for status in shown} == {"60 of 100 MB"}
+
+
 def test_a_broken_install_is_downloaded_again_by_itself(mac: Mac) -> None:
     mac.plan("error: Failed to install: lightgbm.whl is corrupt")
     old_download = mac.paths.uv_cache / "damaged"

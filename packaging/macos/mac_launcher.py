@@ -891,18 +891,21 @@ class Launcher:
         before = folder_bytes(cache)
         started = time.monotonic()
         installing = threading.Event()
+        most = 0.0
 
         def watch(line: str) -> None:
             if re.match(r"\s*(Prepared|Installed)\s+\d+\s+package", line):
                 installing.set()
 
         def show_download() -> None:
+            nonlocal most
             if installing.is_set():
                 self._progress(heading, "Installing AutoClipper's components...", 80)
                 return
             grown = (folder_bytes(cache) - before) / UNPACKED_BYTES_PER_DOWNLOADED_BYTE
             # Hold the last 1% back until uv says the downloads finished.
-            share = min(0.99, max(0.0, grown / download))
+            # uv drops half a file when the connection does; what's shown never goes back.
+            most = share = min(0.99, max(most, grown / download))
             total = round(download / 1024**2)
             status = f"Downloading AutoClipper's components: {int(share * total)} of {total} MB"
             self._progress(heading, status, 10 + int(share * 65))
