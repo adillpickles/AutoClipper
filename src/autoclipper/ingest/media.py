@@ -107,6 +107,9 @@ YOUTUBE_AUDIO_FORMAT_SELECTOR: Final = "bestaudio[ext=m4a]/bestaudio"
 NETWORK_RETRIES: Final = 10
 MAX_RETRY_SLEEP_S: Final = 30.0
 
+# How many of a Twitch VOD's fragments download at once.
+TWITCH_CONCURRENT_FRAGMENTS: Final = 8
+
 # A finished download that plays for longer or shorter than the duration the source reports
 # (Twitch: whole seconds from the VOD's metadata), by more than the larger of these, is treated
 # as damaged, e.g. audio duplicated by a broken resume. Not yet measured on real Twitch VODs;
@@ -705,7 +708,7 @@ class ProgressThrottle:
     A fraction is passed on when it has risen by `step` since the last one passed on, or
     `interval_s` has gone by; 1.0 always is. Fractions that don't rise are dropped. An exception
     `report` raises is logged once and turns reporting off: progress is a nicety, and it must
-    never fail the download it describes.
+    never fail the download it describes. Threads may share it: reports go out one at a time.
     """
 
     def __init__(
@@ -722,9 +725,14 @@ class ProgressThrottle:
         self._clock = clock
         self._last: float | None = None
         self._last_at = 0.0
+        self._lock = threading.Lock()
 
     def __call__(self, fraction: float) -> None:
         """Pass `fraction` on if it's due."""
+        with self._lock:
+            self._pass_on(fraction)
+
+    def _pass_on(self, fraction: float) -> None:
         if self._report is None or not math.isfinite(fraction):
             return
         fraction = min(max(fraction, 0.0), 1.0)
@@ -804,6 +812,8 @@ def ytdlp_options(request: DownloadRequest) -> dict[str, object]:
         "nopart": False,
         "retries": NETWORK_RETRIES,
         "fragment_retries": NETWORK_RETRIES,
+        # Made safe to stop and resume by `autoclipper.ingest.hls`.
+        "concurrent_fragment_downloads": 1 if youtube else TWITCH_CONCURRENT_FRAGMENTS,
         # Fail instead of silently leaving a gap in the audio when a fragment can't be fetched.
         "skip_unavailable_fragments": False,
         "retry_sleep_functions": {
@@ -946,8 +956,10 @@ class YtDlpDownloader:
 
 
 def _extract(request: DownloadRequest, options: dict[str, object]) -> object:
-    import yt_dlp  # Deferred: importing yt-dlp takes about a second.
+    # Deferred: importing yt-dlp takes about a second.
     from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+
+    from autoclipper.ingest.hls import HlsYoutubeDL
 
     # yt-dlp's HLS downloader checks whether FFmpeg is installed by running `ffmpeg -bsfs` and
     # `ffprobe -bsfs` (no timeout). That check ignores the `ffmpeg_location` option (a "Fixme" in
@@ -958,7 +970,7 @@ def _extract(request: DownloadRequest, options: dict[str, object]) -> object:
     # The ignore: Pyright's bundled yt-dlp stubs (typeshed, 2026.3.17) type params as a
     # TypedDict that disagrees with yt-dlp's docs and source (e.g. `retry_sleep_functions`
     # keys 'http'/'extractor', float delays; a logger needing stdout/stderr methods).
-    with yt_dlp.YoutubeDL(options) as ydl:  # pyright: ignore[reportArgumentType]
+    with HlsYoutubeDL(options) as ydl:  # pyright: ignore[reportArgumentType]
         return ydl.extract_info(request.url, download=True)
 
 

@@ -57,6 +57,7 @@ from autoclipper.ingest import media as media_module
 from autoclipper.ingest.media import (
     AUDIO_FORMAT_SELECTOR,
     MAX_RETRY_SLEEP_S,
+    TWITCH_CONCURRENT_FRAGMENTS,
     AudioDownloadError,
     ByteDamage,
     DownloadedMedia,
@@ -561,6 +562,14 @@ def test_ytdlp_options_resume_retry_and_never_skip_fragments(tmp_path: Path) -> 
     sleep_functions = options["retry_sleep_functions"]
     assert isinstance(sleep_functions, dict)
     assert [sleep_functions["fragment"](n) for n in (0, 1, 3, 20)] == [1, 2, 8, MAX_RETRY_SLEEP_S]
+
+
+def test_only_twitch_downloads_fetch_several_fragments_at_once(tmp_path: Path) -> None:
+    def at_once(url: str) -> object:
+        return ytdlp_options(DownloadRequest(url, tmp_path, STEM))["concurrent_fragment_downloads"]
+
+    assert at_once(vod_url(VIDEO_ID)) == TWITCH_CONCURRENT_FRAGMENTS
+    assert at_once(vod_url("yt-dQw4w9WgXcQ")) == 1
 
 
 def test_ytdlp_options_download_audio_only_without_ffmpeg(tmp_path: Path) -> None:
@@ -2405,6 +2414,27 @@ def test_progress_is_throttled_rises_only_and_always_ends_at_one() -> None:
     throttle(1.0)  # the end always gets through
 
     assert seen == [0.0, 0.02, 0.022, 1.0]
+
+
+def test_progress_from_several_threads_never_goes_backwards() -> None:
+    seen: list[float] = []
+    reporting, passed = threading.Event(), threading.Event()
+
+    def report(fraction: float) -> None:
+        if fraction == 0.5:  # another thread's higher fraction comes in meanwhile
+            reporting.set()
+            passed.wait(0.3)
+        seen.append(fraction)
+
+    throttle = ProgressThrottle(report, interval_s=0.0, step=0.0)
+    slow = Thread(target=throttle, args=(0.5,))
+    slow.start()
+    assert reporting.wait(10)
+    throttle(0.6)
+    passed.set()
+    slow.join(10)
+
+    assert seen == [0.5, 0.6]
 
 
 def test_a_failing_progress_report_stops_the_reports_not_the_download(
