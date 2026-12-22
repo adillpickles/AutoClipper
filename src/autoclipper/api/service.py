@@ -298,7 +298,9 @@ _RENDER_STOP: Final = (-1, -1, None)
 """Put on the render queue by `close()`, once per worker; sorts before any work."""
 # How long `close()` waits, in all, for the workers to finish the work in hand.
 _CLOSE_TIMEOUT_S: Final = 5.0
-# Between two saved results read in the background after a start, so requests come first.
+# The background read of saved results starts once the app's first page has had its answers, and
+# pauses between two files, so requests come first.
+_READ_AHEAD_DELAY_S: Final = 3.0
 _READ_AHEAD_PAUSE_S: Final = 0.01
 
 
@@ -1216,7 +1218,7 @@ class MockService:
             ("fetch", self._run_fetches),
             # Copies get their own worker so a long copy never holds up the next render.
             ("copy", self._run_copies),
-            ("read-ahead", self._read_results_ahead),
+            ("read-ahead", functools.partial(self._read_results_ahead, _READ_AHEAD_DELAY_S)),
         )
         for name, target in workers:
             thread = threading.Thread(target=target, name=f"autoclipper-{name}", daemon=True)
@@ -1430,12 +1432,14 @@ class MockService:
 
         self._next_seq = max_seq
 
-    def _read_results_ahead(self) -> None:
+    def _read_results_ahead(self, delay_s: float = 0.0) -> None:
         """Read the saved results nothing has needed yet, newest first, in the background.
 
         Each file is read without the service lock, so requests never wait for this. A result
         that was loaded, replaced or deleted meanwhile is left alone.
         """
+        if self._closing.wait(delay_s):
+            return
         with self._lock:
             done = [rec for rec in self._jobs.values() if rec.state == "done"]
         for record in sorted(done, key=_job_sort_key, reverse=True):
