@@ -33,7 +33,7 @@ An app you built yourself opens without a warning. One you downloaded or got by 
 6. Results > **Timeline**: the Twitch player plays. Full screen works on a clip.
 7. A Twitch link opens in your normal browser, not in the app.
 8. Open AutoClipper again while it's open: the same window comes to the front.
-9. Press Cmd+Q. After 10 seconds, `pgrep -fl AutoClipper` prints nothing.
+9. Press Cmd+Q. After 10 seconds, `pgrep -fl 'AutoClipper|next-server'` prints nothing.
 10. Open it again: it's ready in a few seconds, without a download.
 
 ## 4. When something fails
@@ -46,7 +46,7 @@ Most likely first:
 |---|---|
 | `swiftc` errors while building | The Swift was only checked against stand-ins for Apple's frameworks. Fix the line it names in `packaging/macos/AutoClipperApp.swift`, commit and build again. |
 | `this SDK is not supported by the compiler` | The Command Line Tools are half updated. Run `sudo rm -rf /Library/Developer/CommandLineTools`, then `xcode-select --install`. |
-| "The components didn't load" with `libomp.dylib` in `setup.log` | LightGBM can't find OpenMP. `python_environment` in `mac_launcher.py` points macOS at scikit-learn's copy. To confirm: `brew install libomp`, then **Try again**. If that helps, the path is what's wrong. |
+| "The components didn't load" with `libomp.dylib` in `setup.log` | LightGBM can't find OpenMP. `python_environment` in `mac_launcher.py` points macOS at scikit-learn's copy, `runtime/venv/lib/python3.12/site-packages/sklearn/.dylibs/libomp.dylib` in the app's data folder. Check that the file is there, and look for the paths macOS tried in `setup.log`. |
 | `OMP: Error #15` on an Intel Mac | Two OpenMP libraries loaded. See `share_openmp` in `mac_launcher.py`. |
 | The window stays black after the progress bar | The sign-in or plain HTTP was blocked. Start it with `AUTOCLIPPER_WINDOW=devtools dist/AutoClipper.app/Contents/MacOS/AutoClipper`, then use Safari's **Develop** menu (turn it on in Safari's Advanced settings) and read the console. |
 | "python3.12 can't be opened", or "is damaged and can't be opened" | macOS marked a downloaded copy. Run the `xattr` line in the [user guide](../user/mac-app.md#if-macos-wont-open-it). |

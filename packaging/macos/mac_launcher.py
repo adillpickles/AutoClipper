@@ -368,12 +368,13 @@ def python_environment(paths: Paths, environ: Mapping[str, str]) -> dict[str, st
     """The environment AutoClipper's Python needs.
 
     LightGBM's Mac package expects Homebrew's ``libomp.dylib``. Scikit-learn brings the same
-    library, so point macOS' loader at that one.
+    library, so point macOS' loader at that one. Not with ``DYLD_FALLBACK_LIBRARY_PATH``: a Mac
+    that has Homebrew's would then load both, and two in one process make it stop.
     """
     return clean_environment(environ) | {
         "PYTHONUTF8": "1",
         "PYTHONUNBUFFERED": "1",
-        "DYLD_FALLBACK_LIBRARY_PATH": f"{openmp_folder(paths.venv)}:/usr/local/lib:/usr/lib",
+        "DYLD_LIBRARY_PATH": str(openmp_folder(paths.venv)),
     }
 
 
@@ -666,8 +667,10 @@ class ChildProcess:
         assert self._process.stdout is not None
         for line in self._process.stdout:
             self._tail.append(line.rstrip())
-            self._log.write(line)
-            self._log.flush()
+            # A start that is cut short closes the log before this program has ended.
+            with contextlib.suppress(ValueError):
+                self._log.write(line)
+                self._log.flush()
             if self._on_line is not None:
                 self._on_line(line)
 
@@ -1232,20 +1235,22 @@ def run(launcher: Launcher, data: Path, commands: Iterable[str]) -> None:
     while True:
         try:
             with only_one(data):
-                launcher.start()
-                for line in lines:
-                    command = line.strip()
-                    if command == "quit":
-                        break
-                    if command in actions:
-                        actions[command]()
+                try:
+                    launcher.start()
+                    for line in lines:
+                        command = line.strip()
+                        if command == "quit":
+                            break
+                        if command in actions:
+                            actions[command]()
+                finally:
+                    # Before the lock goes: the next AutoClipper must not meet these servers.
+                    launcher.stop()
             return
         except LaunchError as error:
             launcher.show_error(error)
             if not _wait_for_retry(lines, actions):
                 return
-        finally:
-            launcher.stop()
 
 
 def _wait_for_retry(lines: Iterable[str], actions: Mapping[str, Callable[[], None]]) -> bool:

@@ -24,10 +24,11 @@ final class LauncherProcess {
         let resources = Bundle.main.resourceURL!
         process.executableURL = resources.appendingPathComponent("python/bin/python3.12")
         // -I ignores the user's own Python settings, -B never writes inside the app.
+        // Finder adds a "-psn_..." of its own on some systems, which the launcher doesn't know.
         process.arguments = [
             "-I", "-B", resources.appendingPathComponent("mac_launcher.py").path,
             "--resources", resources.path,
-        ] + CommandLine.arguments.dropFirst()
+        ] + CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
         process.standardInput = input
         process.standardOutput = output
         process.standardError = Self.errorLog() ?? FileHandle.standardError

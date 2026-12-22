@@ -1,6 +1,7 @@
 """The Mac app's launcher (packaging/macos/mac_launcher.py), with small stand-ins for uv and the
 two servers, so its setup, repair and clean-up run here without a Mac."""
 
+import contextlib
 import json
 import os
 import re
@@ -470,7 +471,12 @@ def test_a_copy_of_a_read_only_app_can_be_replaced(tmp_path: Path) -> None:
 
 def test_the_users_own_python_and_uv_settings_are_left_out(tmp_path: Path) -> None:
     paths = Paths(tmp_path / "r", tmp_path / "d", tmp_path / "l")
-    theirs = {"PYTHONPATH": "x", "UV_INDEX_URL": "x", "VIRTUAL_ENV": "x", "DYLD_LIBRARY_PATH": "x"}
+    theirs = {
+        "PYTHONPATH": "x",
+        "UV_INDEX_URL": "x",
+        "VIRTUAL_ENV": "x",
+        "DYLD_INSERT_LIBRARIES": "x",
+    }
 
     for env in (
         mac_launcher.python_environment(paths, theirs | {"HOME": "/Users/a"}),
@@ -484,8 +490,8 @@ def test_the_users_own_python_and_uv_settings_are_left_out(tmp_path: Path) -> No
 def test_the_backend_gets_an_openmp_library_without_going_through_a_shell(tmp_path: Path) -> None:
     paths = Paths(tmp_path / "r", tmp_path / "Application Support", tmp_path / "l")
 
-    folders = mac_launcher.python_environment(paths, {})["DYLD_FALLBACK_LIBRARY_PATH"].split(":")
-    assert Path(folders[0]) == mac_launcher.openmp_folder(paths.venv) or os.name == "nt"
+    folders = mac_launcher.python_environment(paths, {})["DYLD_LIBRARY_PATH"]
+    assert Path(folders) == mac_launcher.openmp_folder(paths.venv) or os.name == "nt"
     command = mac_launcher.backend_command(paths, 5, "id", mock=False)
     assert command[0] == str(paths.python)
     assert command[1] == "-c"
@@ -575,3 +581,63 @@ def test_the_window_and_the_page_use_the_launchers_words() -> None:
     assert "function show(event)" in page
     for file in ("mac_launcher.py", "launcher.html", "python/bin/python3.12"):
         assert file in window
+
+
+def test_the_checks_and_the_backend_use_the_shared_openmp_library(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LightGBM can't load without it, and nothing else here would notice."""
+    shared: list[Path] = []
+    monkeypatch.setattr(mac_launcher, "share_openmp", shared.append)
+    spawned: list[tuple[list[str], dict[str, str]]] = []
+    spawn = Launcher._spawn
+
+    def record(self: Launcher, command: list[str], **options: Any) -> object:  # noqa: ANN401
+        spawned.append((command, options["env"]))
+        return spawn(self, command, **options)
+
+    monkeypatch.setattr(Launcher, "_spawn", record)
+    mac.launcher.start()
+    mac.wait_until_ready()
+
+    assert shared == [mac.paths.venv]
+    python = str(mac.paths.python)
+    environments = [env for command, env in spawned if command[0] == python or "api" in command]
+    assert len(environments) == 3  # Two checks and the backend.
+    folder = str(mac_launcher.openmp_folder(mac.paths.venv))
+    assert all(env.get("DYLD_LIBRARY_PATH") == folder for env in environments)
+
+
+def test_the_servers_are_gone_before_the_next_autoclipper_may_start(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    still_running: list[bool] = []
+
+    @contextlib.contextmanager
+    def only_one(data: Path) -> Iterator[None]:
+        yield
+        still_running.extend(_listening(origin) for origin in mac.events[-1]["origins"])
+
+    monkeypatch.setattr(mac_launcher, "only_one", only_one)
+
+    def commands() -> Iterator[str]:
+        mac.wait_until_ready()
+        yield "quit"
+
+    mac.paths.data.mkdir()
+    mac_launcher.run(mac.launcher, mac.paths.data, commands())
+
+    assert still_running == [False, False]
+
+
+def test_a_program_that_outlives_its_log_is_still_read(tmp_path: Path) -> None:
+    log = (tmp_path / "closed.log").open("w")
+    log.close()
+
+    command = [sys.executable, "-c", "print('one'); print('two')"]
+    child = mac_launcher.ChildProcess(command, cwd=tmp_path, env=os.environ, log=log)
+    while child.exit_code is None:
+        time.sleep(0.02)
+
+    assert child.tail == "one\ntwo"
+    child.stop()
