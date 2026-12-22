@@ -90,6 +90,15 @@ for (const size of [
     await pressWindowButtons(page);
     // The editor's own buttons are in the same row and still work.
     await editor.exportButton.click({ trial: true });
+    const bar = page.locator(".editor-bar");
+    await expect(bar).toHaveCSS("height", "48px");
+    // In a browser the editor's bar is taller than the other pages' 48px.
+    await page.evaluate(() =>
+      document.documentElement.removeAttribute("data-window"),
+    );
+    await expect(bar).toHaveCSS("height", "64px");
+    await page.setViewportSize({ width: 375, height: 700 });
+    await expect(bar).toHaveCSS("height", "56px");
   });
 }
 

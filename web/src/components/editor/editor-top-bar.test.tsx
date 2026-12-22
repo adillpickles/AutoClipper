@@ -26,9 +26,8 @@ describe("EditorTopBar", () => {
       />,
     );
     const bar = screen.getByRole("banner");
-    // 56px on a phone, 64px from `sm` up (the shell's focus bar is 48px).
-    expect(bar.className).toContain("h-14");
-    expect(bar.className).toContain("sm:h-16");
+    // 56px on a phone, 64px from `sm` up (globals.css; e2e/window.spec.ts measures it).
+    expect(bar.className).toContain("h-(--editor-bar-height)");
     expect(
       within(bar)
         .getByRole("link", { name: "Back to results" })
