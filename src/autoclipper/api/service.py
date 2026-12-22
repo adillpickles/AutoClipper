@@ -2144,17 +2144,25 @@ class MockService:
     def _prefill_vod_locked(self, record: "_JobRecord", *, only_missing: bool = False) -> bool:
         """Fill a job's VOD and channel fields from what the server already knows.
 
-        The mock knows its scenarios' VODs; the pipeline knows VODs looked up recently. The
+        The mock knows its scenarios' VODs; the pipeline knows VODs looked up recently and, for
+        what a restart forgot, its earlier jobs of the VOD (a re-analysis looks nothing up). The
         worker overwrites them with the result's values when the job finishes. With
         `only_missing`, fields the job already has are kept. Returns whether anything changed.
         """
         if self.job_runner == "mock":
             info = mock.vod_lookup_for(record.video_id, existing_job_id=None).info
+            earlier = []
         else:
             info = self._vod_infos.get(record.video_id)
-        if info is None:
-            return False
-        return _fill_vod_fields(record, info, only_missing=only_missing)
+            earlier = [
+                job
+                for job in sorted(self._jobs.values(), key=lambda j: j.seq, reverse=True)
+                if job.video_id == record.video_id and job.runner == "pipeline"
+            ]
+        changed = info is not None and _fill_vod_fields(record, info, only_missing=only_missing)
+        for job in earlier:
+            changed |= _fill_vod_fields(record, job, only_missing=True)
+        return changed
 
     def vod_lookup_jobs(self, video_id: str) -> dict[str, object]:
         """The `VodInfo` fields about earlier analyses of `video_id` (§ 3.10, #302).
@@ -7776,7 +7784,7 @@ _VOD_FIELDS: Final = (
 """The job fields a VOD lookup fills (`_fill_vod_fields`), named as on `VodInfo`."""
 
 
-def _fill_vod_fields(record: _JobRecord, info: VodInfo, *, only_missing: bool) -> bool:
+def _fill_vod_fields(record: _JobRecord, info: VodInfo | _JobRecord, *, only_missing: bool) -> bool:
     """Copy `info`'s VOD and channel fields onto `record`; returns whether any changed.
 
     With `only_missing`, a field the job already has is kept. A null in `info` never clears one.
