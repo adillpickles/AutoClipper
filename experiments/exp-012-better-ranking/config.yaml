@@ -1,0 +1,64 @@
+# exp-012: viewer clips in the ranking, and a ranker trained on many more streamers (#371).
+# Committed before anything was scored on the new streamers; README.md has the design.
+experiment_id: exp-012-better-ranking
+
+# Part A. What the app can see in each test; README § Part A says what it is judged on.
+first_hours: [1, 24]        # clips made within H hours of the moment, without their views
+shares: [50, 20, 5]         # percent of the clips seen, with their views
+share_seeds: [0, 1, 2]
+boosts:                     # simplest (weakest) first; people_half 5 and views_half 100 are fixed
+  people_05: {weight: 0.5, views_share: 0.0}
+  both_05: {weight: 0.5, views_share: 0.5}
+  people_1: {weight: 1.0, views_share: 0.0}
+  both_1: {weight: 1.0, views_share: 0.5}
+  people_2: {weight: 2.0, views_share: 0.0}
+  both_2: {weight: 2.0, views_share: 0.5}
+
+# Part B. `thin` adds one copy per VOD with 20, 5 or 0 % of its chatters; `blend` also scores the
+# model averaged half and half with the rules' ranking (`<name>_rules`).
+seeds: [0, 1, 2, 3, 4]
+models:
+  lgb: {kind: lightgbm, families: [chat, audio], scale_free: false, thin: false, blend: false}
+  lgb_thin: {kind: lightgbm, families: [chat, audio], scale_free: false, thin: true, blend: false}
+  ranker: {kind: ranker, families: [chat, audio], scale_free: true, thin: true, blend: true}
+  react: {kind: ranker, families: [chat, react, audio], scale_free: true, thin: true, blend: true}
+model_order: [lgb, lgb_thin, ranker, ranker_rules, react, react_rules]   # simplest first
+lightgbm:                   # the shipped model's settings (exp-008)
+  n_estimators: 200
+  learning_rate: 0.05
+  num_leaves: 15
+  min_child_samples: 20
+  subsample: 0.8
+  colsample_bytree: 0.8
+  reg_lambda: 1.0
+ranker:                     # LambdaRank on view grades 0-4, one VOD (or thinned copy) per query
+  n_estimators: 300
+  learning_rate: 0.03
+  num_leaves: 7
+  min_child_samples: 200
+  subsample: 0.8
+  colsample_bytree: 0.5
+  reg_lambda: 5.0
+  truncation_level: 30
+  label_gain: [0, 1, 3, 7, 15]
+unclipped_per_vod: 400      # unclipped windows kept per VOD copy when training a ranker
+not_scale_free:             # raw rates and loudness levels: not comparable between channels
+  - chat_msg_rate
+  - chat_unique_rate
+  - chat_emote_rate
+  - chat_keyword_rate
+  - chat_laugh_rate
+  - chat_hype_rate
+  - chat_shock_rate
+  - chat_event_count
+  - chat_greeting_rate
+  - chat_farewell_rate
+  - audio_rms_mean
+  - audio_rms_max
+  - audio_rms_std
+
+# The written rules (README § Decisions).
+guard: 0.01
+level_margin_boost: 0.01
+level_margin_model: 0.02
+random_seeds: 20
