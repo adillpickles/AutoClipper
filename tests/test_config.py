@@ -1034,13 +1034,22 @@ def _windows_acl_lines(path: Path) -> list[str]:
 def test_save_env_values_file_is_for_its_owner_only_on_windows(
     tmp_path: Path, existing: bool
 ) -> None:
+    import subprocess
+
     folder = tmp_path / "appdata"
     folder.mkdir()
+    # The folder lets every user of the PC read the files in it: that is what must not stick.
+    everyone_reads = "*S-1-5-32-545:(OI)(CI)(R)"  # the Users group, in any language
+    subprocess.run(
+        ["icacls", str(folder), "/grant", everyone_reads], capture_output=True, check=True
+    )
+    ordinary = folder / "ordinary.txt"
+    ordinary.touch()
+    assert any(line.endswith("(R)") for line in _windows_acl_lines(ordinary))
+    ordinary.unlink()
     env_file = folder / ".env"
     if existing:
         env_file.write_bytes(b"AUTOCLIPPER_LOG_LEVEL=debug\n")
-    # The folder hands its own access list down to new files: that is what must not stick.
-    assert any("(I)" in line for line in _windows_acl_lines(folder))
 
     save_env_values({"TWITCH_CLIENT_SECRET": FAKE_CLIENT_SECRET}, env_file)
 
