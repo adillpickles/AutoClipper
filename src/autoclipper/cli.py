@@ -27,7 +27,6 @@ import typer
 from typer._click.exceptions import UsageError
 from typer.core import TyperGroup
 
-from autoclipper import __version__
 from autoclipper.clip_count import MAX_CLIP_COUNT, MIN_CLIP_COUNT
 from autoclipper.config import ConfigError, get_settings
 from autoclipper.ffmpeg import FFmpegError
@@ -106,6 +105,8 @@ app = typer.Typer(
 
 def _show_version(value: bool) -> None:
     if value:
+        from autoclipper import __version__
+
         typer.echo(f"autoclipper {__version__}")
         raise typer.Exit(ExitCode.SUCCESS)
 
