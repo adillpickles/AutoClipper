@@ -62,6 +62,13 @@ def test_one_clip_with_three_views_is_not_proof() -> None:
     assert crowd[0] > 0.7 * (6.0 - 2.0)
 
 
+def test_a_lone_clipper_lifts_a_moment_a_third_of_the_way_to_the_best_one() -> None:
+    scores = _scores([0.0] * 19 + [6.0])
+    lone = apply_clip_boost(scores, _clips([("a", 10.0, 5000)]))["score"]
+    assert lone[0] == pytest.approx(2.0)
+    assert lone[19] == 6.0
+
+
 def test_one_person_clipping_ten_times_counts_as_one_person() -> None:
     windows = _scores([0.0, 0.0])
     people = ClipBoost(views_share=0.0)

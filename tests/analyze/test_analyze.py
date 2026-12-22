@@ -1851,6 +1851,7 @@ def test_analyze_saves_the_numbers_each_window_score_is_made_from(
                 )
             assert (chat_z or 0.0) + (loud_z or 0.0) == pytest.approx(ws.base_scores[i], abs=1e-9)
         adjusted = {a.window_index: a for a in ws.rule_adjustments or ()}
+        clipped = ws.clip_points or (0.0,) * n
         for i in range(n):
             base = ws.base_scores[i]
             if i in adjusted:
@@ -1858,11 +1859,12 @@ def test_analyze_saves_the_numbers_each_window_score_is_made_from(
                 assert a.flags
                 assert 0 <= a.factor < 1
                 expected = ws.rules_median + a.factor * (base - ws.rules_median)
-                assert ws.scores[i] == pytest.approx(expected, abs=1e-9)
             else:
-                assert ws.scores[i] == base
+                expected = base
+            assert ws.scores[i] == pytest.approx(expected + clipped[i], abs=1e-9)
         if range_start_s is None:
             assert any("stream_start" in a.flags for a in adjusted.values())
+            assert any(clipped)
         # The saved result round-trips through the contract's model.
         again = type(result).model_validate_json(result.model_dump_json())
         assert again.window_scores == ws
@@ -1919,6 +1921,8 @@ def test_the_default_ranking_down_weights_a_silent_stream_start_and_says_so(
     vods = pl.read_parquet(root / "processed" / "vods.parquet")
     video_id = str(vods["video_id"][0])
     _adapt_clip_snapshot(root, video_id)
+    # No viewer clips, so the rules are the only thing that can change a score.
+    _set_clips(root, video_id, _clips_of(root, video_id).clear())
     _silence_wav_start(normalized_audio_path(root, video_id), 120.0)
 
     def run(name: str, **kwargs: object) -> AnalysisResult:
@@ -2734,6 +2738,80 @@ def test_the_default_ranking_uses_the_app_model_and_its_rating(
     assert saved == result
 
 
+def _clips_of(root: Path, video_id: str) -> pl.DataFrame:
+    path = next((root / "processed" / "clips").glob(f"{video_id}-*.parquet"))
+    return pl.read_parquet(path)
+
+
+def _set_clips(root: Path, video_id: str, clips: pl.DataFrame) -> None:
+    """Replace the VOD's clip snapshot rows, keeping its manifest."""
+    path = next((root / "processed" / "clips").glob(f"{video_id}-*.parquet"))
+    clips.write_parquet(path)
+
+
+def _crowd(clips: pl.DataFrame, end_s: float, people: int = 40) -> pl.DataFrame:
+    """`people` clips by different viewers of the 20 s that end at `end_s`, watched a lot."""
+    row = clips.filter(pl.col("vod_offset_s").is_not_null()).head(1)
+    return pl.concat(
+        row.with_columns(
+            clip_id=pl.lit(f"crowd-{i}"),
+            creator_hash=pl.lit(f"person-{i}"),
+            vod_offset_s=pl.lit(end_s).cast(row.schema["vod_offset_s"]),
+            duration_s=pl.lit(20.0).cast(row.schema["duration_s"]),
+            view_count=pl.lit(500).cast(row.schema["view_count"]),
+        )
+        for i in range(people)
+    )
+
+
+@pytest.mark.parametrize("with_model", [False, True])
+def test_the_default_ranking_raises_what_viewers_clipped_and_shows_by_how_much(
+    tmp_path: Path, lexicon: Lexicon, with_model: bool
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    clips = _clips_of(root, video_id)
+    scorer = {"app_model": lambda: _app_model()} if with_model else {}
+
+    _set_clips(root, video_id, clips.clear())
+    plain = _analyze_synthetic(root, video_id, tmp_path / "plain", lexicon, **scorer)
+    assert plain.n_viewer_clips_total == 0
+    assert plain.window_scores is not None
+    assert plain.window_scores.clip_points is None
+    assert "clip_points" not in result_path(tmp_path / "plain", video_id).read_text("utf-8")
+
+    # An ordinary stretch: 20 s around the median score of the stream without clips.
+    scores = plain.window_scores.scores
+    inner = sorted(range(1, len(scores) - 2), key=lambda i: scores[i])
+    quiet = inner[len(inner) // 2]
+    _set_clips(root, video_id, _crowd(clips, 10.0 * (quiet + 2)))
+    result = _analyze_synthetic(root, video_id, tmp_path / "clipped", lexicon, **scorer)
+
+    ws = result.window_scores
+    assert ws is not None
+    assert ws.clip_points is not None
+    assert ws.base_scores is not None
+    assert [i for i, p in enumerate(ws.clip_points) if p > 0] == [quiet, quiet + 1]
+    for i, points in enumerate(ws.clip_points):
+        assert ws.scores[i] == pytest.approx(scores[i] + points, abs=1e-9)
+    moment = next(
+        c for c in result.candidates if c.start_s < 10.0 * (quiet + 2) and c.end_s > 10.0 * quiet
+    )
+    assert moment.n_viewer_clips == 40
+    assert moment.grades is not None
+    assert moment.grades.viewer_clips is not None
+    assert "clipped it" in (moment.reason or "")
+    # A moment nobody clipped still ranks.
+    assert any(c.n_viewer_clips == 0 for c in result.candidates)
+
+
+def test_scorers_chosen_by_name_ignore_viewer_clips(tmp_path: Path, lexicon: Lexicon) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    result = _analyze_synthetic(root, video_id, tmp_path / "out", lexicon, baseline="chat_loudness")
+    assert result.n_viewer_clips_total
+    assert result.window_scores is not None
+    assert result.window_scores.clip_points is None
+
+
 def test_an_app_model_whose_bundle_wants_the_rules_gets_them(
     tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3351,8 +3429,9 @@ def test_window_walkthrough_is_left_unchanged_without_matching_windows_or_signal
     )
     ranked = pl.DataFrame({"window_id": ["w0", "w1"], "start_s": [20.0, 10.0]})
 
-    assert walkthrough(trace, ranked.head(1), ranked, None, None, None) is trace
-    assert walkthrough(trace, ranked, ranked, None, None, None) is trace
+    assert walkthrough(trace, ranked.head(1), ranked, ranked, None, None, None) is trace
+    scored = ranked.with_columns(score=pl.lit(1.0))
+    assert walkthrough(trace, scored, scored, scored, None, None, None) is trace
 
 
 def test_an_app_model_skips_families_it_does_not_declare(tmp_path: Path, lexicon: Lexicon) -> None:

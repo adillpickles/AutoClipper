@@ -367,8 +367,9 @@ _WINDOW_SCORES_FIELDS: Final = (
     "rules_applied", "peak_indices", "kept_peak_indices",
 )  # fmt: skip
 # What each window score is made from (#360): the scores before the ranking rules, the rules'
-# median and what each rule lowered, and the chat and loudness each window was scored from.
-_WINDOW_SCORES_TRACE_FIELDS: Final = ("base_scores", "rules_median")
+# median and what each rule lowered, what viewer clips added, and the chat and loudness each
+# window was scored from.
+_WINDOW_SCORES_TRACE_FIELDS: Final = ("base_scores", "rules_median", "clip_points")
 _RULE_ADJUSTMENT_FIELDS: Final = ("window_index", "flags", "factor")
 _WINDOW_SIGNALS_FIELDS: Final = (
     "chat_rate", "chat_z", "chat_mean", "chat_std",

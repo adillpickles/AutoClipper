@@ -594,6 +594,7 @@ def test_window_scores_walkthrough_fields_roundtrip_and_checks() -> None:
         rules_median: float | None = None,
         rule_adjustments: tuple[RuleAdjustment, ...] | None = None,
         signals: WindowSignals | None = None,
+        clip_points: tuple[float, ...] | None = None,
     ) -> WindowScores:
         return WindowScores(
             start_s=0.0,
@@ -608,6 +609,7 @@ def test_window_scores_walkthrough_fields_roundtrip_and_checks() -> None:
             rules_median=rules_median,
             rule_adjustments=rule_adjustments,
             signals=signals,
+            clip_points=clip_points,
         )
 
     signals = WindowSignals(
@@ -625,10 +627,18 @@ def test_window_scores_walkthrough_fields_roundtrip_and_checks() -> None:
         rules_median=1.0,
         rule_adjustments=(RuleAdjustment(window_index=2, flags=("stream_end",), factor=0.5),),
         signals=signals,
+        clip_points=(0.0, 0.5, 0.0),
     )
     assert WindowScores.model_validate_json(ws.model_dump_json()) == ws
     # Older traces leave them out of the JSON.
-    assert "signals" not in trace().model_dump(mode="json")
+    assert not {"signals", "clip_points"} & set(trace().model_dump(mode="json"))
+
+    with pytest.raises(ValidationError, match="clip_points must have the same length"):
+        trace(base_scores=(-1.0, 1.0, 2.0), clip_points=(0.5,))
+    with pytest.raises(ValidationError, match="clip_points needs base_scores"):
+        trace(clip_points=(0.0, 0.5, 0.0))
+    with pytest.raises(ValidationError, match="greater than or equal to 0"):
+        trace(base_scores=(-1.0, 1.0, 2.0), clip_points=(0.0, -0.5, 0.0))
 
     with pytest.raises(ValidationError, match="base_scores must have the same length"):
         trace(base_scores=(1.0,), rules_median=1.0)

@@ -1,7 +1,7 @@
 // The step-by-step math of `/how-it-works` (#354): how one 10-second piece got its score, and
 // why the picks came out in their order. Every number comes from what the result saved
-// (`window_scores` with its `signals`, `base_scores`, `rule_adjustments`, and the candidates);
-// nothing is estimated. Older results without those fields get `null` and show less.
+// (`window_scores` with its `signals`, `base_scores`, `rule_adjustments`, `clip_points`, and the
+// candidates); nothing is estimated. Older results without those fields get `null` and show less.
 
 import type { WindowScores } from "@/lib/api/types";
 
@@ -27,7 +27,11 @@ export interface PieceMath {
   loudness: SignalMath | null;
   /** The scorer's own score. */
   base: number;
-  /** The score after the ranking rules (the one candidates were ranked by). */
+  /** The score after the ranking rules, before viewer clips. */
+  ruled: number;
+  /** What viewer clips added; 0 when nobody clipped the piece. */
+  clips: number;
+  /** The score candidates were ranked by. */
   final: number;
   /** What the rules did to it, when they lowered it. */
   rule: { flags: string[]; factor: number; median: number } | null;
@@ -66,6 +70,7 @@ export function pieceMath(
   const endS = Math.min(startS + trace.window_s, durationS);
   const final = trace.scores[index];
   const base = at(trace.base_scores, index) ?? final;
+  const clips = at(trace.clip_points, index) ?? 0;
   const adjustment =
     trace.rule_adjustments?.find((a) => a.window_index === index) ?? null;
   const sig = trace.signals ?? null;
@@ -86,6 +91,8 @@ export function pieceMath(
         )
       : null,
     base,
+    ruled: final - clips,
+    clips,
     final,
     rule:
       adjustment && typeof trace.rules_median === "number"
@@ -252,9 +259,9 @@ export function scorePoints(
 export interface SkippedPeak {
   index: number;
   startS: number;
-  /** Its score after the rules. */
+  /** The score it was ranked by. */
   score: number;
-  /** Its score before the rules (equals `score` when no rule lowered it). */
+  /** That score had no rule lowered it (equals `score` when none did). */
   base: number;
   reason:
     | { kind: "spacing"; byRank: number | null; byStartS: number }
@@ -283,7 +290,8 @@ export function skippedPeaks(e: Explanation, limit = 3): SkippedPeak[] {
   for (const i of trace.peak_indices) {
     if (picked.has(i)) continue;
     const score = trace.scores[i];
-    const base = at(trace.base_scores, i) ?? score;
+    const own = at(trace.base_scores, i);
+    const base = own === null ? score : own + (at(trace.clip_points, i) ?? 0);
     if (!kept.has(i)) {
       if (score < lowest) continue;
       // Suppression visits peaks from the highest; the kept peak within the gap that beat it.

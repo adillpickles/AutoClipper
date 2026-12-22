@@ -480,12 +480,14 @@ export interface WindowScores {
   kept_peak_indices: number[];
   candidate_peaks: CandidatePeak[];
   // How each score was made (#354); omitted in results saved before them.
-  /** The scorer's own scores before the ranking rules; present when `rules_applied`. */
+  /** The scorer's own scores, before the ranking rules and viewer clips, when either changed one. */
   base_scores?: number[] | null;
   /** The median of `base_scores` the rules measure heights from. */
   rules_median?: number | null;
   /** Windows the rules lowered: score = median + factor × (base − median). */
   rule_adjustments?: RuleAdjustment[] | null;
+  /** What viewer clips added to each window's score, after the rules; omitted when nothing. */
+  clip_points?: number[] | null;
   signals?: WindowSignals | null;
 }
 

@@ -10,6 +10,8 @@ import polars as pl
 import pytest
 import yaml
 
+from autoclipper.models.clip_boost import ClipBoost
+
 ROOT = Path(__file__).resolve().parents[2]
 EXPERIMENT = ROOT / "experiments/exp-012-better-ranking"
 CONFIG: dict[str, Any] = yaml.safe_load((EXPERIMENT / "config.yaml").read_text(encoding="utf-8"))
@@ -131,3 +133,7 @@ def test_the_sealed_streamers_are_scored_once(tmp_path: Path) -> None:
     (tmp_path / "blind-ran.json").write_text(json.dumps({}), encoding="utf-8")
     with pytest.raises(SystemExit, match="already scored"):
         ebr.blind(tmp_path, tmp_path, CONFIG, {"model": None, "boost": "none"}, tmp_path)
+
+
+def test_the_app_uses_the_strength_the_experiment_chose() -> None:
+    assert ClipBoost() == ClipBoost(**CONFIG["boosts"]["people_2"])

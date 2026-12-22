@@ -41,7 +41,10 @@ analyze`` writes and the API will return (#45):
    Each lowered candidate's reason says why, and a VOD with a long silent stretch gets the
    ``audio_partly_silent`` warning (whatever the scorer). Named baselines and ``--model`` runs
    rank unchanged.
-6. **Candidates** (`generate_candidates`): ranked, merged with the snapshot's moments, each as
+6. **Viewer clips** (`apply_clip_boost`), for the default ranking of a Twitch VOD only: the
+   windows viewers clipped score higher, by how many different people clipped them. A VOD
+   without viewer clips ranks exactly as it would without this step.
+7. **Candidates** (`generate_candidates`): ranked, merged with the snapshot's moments, each as
    long as the user's clip length allows (`clip_length`, `candidate_params_for`). The result
    keeps the whole ranked list (at most `MAX_CANDIDATES`) and records the resolved
    `clip_count` (the requested count or the automatic count for the analyzed length), which
@@ -164,6 +167,7 @@ from autoclipper.models.candidates import (
     candidate_params_for,
     generate_candidates_with_trace,
 )
+from autoclipper.models.clip_boost import apply_clip_boost
 from autoclipper.models.explain import candidate_stats, explain_candidates
 from autoclipper.models.ranking_rules import (
     RankingRules,
@@ -673,6 +677,7 @@ def analyze_vod(
     clips_ok = clips_entry is not None and clips_entry.status == "ok" and snapshot is not None
     moments: list[MomentInput] = []
     viewer_moments: tuple[ViewerMoment, ...] | None = None
+    viewer_clips: pl.DataFrame | None = None  # this VOD's clips, for the default ranking
     n_viewer_clips_total: int | None = None
     # A YouTube video ranked by its "Most replayed" curve; None when it isn't (#376).
     # Only the default ranking (no named scorer and no model) chooses the curve.
@@ -688,11 +693,10 @@ def analyze_vod(
                     MOST_REPLAYED_MISSING_CHAT if chat_ok else MOST_REPLAYED_MISSING,
                 )
     elif clips_ok and snapshot is not None:
-        n_viewer_clips_total = int(
-            snapshot.clips.filter(
-                (pl.col("video_id") == video_id) & pl.col("vod_offset_s").is_not_null()
-            )["clip_id"].n_unique()
-        )
+        viewer_clips = snapshot.clips.filter(
+            (pl.col("video_id") == video_id) & pl.col("vod_offset_s").is_not_null()
+        ).unique("clip_id", keep="last", maintain_order=True)
+        n_viewer_clips_total = viewer_clips.height
         all_moments = _moments_of(snapshot.clips, video_id, None)
         viewer_moments = _viewer_moments_of(all_moments, vod.duration_s)
         moments = _moments_in(all_moments, video_id, span)
@@ -868,6 +872,9 @@ def analyze_vod(
                 scores, features, duration_s=vod.duration_s, rules=rules, analysis_range=span
             )
             scores = ruled.scores
+        before_clips = scores
+        if default_ranking and viewer_clips is not None:
+            scores = apply_clip_boost(scores, viewer_clips)
         audio_wav = normalized_audio_path(data_dir, video_id) if audio_ok else None
         ranked_scores = scores
         if app is not None and app.display_low_quantile is not None:
@@ -892,7 +899,13 @@ def analyze_vod(
             flags = candidate_flags(candidates, ruled)
         if window_scores is not None:
             window_scores = _with_walkthrough(
-                window_scores, ranked_scores, base_scores, ruled, chat_features, audio_features
+                window_scores,
+                ranked_scores,
+                base_scores,
+                before_clips,
+                ruled,
+                chat_features,
+                audio_features,
             )
     if include_speech_features and candidates:
         if not audio_ok:
@@ -940,6 +953,7 @@ def analyze_vod(
             # Whether the VOD's clips couldn't be fetched (None) or it has none (0), and its
             # clip rate, for the Viewer clips grade; lost chat isn't graded as quiet (#303).
             n_viewer_clips_total=n_viewer_clips_total,
+            viewer_clips_ranked=default_ranking,
             chat_missing_spans=chat_gaps or None,
             # The rules' own threshold (configs/ranking.yaml), so a window the ranking calls
             # silent has no usable audio for the Audio grade either.
@@ -1600,17 +1614,18 @@ def _with_walkthrough(
     trace: WindowScores,
     ranked: pl.DataFrame,
     base: pl.DataFrame,
+    before_clips: pl.DataFrame,
     ruled: RuledScores | None,
     chat_features: pl.DataFrame | None,
     audio_features: pl.DataFrame | None,
 ) -> WindowScores:
     """`trace` with the numbers each window's score was made from (#354, api-contract § 4.1).
 
-    `ranked` holds the scores candidate generation saw (after the rules) and `base` the
-    scorer's own; both are keyed by ``window_id``, in the trace's window order once sorted by
-    start. The signals are the scorer's inputs: ``chat_msg_rate`` and ``audio_rms_max`` with
-    their VOD z-scores, ``None`` where the scorer counted a signal as 0 (Twitch-muted audio,
-    lost chat).
+    `ranked` holds the scores candidate generation saw, `base` the scorer's own and
+    `before_clips` those after the rules but before viewer clips were added; all are keyed by
+    ``window_id``, in the trace's window order once sorted by start. The signals are the scorer's
+    inputs: ``chat_msg_rate`` and ``audio_rms_max`` with their VOD z-scores, ``None`` where the
+    scorer counted a signal as 0 (Twitch-muted audio, lost chat).
     """
     order = ranked.select("window_id", "start_s").sort("start_s").select("window_id")
     if order.height != len(trace.scores):
@@ -1625,9 +1640,19 @@ def _with_walkthrough(
             for v in joined[name].cast(pl.Float64).to_list()
         ]
 
+    def scores_of(frame: pl.DataFrame) -> tuple[float, ...]:
+        return tuple(v if v is not None else 0.0 for v in column(frame, "score"))
+
     update: dict[str, object] = {}
+    clip_points = tuple(
+        after - before
+        for after, before in zip(scores_of(ranked), scores_of(before_clips), strict=True)
+    )
+    if any(clip_points):
+        update["base_scores"] = scores_of(base)
+        update["clip_points"] = clip_points
     if ruled is not None and ruled.median is not None:
-        update["base_scores"] = tuple(v if v is not None else 0.0 for v in column(base, "score"))
+        update["base_scores"] = scores_of(base)
         update["rules_median"] = ruled.median
         index_of = {wid: i for i, wid in enumerate(order["window_id"].to_list())}
         update["rule_adjustments"] = tuple(

@@ -99,7 +99,12 @@ function stageLine(stage: Stage, e: Explanation): string {
   if (stage === "cut") {
     return `Cut into ${e.pieceCount.toLocaleString("en-US")} ten-second pieces.`;
   }
-  if (stage === "score") return scoreLine(e);
+  if (stage === "score") {
+    const line = scoreLine(e);
+    return e.trace?.clip_points
+      ? `${line} Moments viewers clipped score higher.`
+      : line;
+  }
   if (e.picks.length === 0) return "Nothing stood out enough to make a clip.";
   const clipped = e.picks.filter((p) => p.fromViewers).length;
   const others = e.picks.length - clipped;
@@ -666,8 +671,13 @@ export function StreamExample({
           <PointsBars e={e} math={formula} />
           {formula.rule && (
             <p className="text-sm text-ink-secondary">
-              Lowered to {fixed(formula.final)}: {ruleWords(formula.rule.flags)}
+              Lowered to {fixed(formula.ruled)}: {ruleWords(formula.rule.flags)}
               .
+            </p>
+          )}
+          {formula.clips > 0 && (
+            <p className="text-sm text-ink-secondary">
+              Raised to {fixed(formula.final)}: viewers clipped it.
             </p>
           )}
         </div>

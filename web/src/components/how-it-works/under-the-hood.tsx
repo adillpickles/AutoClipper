@@ -27,6 +27,7 @@ import {
   hasSignals,
   pieceMath,
   type PieceMath,
+  roundedSum,
   scorePoints,
   type SignalMath,
 } from "@/lib/how-it-works-math";
@@ -87,7 +88,21 @@ function Row({
   );
 }
 
-/** Clip 1's piece as math, in the same points as its steps: readings → points → score → rules. */
+/** What viewer clips added to clip 1's score; nothing when nobody clipped it. */
+function ClipsRow({ math }: { math: PieceMath | null }) {
+  if (!math || math.clips <= 0) return null;
+  const points = roundedSum([math.ruled, math.clips], math.final);
+  return (
+    <Row label="Viewer clips" formula="+ points for how many clipped it">
+      <span>
+        {points.parts[0]} + {points.parts[1]} = {points.total}
+      </span>
+    </Row>
+  );
+}
+
+/** Clip 1's piece as math, in the same points as its steps: readings → points → score → rules
+ * → viewer clips. */
 function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
   const points = scorePoints(math, e.scoredFrom);
   const part = (kind: "chat" | "voice") =>
@@ -132,12 +147,13 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
           {rule ? (
             <span>
               {paren(rule.median)} + {fixed(rule.factor)} × ({points.shownTotal}{" "}
-              − {paren(rule.median)}) = {fixed(math.final)}
+              − {paren(rule.median)}) = {fixed(math.ruled)}
             </span>
           ) : (
             <span>none here</span>
           )}
         </Row>
+        <ClipsRow math={math} />
       </div>
       <p className="text-2xs text-ink-tertiary">
         Points are z-scores: usual is the average, swing its standard deviation.
@@ -149,19 +165,27 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
 
 /** What ranked the stream on screen, in a few words. */
 function rankedWith(e: Explanation): string {
-  if (e.trainedModel) return "the trained model";
-  return {
-    chat_and_voice: "chat + loudness, the app’s fallback",
+  const clips = e.trace?.clip_points ? " and viewer clips" : "";
+  if (e.trainedModel) return `the trained model${clips}`;
+  const by = {
+    chat_and_voice: "chat + loudness (the app’s fallback)",
     chat: "chat alone",
     voice: "loudness alone",
     random: "random scores",
     most_replayed: "YouTube’s Most replayed data",
     no_signals: "viewer clips alone (no chat or audio)",
   }[e.scoredFrom];
+  return `${by}${clips}`;
 }
 
 /** How the app's model turns a piece's signals into a score, with clip 1's saved score. */
-function ModelMath({ score }: { score: number | null }) {
+function ModelMath({
+  score,
+  math,
+}: {
+  score: number | null;
+  math: PieceMath | null;
+}) {
   return (
     <div
       className="flex flex-col gap-3 rounded-large bg-surface-panel p-4 sm:p-5"
@@ -194,6 +218,7 @@ function ModelMath({ score }: { score: number | null }) {
             <span className="font-sans">{MODEL_RUNS} runs averaged</span>
           )}
         </Row>
+        <ClipsRow math={math} />
       </div>
       <p className="text-2xs text-ink-tertiary">
         No rules on top: they made the model slightly worse.
@@ -375,7 +400,7 @@ export function UnderTheHood({
             {rankedWith(explanation)}.
           </p>
         )}
-        {trained && <ModelMath score={modelScore} />}
+        {trained && <ModelMath score={modelScore} math={math} />}
         {walk && explanation && <Walkthrough e={explanation} math={walk} />}
         {replayed && (
           <p

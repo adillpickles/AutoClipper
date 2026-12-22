@@ -1,18 +1,18 @@
 """Raise the moments viewers already clipped (docs/ml/modeling-plan.md § 3, exp-012).
 
-A Twitch VOD's viewer clips say which moments people cared about: how many different people
-clipped one, and how often those clips were watched. `apply_clip_boost` adds that to any
-scorer's window scores, before candidates are made:
+A Twitch VOD's viewer clips say which moments people cared about. `apply_clip_boost` adds that to
+any scorer's window scores, before candidates are made:
 
-- **Signal.** For each window, the clips whose own interval overlaps it give a number of people
-  (distinct clippers) and a number of views (their sum). Each becomes ``trust x share``:
-  ``trust`` = ``n / (n + half)``, so one clip with 3 views is worth little however quiet the
-  VOD is, and ``share`` = ``log(1 + n) / log(1 + the VOD's highest n)``, so on a heavily clipped
-  stream only its most clipped moments stand out. The two are averaged by `ClipBoost.views_share`.
+- **Signal.** Each window counts the different people whose clips overlap it (``n``). It becomes
+  ``trust x share``: ``trust`` = ``n / (n + people_half)``, so a lone clip is worth little however
+  quiet the VOD is, and ``share`` = ``log(1 + n) / log(1 + the VOD's highest n)``, so on a heavily
+  clipped stream only its most clipped moments stand out.
 - **Boost.** ``weight x spread x signal``, where the spread is the distance from the VOD's
   90th-percentile window score to its top one. It is measured on the scores themselves, so the
-  boost means the same for every scorer: at weight 1, the strongest possible clip signal lifts an
-  ordinary busy window as high as the best one.
+  boost means the same for every scorer.
+
+The defaults are what exp-012 chose. Clip views can be mixed in the same way
+(`ClipBoost.views_share`); there they made the ranking worse than people alone, so they are off.
 
 A window nobody clipped keeps its score, so moments without clips still rank, and a VOD without
 clips keeps every score exactly as it was.
@@ -46,8 +46,8 @@ class ClipBoost:
         views_half: Views at which the view signal is half trusted.
     """
 
-    weight: float = 1.0
-    views_share: float = 0.5
+    weight: float = 2.0
+    views_share: float = 0.0
     people_half: float = 5.0
     views_half: float = 100.0
 

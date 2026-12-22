@@ -997,6 +997,7 @@ def test_public_result_keeps_what_each_window_score_is_made_from() -> None:
         **ws,
         "base_scores": [s + 0.1 for s in ws["scores"]],
         "rules_median": 0.3,
+        "clip_points": [0.25] * n,
         "rule_adjustments": [
             {"window_index": 2, "flags": ["chat_only"], "factor": 0.5, "debug": "private"}
         ],
@@ -1007,6 +1008,7 @@ def test_public_result_keeps_what_each_window_score_is_made_from() -> None:
 
     assert projected["base_scores"] == fixture["window_scores"]["base_scores"]
     assert projected["rules_median"] == 0.3
+    assert projected["clip_points"] == [0.25] * n
     assert projected["rule_adjustments"] == [
         {"window_index": 2, "flags": ["chat_only"], "factor": 0.5}
     ]

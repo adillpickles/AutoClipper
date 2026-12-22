@@ -270,7 +270,7 @@ describe("HowItWorksView", () => {
     );
     // The fallback ranked this result, so the page says so and shows no model math.
     expect(screen.getByTestId("ranked-with").textContent).toBe(
-      "This stream was ranked with chat + loudness, the app’s fallback.",
+      "This stream was ranked with chat + loudness (the app’s fallback).",
     );
     expect(screen.queryByTestId("model-math")).toBeNull();
     // The plot draws one range per row, named for screen readers.
@@ -830,6 +830,39 @@ describe("HowItWorksView", () => {
       expect(second.textContent).toContain("#2: 1 scored higher");
       fireEvent.click(screen.getByRole("button", { name: "Close the steps" }));
       expect(screen.queryByTestId("clip-explainer")).toBeNull();
+    });
+
+    it("shows what viewer clips added to a clip's score", async () => {
+      await renderWith({
+        ...WALK,
+        window_scores: {
+          ...WALK.window_scores!,
+          clip_points: WS.scores.map((_, i) => (i === 7 ? 1.25 : 0)),
+        },
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /^Clip 1 at 0:47: how it was picked/,
+        }),
+      );
+      const before = (FINAL_7 - 1.25).toFixed(2);
+      const steps = screen.getByRole("region", {
+        name: "How clip 1 was picked",
+      });
+      expect(steps.textContent).toContain(
+        `Viewers clipped it: ${before} → ${FINAL_7.toFixed(2)}.`,
+      );
+      fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+      expect(screen.getByTestId("stage-line").textContent).toBe(
+        "Higher when chat and voice jump above usual. Moments viewers clipped score higher.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
+      expect(screen.getByTestId("ranked-with").textContent).toContain(
+        "and viewer clips.",
+      );
+      expect(screen.getByTestId("walkthrough").textContent).toContain(
+        `${before} + 1.25 = ${FINAL_7.toFixed(2)}`,
+      );
     });
 
     it("gives every clip line the same chat and voice numbers as its steps", async () => {

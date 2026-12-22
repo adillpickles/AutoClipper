@@ -51,7 +51,7 @@ high = the VOD's highest window score
 display_score = round( clamp( 100 × (score − low) / (high − low), 0, 100 ) )
 ```
 
-When the user analyzed only a range, both ends come from the range's windows, so 100 is the strongest moment of that range. `score` is the candidate's model score (the 5 seeds' mean log-odds, [modeling plan](modeling-plan.md)). The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b, and the result leaves `display_score_is_model_rating` out.
+When the user analyzed only a range, both ends come from the range's windows, so 100 is the strongest moment of that range. `score` is the candidate's model score (the 5 seeds' mean log-odds, [modeling plan](modeling-plan.md)) plus what [viewer clips](modeling-plan.md#viewer-clips-in-the-score) added; `low` and `high` include that too. The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b, and the result leaves `display_score_is_model_rating` out.
 
 **Why this mapping.** Measured on `lightgbm_5seed`'s 200 top-10 picks from the 20 validation VODs, and on the demo VOD ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md#the-0100-number-display-decided-after-the-run-nothing-above-depends-on-it)):
 
@@ -68,7 +68,7 @@ What the number can't say:
 
 - **It isn't comparable across streams.** A 70 on one VOD and a 70 on another are each relative to their own stream's best moment.
 - **It isn't a chance.** The model's log-odds come from class-balanced, view-weighted training, so a probability read from them wouldn't mean much (above).
-- **The letters don't add up to it.** A moment can rate 100 with an Audio D: the model weighs 39 chat and audio features, while the letters grade three signals on fixed scales. The web app says so under the score in the clip's pop-up, and screen readers hear "Model rating" instead of "Score".
+- **The letters don't add up to it.** A moment can rate 100 with an Audio D: the model weighs 39 chat and audio features and viewer clips are added on top, while the letters grade three signals on fixed scales. The web app says so under the score in the clip's pop-up, and screen readers hear "Model rating" instead of "Score".
 - **Its colour uses the grade bands** (80 and up lime, 60–79 yellow, below 60 orange). On the model's scale that means "near the stream's best", "clearly above its usual good moments" and "in its top windows, but well behind the best". A top-10 pick in orange is still a top-10 pick.
 
 ### 3b. With `chat_loudness` (the fallback): the grades' weighted points
@@ -87,7 +87,7 @@ So the score is roughly the "grade point average" of the letters, and the tests 
 - only Cs and Ds keep it below 60;
 - the same moment scores the same whatever else is in the result, so a result may have no moment above 80, and that is fine.
 
-The score and the rank can disagree. `chat_loudness` with the ranking rules ignores viewer clips, so a heavily clipped moment can score higher than one ranked above it. This is the number when the app falls back to `chat_loudness`, when `AUTOCLIPPER_SCORER=chat_loudness`, and for any `--scorer` or `--model` run.
+The score and the rank can disagree. The rank adds chat, loudness and [viewer clips](modeling-plan.md#viewer-clips-in-the-score) without a ceiling, while each grade stops at 100 points, so a moment with three good grades can score higher than one ranked above it for a single huge chat spike. This is the number when the app falls back to `chat_loudness`, when `AUTOCLIPPER_SCORER=chat_loudness`, and for any `--scorer` or `--model` run.
 
 ## 4. A signal that isn't available
 
@@ -124,8 +124,8 @@ With a "Most replayed" curve, the curve ranks the video even when chat arrived; 
 
 ## 5. Title, sentence and details agree
 
-- The **title** (2–5 words) names a signal only when it is graded A or B, so "Loud audio & shocked chat" means Audio and Chat are both A or B. Wording that claims more needs more: "Big chat spike" and "Chat erupts" need a Chat A, and "Loud", "Big laugh" and "Loudest moment" need the loudness itself (not a detection) to grade A or B. A single viewer clip (C) is never named. A moment whose best signals are Chat or Audio Cs gets an explicitly small title ("Small chat bump", "Small loudness bump"); one where nothing rose is "Quiet stream moment".
-- The **reason** is one short plain sentence about the same A and B signals ("Chat erupted in laughter while the audio got really loud, and a few viewers clipped it"). When nothing is graded higher, it falls back to the Chat and Audio Cs in mild words ("Chat picked up a little"), or to "Nothing stood out much here". It has no numbers. When the ranking rules lowered the moment, it ends with "; ranked lower: …" as before (#192).
+- The **title** (2–5 words) names a signal only when it is graded A or B, so "Loud audio & shocked chat" means Audio and Chat are both A or B. Wording that claims more needs more: "Big chat spike" and "Chat erupts" need a Chat A, and "Loud", "Big laugh" and "Loudest moment" need the loudness itself (not a detection) to grade A or B. A title never names a single viewer clip (C). A moment whose best signals are Chat or Audio Cs gets an explicitly small title ("Small chat bump", "Small loudness bump"); one where nothing rose is "Quiet stream moment".
+- The **reason** is one short plain sentence about the same A and B signals ("Chat erupted in laughter while the audio got really loud, and a few viewers clipped it"). When viewer clips counted in the ranking, it names even one ("Chat picked up a little, and a viewer clipped it"). When nothing is graded higher, it falls back to the Chat and Audio Cs in mild words ("Chat picked up a little"), or to "Nothing stood out much here". It has no numbers. When the ranking rules lowered the moment, it ends with "; ranked lower: …" as before (#192).
 - The **grade notes** are plain words too ("Chat was clearly busier than usual, with lots of laughing"). A D says which kind: "Chat stayed near its usual pace" (z from 0 to 1), "Chat was quieter than usual" (below 0), "Nobody chatted here" (no messages), and for audio "About as loud as usual" or "Quieter than usual for this stream".
 - The numbers are in **`signal_details`**, one entry per statistic, none repeated:
   - `chat_rate`: times the usual rate and its z-score;

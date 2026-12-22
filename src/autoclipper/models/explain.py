@@ -286,7 +286,8 @@ _AUDIO_EVENT_PHRASE: Final[dict[str, str]] = {
     "laughter": "the streamer burst out laughing",
     "cheer": "cheering broke out",
 }
-# Viewer clips are named in the sentence only at A or B, like every other signal.
+# Viewer clips are named in the sentence at A or B, like every other signal; at C only when they
+# counted in the ranking (`explain_candidates`' ``viewer_clips_ranked``).
 _CLIPS_PHRASE: Final[dict[LetterGrade, str]] = {
     "A": "lots of viewers clipped it",
     "B": "a few viewers clipped it",
@@ -399,6 +400,8 @@ class _Assessment:
     event_kind: str | None = None
     # YouTube's "Most replayed" grade (#376); None when the video wasn't ranked by the curve.
     replayed: _Family | None = None
+    # Viewer clips on the moment that raised its rank; 0 when clips didn't count in the ranking.
+    ranked_clips: int = 0
     details: list[SignalDetail] = field(default_factory=list)
 
 
@@ -414,6 +417,7 @@ def explain_candidates(
     pause_snap: PauseSnapParams | None = None,
     ranking_flags: Mapping[str, Sequence[str]] | None = None,
     n_viewer_clips_total: int | EllipsisType | None = ...,
+    viewer_clips_ranked: bool = False,
     chat_missing_spans: Sequence[tuple[float, float]] | None = None,
     silence_frac_min: float = SILENT_AUDIO_FRAC,
     chat_download_failed: bool = False,
@@ -450,6 +454,9 @@ def explain_candidates(
             length (`duration_s`, else the windows' end), clip counts are also graded against
             the VOD's own clip rate. Left out (``...``), the candidates tell: viewer clips count
             as available when any candidate has one, graded on the counts alone.
+        viewer_clips_ranked: Viewer clips counted in the ranking
+            (`autoclipper.models.clip_boost`), so the reason names even a single one: it is part
+            of why the moment ranked where it did.
         chat_missing_spans: ``(start_s, end_s)`` stretches the chat replay lost (a download
             gap, not a quiet chat). A window starting inside one has no chat reading: a
             candidate entirely inside gaps has no Chat grade, one partly inside is graded on
@@ -535,6 +542,7 @@ def explain_candidates(
             no_chat_note=no_chat_note,
             no_audio_note=_AUDIO_NOT_DOWNLOADED_NOTE if audio_download_failed else _NO_AUDIO_NOTE,
         )
+        assessment.ranked_clips = candidate.n_viewer_clips if viewer_clips_ranked else 0
         if replay_peaks is not None:
             _assess_replayed(replay_peaks.get(candidate.candidate_id), assessment)
         title, reason, details = _explain_one(assessment, pause_state, flags)
@@ -1213,8 +1221,8 @@ def _nothing_measured(assessment: _Assessment) -> bool:
 def _compose_reason(assessment: _Assessment) -> str:
     """One plain sentence about the signals graded A or B; no number (the details hold those).
 
-    A C is named only with mild wording, and only when nothing is graded higher; a single
-    viewer clip (C) isn't named at all.
+    A C is named only with mild wording, and only when nothing is graded higher. A viewer clips
+    C is named only when clips counted in the ranking.
     """
     replayed = assessment.replayed
     audio = _audio_phrase(assessment)
@@ -1238,6 +1246,8 @@ def _compose_reason(assessment: _Assessment) -> str:
             main = "the audio got a little louder"
     clips = assessment.clips
     clips_phrase = _CLIPS_PHRASE.get(clips.grade) if clips.grade is not None else None
+    if clips.grade == "C" and assessment.ranked_clips:
+        clips_phrase = "a viewer clipped it" if assessment.ranked_clips == 1 else _CLIPS_PHRASE["B"]
     if main is not None and clips_phrase is not None:
         return _capitalize(f"{main}, and {clips_phrase}")
     if main is not None:
