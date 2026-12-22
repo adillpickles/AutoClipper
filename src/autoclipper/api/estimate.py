@@ -1,10 +1,10 @@
 """How far along a pipeline analysis job is, and how long it has left (api-contract.md § 3.4).
 
-The six analysis stages differ a lot in length: downloading a VOD's audio takes about a minute
+The six analysis stages differ a lot in length: downloading a VOD's chat takes over a minute
 per VOD-hour, scoring it about a second. So each stage has an expected duration, a fixed part plus a
 part per hour, from measured runs: the 25-VOD pilot ingest (docs/data/pilot-report.md § 9, 103
-VOD-hours) for the clips, the second pass's real jobs (#299) for the audio, the single-thread
-chat download of #240 for the chat, and the analyze profile of #252 for features and
+VOD-hours) for the clips, timed downloads of eight fragments at once for the audio, the
+single-thread chat download of #240 for the chat, and the analyze profile of #252 for features and
 ranking. The ingest stages and the features scale
 with the whole VOD even for a job with a range (#265): ingest downloads and caches all of it,
 and the features cover the whole stream so that its z-scores and ``activity`` describe all of
@@ -56,6 +56,7 @@ from autoclipper.analyze import (
     AUDIO_DOWNLOAD_PER_HOUR_S,
     AUDIO_DOWNLOAD_SHARE,
     CHAT_DOWNLOAD_SHARE,
+    YOUTUBE_DOWNLOAD_SHARE,
 )
 from autoclipper.api.mock import JOB_STAGES
 from autoclipper.ingest.catalog import CatalogEntry
@@ -115,8 +116,8 @@ MEASURED_SHARES: Final[Mapping[str, float]] = {
 }
 """The part of a stage its reported fraction measures (1 when a stage isn't listed): the audio
 stage reports its download, which ends at this fraction; checking and converting the file is
-the rest. The chat stage reports its comment download (#333); looking up the commenters and
-writing the file is the rest."""
+the rest (a YouTube video's downloads end at `YOUTUBE_DOWNLOAD_SHARE`). The chat stage reports
+its comment download (#333); looking up the commenters and writing the file is the rest."""
 
 MIN_LEFT_SHARE: Final = 0.1
 """Work still running is assumed to need at least this share of its expected length more.
@@ -315,6 +316,8 @@ class JobEstimate:
         measured_s = max(measured.last_at - measured.first_at, 0.0)
         per_unit_s = (measured_s + PRIOR_WEIGHT * planned_s) / (moved + PRIOR_WEIGHT)
         share = MEASURED_SHARES.get(self.current_stage, 1.0)
+        if self.youtube and self.current_stage == "downloading_audio":
+            share = YOUTUBE_DOWNLOAD_SHARE
         # The measured part at the measured speed, the rest of the stage at the planned one.
         projected_s = max(share - measured.last, 0.0) * per_unit_s + (1.0 - share) * planned_s
         # Counted down from the last report, with the same floor and limit as a plan.

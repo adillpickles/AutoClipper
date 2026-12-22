@@ -18,6 +18,9 @@ VODs and audio-only formats are downloaded for features: no cookies or login are
 there is no fallback to formats with video. Video segments (#46) do ask for a video format (up
 to 1080p) and a time range, again without cookies or login.
 
+A Twitch VOD's audio comes as thousands of fragments; `TWITCH_CONCURRENT_FRAGMENTS` download at
+once and join in order, so the file is the same as one at a time (`autoclipper.ingest.hls`).
+
 yt-dlp only downloads: its own FFmpeg use (remuxing, fix-ups, FFmpeg as HLS downloader) is turned
 off, so every FFmpeg and FFprobe run goes through `autoclipper.ffmpeg`, with a timeout.
 
@@ -107,7 +110,9 @@ YOUTUBE_AUDIO_FORMAT_SELECTOR: Final = "bestaudio[ext=m4a]/bestaudio"
 NETWORK_RETRIES: Final = 10
 MAX_RETRY_SLEEP_S: Final = 30.0
 
-# How many of a Twitch VOD's fragments download at once.
+# How many of a Twitch VOD's fragments download at once. On pieces of a VOD nobody had fetched
+# lately, 1, 4, 8 and 16 at once got 5, 20, 33 and 46 fragments a second: 8 saves about 95 % of
+# the time 16 would, with half the connections to Twitch.
 TWITCH_CONCURRENT_FRAGMENTS: Final = 8
 
 # A finished download that plays for longer or shorter than the duration the source reports

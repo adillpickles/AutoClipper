@@ -581,8 +581,8 @@ AUDIO_STAGE_INDEX: Final = 4
 
 MOCK_AUDIO_FRACTIONS: Final[tuple[float, ...]] = (0.0, 0.35, 0.71)
 """The made-up ``stage_fraction`` the mock runner reports through its audio stage (#302), a
-third of the stage each: the download starting, half way, then done (0.71 is the download's
-share of the stage, `autoclipper.analyze.AUDIO_DOWNLOAD_SHARE`) while the file is converted."""
+third of the stage each: the download starting, half way, then done
+while the file is converted."""
 
 
 def mock_stage_progress(

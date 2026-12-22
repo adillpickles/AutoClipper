@@ -218,25 +218,29 @@ pass's QA saw the estimate stay about 100 s high at the end of a long VOD's audi
 that figure: the conversion finished well inside it. 10 s holds both passes over the file on
 an ordinary machine."""
 
-AUDIO_DOWNLOAD_PER_HOUR_S: Final = 50.0
-"""Seconds per VOD-hour to download a VOD's audio.
+AUDIO_DOWNLOAD_PER_HOUR_S: Final = 15.0
+"""Seconds per VOD-hour to download a Twitch VOD's audio.
 
-The pilot ingest (docs/data/pilot-report.md § 9) took 85.2 s per VOD-hour. Real jobs in the
-second pass (#299) took about 54 s per VOD-hour for the whole audio stage, download, check and
-conversion together (a 5.4-hour VOD's in 292 s), and the plan of 95 s per VOD-hour kept a
-ranged job's estimate near three times its real length. 50 s for the download plus
-`AUDIO_CHECK_PER_HOUR_S` plans 60 s per VOD-hour: still a little more than measured, and the
-measured download speed (`stage_fraction`) takes over as the download goes."""
+Fetching eight fragments at once (`autoclipper.ingest.media.TWITCH_CONCURRENT_FRAGMENTS`), the
+demo VOD 2941757172 took 8 to 12 s per VOD-hour and parts of a VOD nobody had fetched lately
+11 s. One at a time took 33 to 70 s on the same connection, and 152 s on a slow day. 15 s is a
+little more than measured, and the measured download speed (`stage_fraction`) takes over as the
+download goes."""
 
 AUDIO_DOWNLOAD_SHARE: Final = AUDIO_DOWNLOAD_PER_HOUR_S / (
     AUDIO_DOWNLOAD_PER_HOUR_S + AUDIO_CHECK_PER_HOUR_S
 )
-"""The download's share of the ``downloading_audio`` stage (#287), about 83 %.
+"""The download's share of the ``downloading_audio`` stage (#287), 60 %.
 
 The download takes `AUDIO_DOWNLOAD_PER_HOUR_S`, checking and converting the file
 `AUDIO_CHECK_PER_HOUR_S`. The stage's ``stage_fraction`` is the download's fraction times
 this, and holds there while the file is checked and converted.
 `autoclipper.api.estimate.STAGE_COSTS` uses the same figures."""
+
+YOUTUBE_DOWNLOAD_SHARE: Final = 0.83
+"""The downloads' share of the ``downloading_audio`` stage of a YouTube video (#376): its audio
+and its picture, before they are joined. The picture is most of it, so it doesn't follow the
+Twitch audio's figures."""
 
 CHAT_DOWNLOAD_SHARE: Final = 0.93
 """The comment download's share of the ``downloading_chat`` stage (#333).
@@ -392,7 +396,8 @@ def analyze_vod(
             the job's ``broadcaster_login`` and ``profile_image_url`` (#265).
         on_stage_fraction: Called with a stage name and the fraction of it done (0-1) while
             the stage measures one (#287): ``downloading_audio`` while the audio downloads (the
-            download's fraction times `AUDIO_DOWNLOAD_SHARE`), throttled to about once a second,
+            download's fraction times `AUDIO_DOWNLOAD_SHARE`, for a YouTube video
+            `YOUTUBE_DOWNLOAD_SHARE`), throttled to about once a second,
             and ``downloading_chat`` while the chat replay downloads (#333: the tool's
             percentage times `CHAT_DOWNLOAD_SHARE`, once per new percent, never lower than the
             last report even when a try starts again; off with `IngestTools.chat_progress`).
@@ -534,18 +539,19 @@ def analyze_vod(
 
     # A YouTube video's audio is a small part of its download stage, its picture the rest.
     audio_share = YOUTUBE_AUDIO_SHARE if youtube else 1.0
+    download_share = YOUTUBE_DOWNLOAD_SHARE if youtube else AUDIO_DOWNLOAD_SHARE
 
     def audio_progress(fraction: float) -> None:
         # The download is most of the audio stage; the WAV conversion is the rest (#287).
         if on_stage_fraction is not None:
-            share = fraction * AUDIO_DOWNLOAD_SHARE * audio_share
+            share = fraction * download_share * audio_share
             on_stage_fraction("downloading_audio", round(share, 4))
 
     def video_progress(fraction: float) -> None:
         # The picture follows the audio inside the same download share, so the stage rises
         # without a jump and ends where the estimate's measured share ends.
         if on_stage_fraction is not None:
-            share = (audio_share + fraction * (1.0 - audio_share)) * AUDIO_DOWNLOAD_SHARE
+            share = (audio_share + fraction * (1.0 - audio_share)) * download_share
             on_stage_fraction("downloading_audio", round(share, 4))
 
     try:
