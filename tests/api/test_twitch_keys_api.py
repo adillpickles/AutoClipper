@@ -324,7 +324,7 @@ def test_concurrent_saves_never_mix_id_and_secret_pairs(tmp_path: Path) -> None:
             errors.append(exc)
 
     def reader() -> None:
-        while not stop.is_set():
+        while not stop.wait(0.0001):  # a pause, or the reader keeps the writers from running
             settings = store.settings()
             if settings.twitch_client_id is not None and settings.twitch_client_secret is not None:
                 cid = settings.twitch_client_id.get_secret_value()
