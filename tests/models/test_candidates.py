@@ -8,7 +8,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from autoclipper.analysis import AnalysisResult, ScorerInfo, VodSummary
+from autoclipper.analysis import AnalysisResult, Candidate, ScorerInfo, VodSummary
 from autoclipper.labels.moments import merge_clips_into_moments
 from autoclipper.labels.windows import make_windows, windows_for_vods
 from autoclipper.models.candidates import (
@@ -308,6 +308,29 @@ def test_a_viewer_clip_candidate_is_cut_around_its_best_window() -> None:
     clip_backed = [c for c in candidates if c.n_viewer_clips]
     assert [c.source for c in clip_backed] == ["both"]
     assert clip_backed[0].score == 3.0
+
+
+def test_a_viewer_clip_that_starts_inside_its_best_window_does_not_cut_it() -> None:
+    # 500-510 s scores best over the clips' span, and is no candidate of its own: 450 s, less
+    # than a minute before it, scores higher.
+    scores = scores_with_peaks(600.0, {10: 7.0, 45: 9.0, 50: 5.0})
+    params = CandidateParams(smooth_windows=1)
+
+    def candidates(*moments: MomentInput) -> list[Candidate]:
+        return generate_candidates(scores, duration_s=600.0, moments=moments, params=params)
+
+    def clipped(start_s: float) -> Candidate:
+        found = candidates(MomentInput("m0", start_s, 530.0, ("a",)))
+        # Nothing but the viewers' own candidate depends on their clips.
+        spans = [(c.start_s, c.end_s, c.score) for c in found if c.source == "discovered"]
+        assert spans == [(c.start_s, c.end_s, c.score) for c in candidates()]
+        (own,) = [c for c in found if c.source == "viewer_clips"]
+        return own
+
+    assert clipped(508.0).start_s == 500.0
+    # Clips that start before their best window, or with it, start where they did.
+    assert clipped(500.0).start_s == 500.0
+    assert clipped(494.0).start_s == 494.0
 
 
 def test_empty_and_out_of_range_moments_are_skipped() -> None:

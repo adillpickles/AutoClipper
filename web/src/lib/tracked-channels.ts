@@ -13,6 +13,7 @@
 
 import { useSyncExternalStore } from "react";
 
+import { channelInfoKey, isYouTubeChannel } from "@/lib/api/channel";
 import type { ChannelInfo } from "@/lib/api/types";
 
 export const TRACKED_CHANNELS_KEY = "autoclipper.tracked-channels";
@@ -37,7 +38,7 @@ export interface AutoProcess {
 }
 
 export interface TrackedChannel {
-  /** Lowercase Twitch login; the key. */
+  /** The key: a lowercase Twitch login, or a YouTube channel's `yt:` and its ID. */
   login: string;
   display_name: string;
   profile_image_url: string | null;
@@ -55,7 +56,19 @@ export interface TrackedChannel {
 export type TrackResult = "added" | "updated" | "full";
 
 const EMPTY: readonly TrackedChannel[] = [];
-const LOGIN_PATTERN = /^[a-z0-9][a-z0-9_]{0,24}$/;
+const LOGIN_PATTERN = /^(?:[a-z0-9][a-z0-9_]{0,24}|yt:UC[A-Za-z0-9_-]{22})$/;
+
+type NamedChannel = Pick<
+  ChannelInfo,
+  "login" | "display_name" | "profile_image_url"
+> &
+  Partial<Pick<ChannelInfo, "platform" | "broadcaster_id">>;
+
+/** A key as it's stored: logins in lower case, YouTube IDs with their case. */
+function storedKey(login: string): string {
+  const trimmed = login.trim();
+  return isYouTubeChannel(trimmed) ? trimmed : trimmed.toLowerCase();
+}
 
 let cachedRaw: string | null | undefined;
 let cachedChannels: readonly TrackedChannel[] = EMPTY;
@@ -119,7 +132,7 @@ function readBaselines(): Record<string, string[] | null> {
  * listed then, until `startVisitBaseline` sets it from the channel's first listing.
  */
 export function visitBaseline(login: string): ReadonlySet<string> | null {
-  const key = login.trim().toLowerCase();
+  const key = storedKey(login);
   const baselines = readBaselines();
   if (!(key in baselines)) {
     baselines[key] =
@@ -140,7 +153,7 @@ export function startVisitBaseline(
   login: string,
   videoIds: readonly string[],
 ): void {
-  const key = login.trim().toLowerCase();
+  const key = storedKey(login);
   const baselines = readBaselines();
   if (baselines[key]) return;
   baselines[key] = [...new Set(videoIds)];
@@ -177,8 +190,7 @@ function parseAutoProcess(value: unknown): AutoProcess | null {
 function parseEntry(value: unknown): TrackedChannel | null {
   if (typeof value !== "object" || value === null) return null;
   const entry = value as Record<string, unknown>;
-  const login =
-    typeof entry.login === "string" ? entry.login.trim().toLowerCase() : "";
+  const login = typeof entry.login === "string" ? storedKey(entry.login) : "";
   if (!LOGIN_PATTERN.test(login)) return null;
   const displayName =
     typeof entry.display_name === "string" && entry.display_name.trim()
@@ -267,10 +279,10 @@ function write(channels: readonly TrackedChannel[]): void {
  * Returns `"full"` without changing anything when 12 are tracked.
  */
 export function trackChannel(
-  channel: Pick<ChannelInfo, "login" | "display_name" | "profile_image_url">,
+  channel: NamedChannel,
   now: Date = new Date(),
 ): TrackResult {
-  const login = channel.login.trim().toLowerCase();
+  const login = channelInfoKey(channel);
   const channels = readTrackedChannels();
   const index = channels.findIndex((entry) => entry.login === login);
   if (index >= 0) {
@@ -297,7 +309,7 @@ export function trackChannel(
 
 /** Stop tracking a channel. */
 export function untrackChannel(login: string): void {
-  const key = login.trim().toLowerCase();
+  const key = storedKey(login);
   const channels = readTrackedChannels();
   if (!channels.some((entry) => entry.login === key)) return;
   forgetBaseline(key);
@@ -305,10 +317,8 @@ export function untrackChannel(login: string): void {
 }
 
 /** Keep a tracked channel's name and avatar current (a no-op for an untracked one). */
-export function updateChannelInfo(
-  channel: Pick<ChannelInfo, "login" | "display_name" | "profile_image_url">,
-): void {
-  const login = channel.login.trim().toLowerCase();
+export function updateChannelInfo(channel: NamedChannel): void {
+  const login = channelInfoKey(channel);
   const channels = readTrackedChannels();
   const index = channels.findIndex((entry) => entry.login === login);
   if (index < 0) return;
@@ -338,7 +348,7 @@ export function updateChannelInfo(
  * and after that only the VODs it shows.
  */
 export function markVodsSeen(login: string, videoIds: readonly string[]): void {
-  const key = login.trim().toLowerCase();
+  const key = storedKey(login);
   const channels = readTrackedChannels();
   const index = channels.findIndex((entry) => entry.login === key);
   if (index < 0) return;
@@ -365,7 +375,7 @@ export function setAutoProcess(
   newestCreatedAt: string | null = null,
   now: Date = new Date(),
 ): void {
-  const key = login.trim().toLowerCase();
+  const key = storedKey(login);
   const channels = readTrackedChannels();
   const index = channels.findIndex((entry) => entry.login === key);
   if (index < 0) return;
@@ -393,11 +403,11 @@ export function setAutoProcess(
 /** Whether a VOD is one the channel's switch should queue: created after it went on. */
 export function isAutoProcessVod(
   auto: AutoProcess | null,
-  vod: { created_at: string },
+  vod: { created_at: string | null },
 ): boolean {
   if (auto === null) return false;
   if (auto.after === null) return true;
-  const created = Date.parse(vod.created_at);
+  const created = Date.parse(vod.created_at ?? "");
   return !Number.isNaN(created) && created > Date.parse(auto.after);
 }
 

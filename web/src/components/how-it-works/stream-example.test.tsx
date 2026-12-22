@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WindowScores } from "@/lib/api/types";
 import type { ClipPick, Explanation, Piece } from "@/lib/how-it-works";
-import { MODEL_SIGNALS } from "@/lib/how-it-works-data";
+import { APP_MODEL } from "@/lib/how-it-works-data";
 
 import { StreamExample } from "./stream-example";
 
@@ -60,6 +60,9 @@ function pick(rank: number, overrides: Partial<ClipPick> = {}): ClipPick {
     rankScore: rank === 1 ? 3.0 : 2.0,
     peakIndex: rank === 1 ? 2 : 6,
     source: "both",
+    displayScore: null,
+    grades: [],
+    clipCount: 1,
     ...overrides,
   };
 }
@@ -79,6 +82,8 @@ function explanation(overrides: Partial<Explanation> = {}): Explanation {
     minGapS: 60,
     scoredFrom: "chat_and_voice",
     trainedModel: false,
+    model: null,
+    modelRating: false,
     trace: null,
     ...overrides,
   };
@@ -450,11 +455,15 @@ describe("StreamExample", () => {
         "Each piece is scored by how often YouTube viewers replayed it (its Most replayed data).",
       ],
       [
-        { scoredFrom: "chat_and_voice" as const, trainedModel: true },
-        `A trained model scores each piece from ${MODEL_SIGNALS} chat and voice signals.`,
+        {
+          scoredFrom: "chat_and_voice" as const,
+          trainedModel: true,
+          model: APP_MODEL,
+        },
+        `A trained model scores each piece from ${APP_MODEL.signals} chat and voice signals.`,
       ],
       [
-        { scoredFrom: "chat" as const, trainedModel: true },
+        { scoredFrom: "chat" as const, trainedModel: true, model: APP_MODEL },
         "A trained model scores each piece from its chat.",
       ],
       [

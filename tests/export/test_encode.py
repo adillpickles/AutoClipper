@@ -5,12 +5,16 @@ import itertools
 import json
 import math
 import os
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from autoclipper.export import encode as encode_module
 from autoclipper.export.cut import ContextPadding, Interval, IntervalTooShortError
 from autoclipper.export.encode import (
     EncodeSettings,
@@ -760,3 +764,34 @@ def test_export_clip_avoids_redundant_ffprobe_calls_on_regular_source(source: Pa
     ffprobe_calls = [c for c in runner.commands if c.program == "ffprobe"]
     # 1 combined source probe, 1 stream_ends, 1 keyframe search, 1 combined output probe.
     assert len(ffprobe_calls) == 4
+
+
+def test_two_exports_prepare_together_but_encode_one_at_a_time(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(encode_module, "ENCODE_SLOTS", threading.BoundedSemaphore(1))
+    together = threading.Barrier(2, timeout=10)
+    encoding = threading.Lock()
+    overlaps: list[bool] = []
+
+    def encode() -> None:
+        overlaps.append(not encoding.acquire(blocking=False))
+        threading.Event().wait(0.1)
+        if not overlaps[-1]:
+            encoding.release()
+
+    def prepare(*_: object) -> list[str]:
+        together.wait()  # passes only when both exports are here at once
+        return []
+
+    def export(name: str) -> None:
+        export_clip(
+            replace(request(source, 10.0, 40.0), output=source.parent / name),
+            filters_for_cut=prepare,
+            runner=FakeRunner(output=output_for(30.0), on_ffmpeg=encode),
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(export, ["a.mp4", "b.mp4"]))
+
+    assert overlaps == [False, False]

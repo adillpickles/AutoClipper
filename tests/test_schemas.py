@@ -22,6 +22,7 @@ from autoclipper.schemas import (
     is_youtube_video_id,
     parse_channel,
     parse_vod,
+    parse_youtube_channel,
     served_timeline_span,
     timeline_points,
     timeline_step_s,
@@ -155,8 +156,6 @@ def test_invalid_vod_message_uses_shorts_specific_text_for_shorts_links() -> Non
     [
         pytest.param("user_001", "user_001", id="bare-login"),
         pytest.param("  User_001  ", "user_001", id="padded-login"),
-        pytest.param("@User_001", "user_001", id="at-prefix"),
-        pytest.param("@some_streamer", "some_streamer", id="at-prefix-lower"),
         pytest.param("https://www.twitch.tv/user_001", "user_001", id="twitch-url"),
         pytest.param("http://twitch.tv/User_001/", "user_001", id="twitch-url-slash"),
         pytest.param("twitch.tv/user_001", "user_001", id="twitch-url-no-scheme"),
@@ -198,6 +197,9 @@ def test_parse_channel_accepts_logins_and_urls(raw: str, expected: str) -> None:
         "https://twitch.tv/user_001/extra",
         "https://twitch.tv/user_001/videos/9000000001",
         "@",
+        # An @handle is a YouTube channel.
+        "@user_001",
+        "yt:UCMockVideos000000000000",
     ],
 )
 def test_parse_channel_rejects_invalid_inputs(raw: str) -> None:
@@ -521,3 +523,69 @@ def test_profile_trims_its_name_and_clears_empty_caption_options() -> None:
 def test_profile_rejects_blank_or_too_long_names(name: str) -> None:
     with pytest.raises(ValidationError, match="must be 1 to 40 characters after trimming"):
         Profile(profile_id="profile", name=name)
+
+
+CHANNEL_ID = "UCMockVideos000000000000"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("@Mock_Videos", "@mock_videos"),
+        ("  @mock.videos-1  ", "@mock.videos-1"),
+        ("https://www.youtube.com/@MockVideos", "@mockvideos"),
+        ("youtube.com/@mockvideos/streams?view=0#top", "@mockvideos"),
+        ("m.youtube.com/@mockvideos/", "@mockvideos"),
+        ("HTTPS://YOUTUBE.COM/@MOCKVIDEOS", "@mockvideos"),
+        ("https://www.youtube.com/%40mockvideos", "@mockvideos"),
+        ("https://www.youtube.com/@%E6%97%A5%E6%9C%AC", "@\u65e5\u672c"),
+        ("@\u65e5\u672c", "@\u65e5\u672c"),
+        # Refused as a bare @name, but a full link is clear.
+        ("youtube.com/@login", "@login"),
+        (f"https://www.youtube.com/channel/{CHANNEL_ID}", f"channel/{CHANNEL_ID}"),
+        (f"youtube.com/channel/{CHANNEL_ID}/videos", f"channel/{CHANNEL_ID}"),
+        (f"yt:{CHANNEL_ID}", f"channel/{CHANNEL_ID}"),
+        ("https://www.youtube.com/c/MockVideos", "c/MockVideos"),
+        ("youtube.com/user/MockVideos/featured", "user/MockVideos"),
+    ],
+)
+def test_parse_youtube_channel_accepts_handles_and_links(raw: str, expected: str) -> None:
+    assert parse_youtube_channel(raw) == expected
+    # Never a Twitch login or a video as well.
+    assert parse_channel(raw) is None
+    assert parse_vod(raw) is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "@",
+        "mock_videos",
+        "twitch.tv/mock_videos",
+        "@login",
+        "@Videos",
+        "@two words",
+        "@a/b",
+        "@me@example.com",
+        "youtube.com",
+        "youtube.com/",
+        "youtube.com/@",
+        "youtube.com/@a%2Fb",
+        "youtube.com/@..%2f..",
+        "youtube.com/channel/",
+        "youtube.com/channel/UCshort",
+        "youtube.com/channel/ucmockvideos000000000000",
+        "youtube.com/c/",
+        "youtube.com/watch?v=AbCdEfGhIjK",
+        "youtube.com/playlist?list=PL123",
+        "youtube.com/feed/subscriptions",
+        "https://youtu.be/AbCdEfGhIjK",
+        "https://youtube.com.example/@mockvideos",
+        "https://example.com/youtube.com/@mockvideos",
+        "yt:mock_videos",
+        "yt:UCshort",
+    ],
+)
+def test_parse_youtube_channel_rejects_everything_else(raw: str) -> None:
+    assert parse_youtube_channel(raw) is None

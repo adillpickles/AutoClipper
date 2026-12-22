@@ -100,13 +100,14 @@ export function AiHelperSection({
           AI helper
         </h2>
         <InfoTip label="About the AI helper">
-          When it&apos;s on, each new analysis sends the text of its top 10
-          clips (the chat messages and, if one was made, the transcript) to{" "}
-          {providerName} with your key. It sends at most 2 requests and waits at
-          most 35 seconds. Back come a one-line summary for each clip card and a
-          small nudge that can only swap clips that scored nearly the same.
-          Audio, video, file paths and chatter names are never sent. The key is
-          saved only in AutoClipper&apos;s data folder on this computer.
+          When it&apos;s on, each new analysis sends the text of the clips it
+          shows, up to 20 (the chat messages and, if one was made, the
+          transcript), to {providerName} with your key. It sends at most 4
+          requests and waits at most 35 seconds. Back come a one-line summary
+          for each clip card and a small nudge that can only swap clips that
+          scored nearly the same. Audio, video, file paths and chatter names are
+          never sent. The key is saved only in AutoClipper&apos;s data folder on
+          this computer.
         </InfoTip>
         <Switch
           className="ml-auto"

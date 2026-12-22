@@ -172,8 +172,11 @@ describe("titles and links", () => {
       broadcaster_id: "UCabcdefghijklmnopqrstuv",
       broadcaster_login: "samename",
     });
-    // The Channels page is Twitch's: a YouTube channel has none.
-    expect(channelPageHref(youtube)).toBeNull();
+    expect(channelPageHref(youtube)).toBe(
+      "/channels?channel=yt%3AUCabcdefghijklmnopqrstuv",
+    );
+    // An old analysis that kept no channel ID has no page to open.
+    expect(channelPageHref({ ...youtube, broadcaster_id: null })).toBeNull();
     expect(channelKey(youtube)).toBe("yt:UCabcdefghijklmnopqrstuv");
     expect(channelParam(youtube)).toBe("yt:UCabcdefghijklmnopqrstuv");
     expect(channelParam(twitch)).toBe("samename");
@@ -396,12 +399,11 @@ describe("channelGroups", () => {
         latestAt: "2026-11-26T10:00:00Z",
       },
       {
-        // The Channels page is Twitch's: a YouTube channel has none.
         key: "yt:UCabcdefghijklmnopqrstuv",
         param: "yt:UCabcdefghijklmnopqrstuv",
         name: "On YouTube",
         avatarUrl: null,
-        href: null,
+        href: "/channels?channel=yt%3AUCabcdefghijklmnopqrstuv",
         count: 1,
         latestAt: "2026-11-25T10:00:00Z",
       },

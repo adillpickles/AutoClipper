@@ -243,12 +243,9 @@ describe("HowItWorksView", () => {
       rows.map((r) => within(r).getByRole("rowheader").textContent),
     ).toEqual([
       "Random",
-      "Chat only",
-      "Loudness only",
-      "Chat + loudness",
       "Chat + loudness + rulesFallbackLower scores at edges, silence and greetings",
-      "Logistic regressionAdds up 39 signals, each with a learned weight",
-      "LightGBM, 5 runs averagedIn the appMany small yes/no rules that vote",
+      "The model beforeLearned from 4 big streamers",
+      "The model nowIn the appLearned from 36 big and small streamers",
     ]);
     expect(
       rows.map((r) =>
@@ -257,20 +254,17 @@ describe("HowItWorksView", () => {
           .map((c) => c.textContent),
       ),
     ).toEqual([
-      ["83%", "19%"],
-      ["76%", "32%"],
-      ["82%", "21%"],
-      ["78%", "25%"],
-      ["79%", "26%"],
-      ["86%", "36%"],
-      ["87%", "45%"],
+      ["6%", "6%"],
+      ["25%", "18%"],
+      ["28%", "14%"],
+      ["34%", "26%"],
     ]);
     expect(screen.getByTestId("score-formula").textContent).toBe(
       "score = chat z + loudness z",
     );
     // The fallback ranked this result, so the page says so and shows no model math.
     expect(screen.getByTestId("ranked-with").textContent).toBe(
-      "This stream was ranked with chat + loudness, the app’s fallback.",
+      "This stream was ranked with chat + loudness (the app’s fallback).",
     );
     expect(screen.queryByTestId("model-math")).toBeNull();
     // The plot draws one range per row, named for screen readers.
@@ -278,25 +272,82 @@ describe("HowItWorksView", () => {
       within(screen.getByTestId("model-plot"))
         .getAllByRole("img")
         .map((el) => el.getAttribute("aria-label")),
-    ).toContain("LightGBM, 5 runs averaged: 45%, range 36–56%");
-    // The final test's outcome, in words, next to the validation lead.
+    ).toContain("The model now: 34%, range 24–44%");
+    // The test's outcome in words, with how sure it is.
     expect(screen.getByTestId("held-out").textContent).toContain(
-      "the fallback found more of the biggest clips than the model. So the model isn’t proven better.",
+      "The model beat the fallback on 6 of the 10 streamers and lost on 3.",
     );
     expect(
       within(screen.getByTestId("strongest-signals"))
         .getAllByRole("listitem")
         .map((li) => li.textContent),
     ).toEqual([
+      "How many people are chatting",
       "Laughing in chat",
-      "How much the voice level swings",
-      "The loudest moment",
-      "Chat speed 20–30 seconds later",
-      "Longer chat messages",
+      "Typing in capitals",
+      "Chat saying “clip”",
+      "Quiet viewers speaking up",
     ]);
   });
 
-  it("shows the model's math when the model ranked the stream", async () => {
+  it("says how much of the stream a clip beat when today's model ranked it", async () => {
+    const base = WS.scores.map((_, i) => (i === 7 ? 0.9948 : 0.3));
+    const clips = WS.scores.map((_, i) => (i === 7 ? 0.1 : 0));
+    const scores = base.map((s, i) => s + clips[i]);
+    await renderWith({
+      ...RESULT,
+      display_score_is_model_rating: true,
+      scorer: {
+        kind: "trained_model",
+        name: "view_ranker",
+        run_id: "view-ranker-v1",
+      },
+      window_scores: {
+        ...WS,
+        scores,
+        smoothed: scores,
+        base_scores: base,
+        clip_points: clips,
+        rule_adjustments: [],
+      },
+    });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^Clip 1 at 0:47: how it was picked/,
+      }),
+    );
+    const steps = screen.getByRole("region", { name: "How clip 1 was picked" });
+    const score = within(steps).getByRole("group", { name: "Score 1.094" });
+    expect(score.textContent).toContain("this beats 99.4% of the stream.");
+    // Each part of the score explains itself when picked.
+    fireEvent.click(
+      within(score).getByRole("button", { name: "Viewer clips +0.100" }),
+    );
+    expect(score.textContent).toContain(
+      "3 viewer clips here. The more people clip a moment, the more it adds.",
+    );
+    expect(score.textContent).not.toContain("99.4%");
+    // Its number is its place on the stream's own scale.
+    expect(steps.textContent).toContain("77 out of 100");
+    expect(within(steps).getByTestId("stream-scale").textContent).toBe(
+      "770: beats 9 in 10 pieces100: the best piece",
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+    expect(screen.getByTestId("stage-line").textContent).toContain(
+      "from 81 chat and voice signals.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
+    const math = screen.getByTestId("model-math").textContent ?? "";
+    expect(math).toContain("tree₃₀₀");
+    expect(math).toContain(
+      "share of the stream’s pieces it beats, averaged over 5 models",
+    );
+    expect(math).toContain("clip 1 = 0.994");
+    // The test mixed the rules in; it never ran them on top of this model.
+    expect(math).toContain("mixing them in found fewer");
+  });
+
+  it("shows the first model's math on a stream it ranked", async () => {
     await renderWith({
       ...RESULT,
       scorer: {
@@ -832,6 +883,59 @@ describe("HowItWorksView", () => {
       expect(screen.queryByTestId("clip-explainer")).toBeNull();
     });
 
+    it("splits the fallback's 0 to 100 number into its grades", async () => {
+      await renderWith(WALK);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /^Clip 1 at 0:47: how it was picked/,
+        }),
+      );
+      const parts = screen.getByRole("group", {
+        name: "How much each grade counts",
+      });
+      expect(
+        within(parts)
+          .getAllByRole("button")
+          .map((b) => b.textContent),
+      ).toEqual(["Chat A 45%", "Audio A 30%", "Viewer clips B 25%"]);
+      fireEvent.click(within(parts).getByRole("button", { name: /^Audio A/ }));
+      expect(parts.textContent).toContain("The loudest moment of the stream");
+      expect(screen.queryByTestId("stream-scale")).toBeNull();
+    });
+
+    it("shows what viewer clips added to a clip's score", async () => {
+      await renderWith({
+        ...WALK,
+        window_scores: {
+          ...WALK.window_scores!,
+          clip_points: WS.scores.map((_, i) => (i === 7 ? 1.25 : 0)),
+        },
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /^Clip 1 at 0:47: how it was picked/,
+        }),
+      );
+      const before = (FINAL_7 - 1.25).toFixed(2);
+      const steps = screen.getByRole("region", {
+        name: "How clip 1 was picked",
+      });
+      expect(steps.textContent).toContain(
+        `Viewers clipped it: ${before} → ${FINAL_7.toFixed(2)}.`,
+      );
+      fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+      expect(screen.getByTestId("stage-line").textContent).toBe(
+        "Higher when chat and voice jump above usual. Moments viewers clipped score higher.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
+      expect(screen.getByTestId("ranked-with").textContent).toContain(
+        "and viewer clips.",
+      );
+      expect(screen.getByTestId("walkthrough").textContent).toContain(
+        `${before} + 1.25 = ${FINAL_7.toFixed(2)}`,
+      );
+    });
+
     it("gives every clip line the same chat and voice numbers as its steps", async () => {
       await renderWith(WALK);
       // Clip 1's peak: 4.5/s against the stream's 1.0/s, voice z 0.5.
@@ -919,12 +1023,12 @@ describe("HowItWorksView", () => {
       // The math view, not the clip steps again in words.
       expect(text).not.toContain("kept half");
       expect(text).not.toContain("Rank");
-      expect(screen.getByTestId("table-gap").textContent).toBe(
-        "Even random picks often match, so biggest clips shows the real gap.",
+      expect(screen.getByTestId("quiet-chat").textContent).toBe(
+        "Quiet chat: the same streams with only 1 in 20 chatters left.",
       );
       expect(document.body.textContent).not.toContain("matters most");
-      expect(screen.getByTestId("model-why").textContent).toBe(
-        "The model led on all 4 streamers, but it was picked on these same streams, and one streamer gave much of its lead.",
+      expect(screen.getByTestId("held-out").textContent).toBe(
+        "The model beat the fallback on 6 of the 10 streamers and lost on 3. That’s a small test, so the real gap could be smaller, or none.",
       );
     });
 

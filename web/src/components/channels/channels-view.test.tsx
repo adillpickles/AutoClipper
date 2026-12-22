@@ -211,6 +211,32 @@ const MIXED = listing(
   "User_001",
 );
 
+const YOUTUBE_KEY = "yt:UCMockVideos000000000000";
+
+const YOUTUBE: ChannelVodsResponse = {
+  channel: {
+    platform: "youtube",
+    broadcaster_id: "UCMockVideos000000000000",
+    login: "mockvideos",
+    display_name: "Mock Videos",
+    profile_image_url: null,
+  },
+  vods: [
+    vod("yt-MockStream1", {
+      title: "Synthetic live stream",
+      created_at_estimated: true,
+      was_live: true,
+    }),
+    vod("yt-MockVideo01", {
+      title: "Synthetic video",
+      created_at: null,
+      created_at_estimated: false,
+      was_live: false,
+    }),
+  ],
+  truncated: false,
+};
+
 function track(login: string, displayName = login) {
   trackChannel({ login, display_name: displayName, profile_image_url: null });
 }
@@ -1157,6 +1183,142 @@ describe("ChannelsView", () => {
         })
       ).textContent,
     ).toMatch(/TWITCH_CLIENT_ID/);
+  });
+
+  it("tracks a YouTube channel under its ID and shows its videos without the auto switch", async () => {
+    state.getChannelVods.mockResolvedValue(YOUTUBE);
+    const { unmount } = render(<ChannelsView />);
+    fireEvent.change(await screen.findByLabelText("Channel name or link"), {
+      target: { value: "@MockVideos" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Track" }));
+    await waitFor(() =>
+      expect(state.push).toHaveBeenCalledWith(
+        `/channels?channel=${encodeURIComponent(YOUTUBE_KEY)}`,
+        { scroll: false },
+      ),
+    );
+    expect(state.getChannelVods).toHaveBeenCalledWith("@MockVideos", 20);
+    unmount();
+
+    state.searchParams = new URLSearchParams({ channel: YOUTUBE_KEY });
+    render(<ChannelsView />);
+    await screen.findByText("Synthetic live stream");
+    expect(within(tile("Synthetic live stream")).getByText(/ago/).textContent)
+      // Only roughly known dates never read as exact ones.
+      .toMatch(/^\d+ \w+ ago · Live stream$/);
+    expect(tile("Synthetic video").textContent).not.toMatch(/Live stream|ago/);
+    expect(
+      screen
+        .getByRole("link", { name: /Open on YouTube/ })
+        .getAttribute("href"),
+    ).toBe("https://www.youtube.com/channel/UCMockVideos000000000000/videos");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Mock Videos on YouTube" }),
+    ).toBeTruthy();
+    // Its videos were remembered under the whole key, colon and all.
+    expect(readTrackedChannels()[0]).toMatchObject({
+      login: YOUTUBE_KEY,
+      seen_vod_ids: ["yt-MockStream1", "yt-MockVideo01"],
+    });
+  });
+
+  it("marks a video found later as new and then as seen", async () => {
+    trackChannel(YOUTUBE.channel);
+    markVodsSeen(YOUTUBE_KEY, ["yt-MockVideo01"]);
+    state.getChannelVods.mockResolvedValue(YOUTUBE);
+    render(<ChannelsView />);
+    await screen.findByText("Synthetic live stream");
+    expect(within(tile("Synthetic live stream")).getByText("New")).toBeTruthy();
+    expect(within(tile("Synthetic video")).queryByText("New")).toBeNull();
+    await waitFor(() =>
+      expect(readTrackedChannels()[0].seen_vod_ids).toContain("yt-MockStream1"),
+    );
+  });
+
+  it("keeps YouTube channels on the page without Twitch keys", async () => {
+    track("user_001");
+    trackChannel(YOUTUBE.channel);
+    state.getChannelVods.mockImplementation(async (channel: string) => {
+      if (channel === YOUTUBE_KEY) return YOUTUBE;
+      throw new ApiRequestError(503, {
+        code: "twitch_credentials_missing",
+        message: "Set the keys.",
+        details: { missing: ["TWITCH_CLIENT_ID"] },
+      });
+    });
+    const { unmount } = render(<ChannelsView />);
+    await screen.findByText("Synthetic live stream");
+    expect(
+      await screen.findByRole("heading", { name: "Twitch credentials needed" }),
+    ).toBeTruthy();
+    // Trying Twitch again leaves the YouTube list as it is.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByText("Synthetic live stream")).toBeTruthy();
+    await settle();
+    expect(lookupsOf(YOUTUBE_KEY.toLowerCase())).toBe(1);
+    expect(lookupsOf("user_001")).toBe(2);
+    unmount();
+
+    // On its own page the YouTube channel has nothing to do with the keys.
+    state.searchParams = new URLSearchParams({ channel: YOUTUBE_KEY });
+    render(<ChannelsView />);
+    await screen.findByText("Synthetic live stream");
+    await settle();
+    expect(
+      screen.queryByRole("heading", { name: "Twitch credentials needed" }),
+    ).toBeNull();
+  });
+
+  it("shows a YouTube failure on its channel only", async () => {
+    track("user_001", "User_001");
+    trackChannel(YOUTUBE.channel);
+    state.getChannelVods.mockImplementation(async (channel: string) => {
+      if (channel === "user_001") return MIXED;
+      throw new ApiRequestError(502, {
+        code: "upstream_unavailable",
+        message: "YouTube couldn't be reached.",
+        details: null,
+      });
+    });
+    render(<ChannelsView />);
+    await screen.findByText("Fresh stream");
+    expect(
+      await screen.findByText(/YouTube couldn't be reached\./),
+    ).toBeTruthy();
+  });
+
+  it("keeps a Twitch and a YouTube failure on their own channels", async () => {
+    track("user_001");
+    trackChannel(YOUTUBE.channel);
+    state.getChannelVods.mockImplementation(async (channel: string) => {
+      throw new ApiRequestError(502, {
+        code: "upstream_unavailable",
+        message:
+          channel === "user_001" ? "Twitch is down." : "YouTube is down.",
+        details: null,
+      });
+    });
+    render(<ChannelsView />);
+    expect(await screen.findByText(/Twitch is down\./)).toBeTruthy();
+    expect(await screen.findByText(/YouTube is down\./)).toBeTruthy();
+    expect(screen.queryByText(/Couldn't load your channels/)).toBeNull();
+  });
+
+  it("opens a YouTube channel that's already tracked, also with a full list", async () => {
+    trackChannel(YOUTUBE.channel);
+    for (let i = 1; i < 12; i += 1) track(`user_${i}`);
+    state.getChannelVods.mockResolvedValue(YOUTUBE);
+    state.searchParams = new URLSearchParams("channel=@mockvideos&track=1");
+    render(<ChannelsView />);
+    await waitFor(() =>
+      expect(state.replace).toHaveBeenCalledWith(
+        `/channels?channel=${encodeURIComponent(YOUTUBE_KEY)}`,
+        { scroll: false },
+      ),
+    );
+    expect(readTrackedChannels()).toHaveLength(12);
   });
 
   it("explains missing credentials under the track field too", async () => {

@@ -42,6 +42,8 @@ function math(overrides: Partial<PieceMath> = {}): PieceMath {
     chat: { value: 1, z: 0.5, mean: 1, std: 0.5 },
     loudness: { value: 0.1, z: 0.25, mean: 0.1, std: 0.02 },
     base: 0.75,
+    ruled: 0.75,
+    clips: 0,
     final: 0.75,
     rule: null,
     ...overrides,
@@ -65,6 +67,9 @@ function pick(rank: number, startS: number, endS: number, rankScore = 1) {
     rankScore,
     peakIndex: null,
     source: "discovered",
+    displayScore: null,
+    grades: [],
+    clipCount: 0,
   } satisfies ClipPick;
 }
 

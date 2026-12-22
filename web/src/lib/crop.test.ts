@@ -9,6 +9,7 @@ import {
   FACECAM_MIN_ASPECT,
   clampRect,
   conformRect,
+  cropOnPath,
   defaultMainCrop,
   facecamBoxShape,
   facecamPaneAspect,
@@ -622,5 +623,34 @@ describe("requests and placement", () => {
     expect(
       framingFace({ face: { x: Number.NaN, y: 0.1, w: 0.1, h: 0.1 } }),
     ).toBeNull();
+  });
+});
+
+describe("cropOnPath", () => {
+  const BOX: Rect = { x: 0.342, y: 0, w: 0.316, h: 1 };
+  const middleAt = (path: Parameters<typeof cropOnPath>[1], timeS: number) => {
+    const box = cropOnPath(BOX, path, timeS);
+    return box.x + box.w / 2;
+  };
+
+  it("stands still between moves, jumps at once and eases in and out", () => {
+    const path = [
+      { at_s: 100, x: 0.3, ease_s: 0 },
+      { at_s: 110, x: 0.7, ease_s: 0 },
+      { at_s: 120, x: 0.5, ease_s: 1 },
+    ];
+    expect(middleAt(path, 90)).toBeCloseTo(0.3, 6); // before the clip
+    expect(middleAt(path, 109.99)).toBeCloseTo(0.3, 6);
+    expect(middleAt(path, 110)).toBeCloseTo(0.7, 6);
+    expect(middleAt(path, 120)).toBeCloseTo(0.7, 6);
+    // The renderer's curve: a quarter of the time is 5/32 of the way.
+    expect(middleAt(path, 120.25)).toBeCloseTo(0.7 - 0.2 * (5 / 32), 6);
+    expect(middleAt(path, 120.5)).toBeCloseTo(0.6, 6);
+    expect(middleAt(path, 200)).toBeCloseTo(0.5, 6);
+  });
+
+  it("keeps the box's size and stays inside the frame", () => {
+    const box = cropOnPath(BOX, [{ at_s: 0, x: 0.02, ease_s: 0 }], 5);
+    expect(box).toEqual({ x: 0, y: 0, w: 0.316, h: 1 });
   });
 });

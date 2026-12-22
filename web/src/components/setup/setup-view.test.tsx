@@ -261,6 +261,41 @@ describe("SetupView", () => {
     );
   });
 
+  it("starts from the clip count an earlier analysis has, which finding moments keeps", async () => {
+    const { job } = await state.client!.createJob({
+      vod: "9000000001",
+      clip_count: 2,
+    });
+    now += 10 * 60_000;
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    const customise = openCustomise();
+    expect(
+      (
+        within(customise).getByRole("spinbutton", {
+          name: "Number of clips",
+        }) as HTMLInputElement
+      ).value,
+    ).toBe("2");
+    expect(
+      within(customise)
+        .getByRole("button", { name: "Auto" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(screen.getByTestId("customise-summary").textContent).toContain(
+      "2 clips",
+    );
+
+    fireEvent.click(findMoments());
+    await waitFor(() =>
+      expect(state.push).toHaveBeenCalledWith(
+        `/jobs/${job.job_id}/results?reused=1`,
+      ),
+    );
+    const reused = await state.client!.getJob(job.job_id);
+    expect(reused.options?.clip_count).toBe(2);
+  });
+
   it("re-analyzes a VOD analyzed before with what the page shows", async () => {
     const { job } = await state.client!.createJob({ vod: "9000000001" });
     now += 10 * 60_000;

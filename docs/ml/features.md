@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Adopted. Build the **Phase 1** features first (everything in the chat, audio and context tables below); Phase 2 and 3 come after the MVP works. |
-| **Last updated** | 2026-11-30 |
+| **Last updated** | 2026-12-22 |
 
 ## Naming
 
@@ -66,6 +66,27 @@ Ordinary reactions such as "clip it" remain eligible signals. Do not remove all 
 - **chat-v2 (#192)** adds the last four rows of the table and changes no chat-v1 column: the new columns are appended to `FEATURE_COLUMNS`, so a model saved with chat-v1 features (its `features.json`) still finds every column it needs, and a dataset built with chat-v1 simply lacks the new ones. A dataset manifest lists the `feature_version`s it holds, so check it before comparing models across the bump.
 - `greeting` and `farewell` are optional lexicon categories (a lexicon without them counts 0). Unlike the reaction categories they match **whole messages**: a message counts only when it consists of the category's entries alone, repeated or with punctuation ("hi chat", "bye bye", "LATE!!"), so "hey what was that" and "he said bye" don't. Their `patterns` are tokens of such a message (e.g. `hi{2,}\b`, `(?:i'?m\s+)?(?:late|early|first|here)\b`), not searches. The answer limits (3 tokens, 25 characters) are the lexicon's optional `answers: {max_tokens, max_chars}` section, so changing them changes the lexicon `version`.
 - "Sent by nobody else in the window" compares the same normalized text as `chat_distinct_frac`. A message that is both short and a reaction ("lol") or an emote is never an answer, so a wave of laughter scores near 0 and a guessing game near 1. Ordinary reactive chat is often answer-shaped too ("bro what", "no shot"), especially in small channels, so on its own the column is a soft signal; the [ranking rule](modeling-plan.md#3-candidate-generation) that uses it is off by default until it is tuned on dataset v1.
+
+## Reaction features (`features_reactions`, #371)
+
+Computed when the scorer reads them, as the app's [view ranker](modeling-plan.md#2a-the-view-ranker-371) does. Where the chat features measure how busy one window is, these describe the **next 30 seconds** (this window and the next two, since chat reacts late) and don't depend on channel size: most are shares, percentiles within the VOD or comparisons with its last minutes, and the two plain values (`react_mean_len`, `react_sub_share`) are per message. Offline only. `x` below is a count summed over those 30 s.
+
+| Name | Definition |
+|---|---|
+| `react_chat_pct` | Percentile of the message count `x` among the VOD's windows |
+| `react_chat_vs_5m`, `react_chat_vs_15m`, `react_chat_vs_prev30` | `log((x + 3) / (m + 3))`, with `m` the mean `x` of windows t−32…t−3 (5 minutes), t−92…t−3 (15 minutes), or the count in the 30 s before |
+| `react_chat_z5m` | `x` against the mean and standard deviation (plus 1) of windows t−32…t−3 |
+| `react_unique_ratio`, `react_unique_pct` | Unique chatters per message in the window; percentile of unique chatters over the 30 s |
+| `react_<kind>_share`, `_pct`, `_z5m` | For each of 13 message kinds: `x / (messages + 5)`, the percentile of `x`, and `x` against the last 5 minutes as above |
+| `react_top_message_share`, `react_top_token_share` | Share of a window's messages that are its most repeated message / contain its most repeated token (windows with 5+ messages), highest over the 30 s |
+| `react_token_burst`, `react_token_burst_pct` | How far a token's count in a window is above its average per window in the VOD, `(n − e) / sqrt(e + 1)`, for the window's most unusual token, highest over the 30 s; scaled by `sqrt(median messages + 1)`, and as a percentile |
+| `react_burst2s_pct`, `react_burst2s_ratio` | The busiest 2 s of chat in the 30 s: as a percentile, and against what an even spread of the last 5 minutes would put in 2 s |
+| `react_mean_len`, `react_mean_len_pct` | Mean message length in characters over the 30 s, and its percentile |
+| `react_sub_share` | Share of the window's messages from subscribers (0 when the replay has no subscriber flag) |
+
+The 13 kinds: `laugh`, `hype` and `shock` (the lexicon's categories); `laugh_wide` (laugh plus skull and crying emoji and "dead"-style phrases); `question` (only "?"); `clip` (mentions "clip"); `caps` (four or more capital letters, no small ones); `emoji`; `win_loss` (only "W"s or only "L"s); `first_time` (the chatter's first message in this VOD); `returning` (first message, or silent for 10 minutes or more); `short` (at most two words); `emote_only`.
+
+**Implementation:** `autoclipper.features.reactions.compute_reaction_features(windows, messages, lexicon=...)` returns 55 Float64 columns per window, never null, `feature_version` `reactions-v1+lexicon-v<n>`. Clip links are removed first, as for the chat features. A percentile is `(rank − 0.5) / windows`, ties sharing their average rank. Sums and maxima near the VOD's end cover the windows that exist; "before" means earlier windows of the same VOD, 0 when there are none.
 
 ## Audio features (`features_audio`)
 

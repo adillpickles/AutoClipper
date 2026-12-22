@@ -36,12 +36,14 @@ import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import BinaryIO, Final
 
 from pydantic import SecretStr
 
+from autoclipper.fsutil import retry_windows_lock
 from autoclipper.ingest.chat import (
     ChatDownloadError,
     ChatMessage,
@@ -56,7 +58,7 @@ from autoclipper.ingest.media import (
     video_path_key,
     vod_url,
 )
-from autoclipper.ingest.youtube import youtube_id
+from autoclipper.ingest.youtube import read_youtube_live_status, youtube_id
 from autoclipper.privacy import pseudonymize
 
 log = logging.getLogger(__name__)
@@ -96,6 +98,23 @@ or returns False.
 def youtube_live_chat_raw_path(data_dir: Path, video_id: str) -> Path:
     """``<data_dir>/raw/chat/<key>.live_chat.json``: the raw replay, deleted after parsing."""
     return data_dir / "raw" / "chat" / f"{video_path_key(video_id)}{_RAW_SUFFIX}"
+
+
+CHAT_RECHECK_AFTER: Final = timedelta(hours=1)
+"""How long a saved "no chat replay" answer is trusted: YouTube can take a while to publish a
+stream's chat after it ends, so an analysis after this asks again (the media is kept)."""
+
+
+def chat_recheck_due(
+    data_dir: Path, video_id: str, *, answered_at: datetime, now: datetime
+) -> bool:
+    """Whether to ask YouTube again for a video that had no chat replay at `answered_at`.
+
+    Never for a video YouTube says wasn't a live stream: only streams have a chat replay.
+    """
+    if now - answered_at < CHAT_RECHECK_AFTER:
+        return False
+    return read_youtube_live_status(data_dir, video_id) != "not_live"
 
 
 def remove_youtube_live_chat_files(raw_path: Path) -> None:
@@ -244,7 +263,7 @@ def parse_youtube_live_chat_file(path: Path, *, video_id: str, salt: SecretStr) 
     youtube_id(video_id)
     _check_salt(salt)
     try:
-        with path.open("rb") as stream:
+        with retry_windows_lock(lambda: path.open("rb")) as stream:
             return _parse_stream(stream, video_id=video_id, salt=salt)
     except OSError as exc:
         raise ChatDownloadError(

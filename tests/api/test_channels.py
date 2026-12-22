@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
 
+from autoclipper.analyze import result_path
 from autoclipper.api import mock
 from autoclipper.api.app import create_app
 from autoclipper.api.channels import (
@@ -86,7 +87,6 @@ def samples(tmp_path: Path) -> SampleMedia:
     [
         ("user_001", "user_001"),
         ("  User_001  ", "user_001"),
-        ("@User_001", "user_001"),
         ("https://www.twitch.tv/user_001", "user_001"),
         ("http://twitch.tv/User_001/", "user_001"),
         ("twitch.tv/user_001", "user_001"),
@@ -160,6 +160,7 @@ def test_list_channel_vods_paginates_and_marks_analyzed(
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
     assert body["channel"] == {
+        "platform": "twitch",
         "broadcaster_id": "9000000001",
         "login": "user_001",
         "display_name": "User_001",
@@ -442,7 +443,8 @@ def test_list_channel_vods_maps_twitch_auth_rate_limit_and_server_errors(
     [
         ("https://www.twitch.tv/videos/9000000001", "VOD"),
         ("9000000001", "VOD"),
-        ("https://youtube.com/@streamer", "channel"),
+        ("https://youtube.com/playlist?list=PL123", "channel"),
+        ("@login", "channel"),
         ("   ", "channel"),
     ],
 )
@@ -542,6 +544,141 @@ def test_mock_channel_vods_scenarios_and_done_job_tracking(
     twitch_err = client.get(f"{API}/channels/vods", params={"channel": "twitch_error"})
     assert twitch_err.status_code == 502
     assert twitch_err.json()["error"]["code"] == "upstream_unavailable"
+
+
+def test_mock_youtube_channel_scenarios(tmp_path: Path, samples: SampleMedia) -> None:
+    service = MockService(samples=samples, output_dir=tmp_path, step_s=0.0, synchronous=True)
+    client = TestClient(create_app(service))
+
+    def get(channel: str, **params: int) -> dict[str, Any]:
+        query = {"channel": channel, **params}
+        return client.get(f"{API}/channels/vods", params=query).json()
+
+    body = get("https://www.youtube.com/@MockVideos")
+    assert body["channel"]["platform"] == "youtube"
+    assert body["channel"]["display_name"] == "Mock Videos"
+    assert [v["was_live"] for v in body["vods"]] == [True, False, True, False]
+    assert all(v["created_at_estimated"] for v in body["vods"])
+    # Its key lists the same channel, and the Twitch channel of that name is another one.
+    channel_id = body["channel"]["broadcaster_id"]
+    assert get(f"yt:{channel_id}") == body
+    assert get("mock_videos")["channel"]["platform"] == "twitch"
+
+    video = body["vods"][0]
+    created = client.post(f"{API}/jobs", json={"vod": video["url"]})
+    assert created.status_code == 201
+    job_id = created.json()["job_id"]
+    result_vod = client.get(f"{API}/jobs/{job_id}/result").json()["vod"]
+    assert result_vod["title"] == video["title"]
+    assert result_vod["duration_s"] == video["duration_s"]
+    assert result_vod["broadcaster_id"] == channel_id
+    after = get("@mockvideos", limit=1)
+    assert after["truncated"] is True
+    assert after["vods"][0]["analyzed"] is True
+    assert after["vods"][0]["last_job_id"] == job_id
+    # The Library's filter for the channel finds the analysis.
+    jobs = client.get(f"{API}/jobs", params={"channel": f"yt:{channel_id}"}).json()
+    assert [job["job_id"] for job in jobs["items"]] == [job_id]
+
+    empty = get("@empty_channel")
+    assert empty["vods"] == []
+    assert get(f"yt:{empty['channel']['broadcaster_id']}") == empty
+    assert get("@unknown_channel")["error"]["code"] == "channel_not_found"
+    assert get("@youtube_error")["error"]["code"] == "upstream_unavailable"
+
+
+# --- YouTube channels --------------------------------------------------------------------------
+
+
+def _youtube_tab(entries: list[dict[str, object]]) -> dict[str, object]:
+    return {
+        "channel_id": "UCMockVideos000000000000",
+        "channel": "Mock Videos",
+        "uploader_id": "@MockVideos",
+        "thumbnails": [],
+        "entries": entries,
+    }
+
+
+def _youtube_entry(youtube_id: str, timestamp: int | None) -> dict[str, object]:
+    return {
+        "id": youtube_id,
+        "title": f"Synthetic {youtube_id}",
+        "duration": 3600,
+        "timestamp": timestamp,
+        "view_count": 12,
+        "url": f"https://www.youtube.com/watch?v={youtube_id}",
+    }
+
+
+def test_youtube_channel_lists_without_twitch_keys_and_marks_analyzed(
+    tmp_path: Path, samples: SampleMedia
+) -> None:
+    service = _pipeline_service(tmp_path, samples)
+    saved = result_path(tmp_path / "artifacts", "yt-MockVideo02")
+    saved.parent.mkdir(parents=True)
+    saved.write_text("{}", encoding="utf-8")
+    asked: list[str] = []
+
+    def tab(url: str) -> dict[str, object]:
+        asked.append(url)
+        if url.endswith("/streams"):
+            return _youtube_tab([_youtube_entry("MockStream1", 1_790_000_100)])
+        return _youtube_tab(
+            [_youtube_entry("MockVideo02", 1_789_000_100), _youtube_entry("MockVideo01", None)]
+        )
+
+    app = create_app(service, youtube_tab=tab)
+    with TestClient(app) as client:
+        first = client.get(f"{API}/channels/vods", params={"channel": "@MockVideos"})
+        by_key = client.get(
+            f"{API}/channels/vods", params={"channel": "yt:UCMockVideos000000000000"}
+        )
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    body = first.json()
+    assert body["channel"] == {
+        "platform": "youtube",
+        "broadcaster_id": "UCMockVideos000000000000",
+        "login": "mockvideos",
+        "display_name": "Mock Videos",
+        "profile_image_url": None,
+    }
+    assert [
+        (v["video_id"], v["was_live"], v["analyzed"], v["created_at_estimated"])
+        for v in body["vods"]
+    ] == [
+        ("yt-MockStream1", True, False, True),
+        ("yt-MockVideo02", False, True, True),
+        ("yt-MockVideo01", False, False, False),
+    ]
+    assert body["vods"][2]["created_at"] is None
+    assert body["vods"][0]["url"] == "https://www.youtube.com/watch?v=MockStream1"
+    # The page asks by key from then on, which the kept listing answers.
+    assert by_key.json() == body
+    assert len(asked) == 2
+
+
+@pytest.mark.parametrize(
+    ("message", "status", "code"),
+    [
+        ("ERROR: [youtube:tab] @x: HTTP Error 404: Not Found", 404, "channel_not_found"),
+        ("Sign in to confirm you're not a bot", 502, "upstream_unavailable"),
+        ("ERROR: something new", 502, "upstream_unavailable"),
+    ],
+)
+def test_youtube_channel_errors_use_contract_codes(
+    tmp_path: Path, samples: SampleMedia, message: str, status: int, code: str
+) -> None:
+    def tab(url: str) -> dict[str, object]:
+        raise RuntimeError(message)
+
+    client = TestClient(create_app(_pipeline_service(tmp_path, samples), youtube_tab=tab))
+    response = client.get(f"{API}/channels/vods", params={"channel": "@mockvideos"})
+    assert response.status_code == status
+    error = response.json()["error"]
+    assert error["code"] == code
+    assert "ERROR" not in error["message"]
 
 
 # --- Bulk job queuing concurrency guarantee ----------------------------------------------------

@@ -11,6 +11,7 @@ import {
   clipVsStream,
   defaultStretch,
   explain,
+  gradeParts,
   hitMarker,
   markerRows,
   pickWhy,
@@ -20,14 +21,14 @@ import {
   scoresAddUpSignals,
   scoreWords,
   seriesPath,
+  shareHeight,
+  shareScore,
+  shareWords,
   smoothSeries,
   type ClipPick,
 } from "@/lib/how-it-works";
-import {
-  MODEL_ROWS,
-  MODEL_SIGNALS,
-  wholePercent,
-} from "@/lib/how-it-works-data";
+import { MODEL_ROWS, wholePercent } from "@/lib/how-it-works-data";
+import type { Grade, ShownFamily, SignalGrade } from "@/lib/score";
 import synthetic from "@/test/how-it-works-synthetic-result.json";
 
 const RESULT = synthetic as unknown as AnalysisResult;
@@ -49,6 +50,9 @@ function pick(rank: number, startS: number, endS: number): ClipPick {
     rankScore: 0,
     peakIndex: null,
     source: "discovered",
+    displayScore: null,
+    grades: [],
+    clipCount: 0,
   };
 }
 
@@ -98,7 +102,25 @@ describe("explain", () => {
     );
   });
 
-  it("keeps at most ten clips", () => {
+  it("explains the clips the app made: 5, 13 or the number chosen last", () => {
+    const made = (clip_count: number, chosen?: number) =>
+      explain(
+        {
+          ...RESULT,
+          clip_count,
+          window_scores: null,
+          candidates: Array.from({ length: 30 }, (_, i) =>
+            candidate(i + 1, i * 8),
+          ),
+        },
+        chosen,
+      ).picks.length;
+    expect(made(5)).toBe(5);
+    expect(made(13)).toBe(13);
+    expect(made(13, 7)).toBe(7);
+  });
+
+  it("keeps ten clips of a result saved without a clip count", () => {
     const many = {
       ...RESULT,
       window_scores: null,
@@ -445,66 +467,71 @@ describe("helpers", () => {
 });
 
 describe("model comparison", () => {
-  type Saved = {
-    pooled: {
-      scorers: Record<
+  type Saved = { mean: number; low: number; high: number };
+  const { blind, clips_dev: development } = JSON.parse(
+    readFileSync(
+      join(
+        __dirname,
+        "../../../experiments/exp-012-better-ranking/metrics.json",
+      ),
+      "utf8",
+    ),
+  ) as {
+    clips_dev: { population: Record<string, unknown> };
+    blind: {
+      population: Record<string, unknown>;
+      models: Record<
         string,
-        {
-          metrics: Record<
-            "hit_rate_at_10" | "top_clip_recall_at_10",
-            { mean: number; ci_low: number; ci_high: number }
-          >;
-        }
+        Record<
+          string,
+          {
+            top_clip_recall_at_10: Saved;
+            gain: {
+              top_clip_recall_at_10: { better: number; worse: number };
+            };
+          }
+        >
       >;
     };
-    checks?: { features: number };
-  };
-  const read = (dir: string) =>
-    JSON.parse(
-      readFileSync(
-        join(__dirname, `../../../experiments/${dir}/metrics.json`),
-        "utf8",
-      ),
-    ) as Saved;
-  const saved = {
-    "exp-007": read("exp-007-all-streamers"),
-    "exp-008": read("exp-008-lightgbm-5-seed"),
   };
 
-  it("shows exactly the numbers saved by the experiments", () => {
+  it("shows exactly the numbers saved by the experiment", () => {
+    expect(MODEL_ROWS).toHaveLength(Object.keys(blind.models).length);
     for (const row of MODEL_ROWS) {
-      const metrics = saved[row.source].pooled.scorers[row.key]?.metrics;
-      expect(metrics, row.key).toBeDefined();
-      for (const [estimate, metric] of [
-        [row.hitRate, metrics.hit_rate_at_10],
-        [row.topClips, metrics.top_clip_recall_at_10],
+      for (const [estimate, chat] of [
+        [row.topClips, "100"],
+        [row.quietChat, "5"],
       ] as const) {
+        const saved = blind.models[row.key][chat].top_clip_recall_at_10;
         expect(estimate, row.key).toEqual({
-          mean: metric.mean,
-          ciLow: metric.ci_low,
-          ciHigh: metric.ci_high,
+          mean: saved.mean,
+          ciLow: saved.low,
+          ciHigh: saved.high,
         });
       }
     }
   });
 
-  it("mixes the two runs only where their shared rows agree", () => {
-    for (const row of MODEL_ROWS.filter((r) => r.source === "exp-008")) {
-      const other = saved["exp-007"].pooled.scorers[row.key];
-      if (other)
-        expect(other.metrics, row.key).toEqual(
-          saved["exp-008"].pooled.scorers[row.key].metrics,
-        );
-    }
-    expect(saved["exp-008"].checks?.features).toBe(MODEL_SIGNALS);
+  it("matches the counts the page states in words", () => {
+    expect(blind.population).toMatchObject({ vods: 30, streamers: 10 });
+    expect(development.population).toMatchObject({ vods: 116, streamers: 36 });
+    expect(blind.models.pick["100"].gain.top_clip_recall_at_10).toMatchObject({
+      better: 6,
+      worse: 3,
+    });
   });
 
   it("rounds to the whole percents on the page", () => {
-    expect(MODEL_ROWS.map((r) => wholePercent(r.hitRate.mean))).toEqual([
-      83, 76, 82, 78, 79, 86, 87,
-    ]);
-    expect(MODEL_ROWS.map((r) => wholePercent(r.topClips.mean))).toEqual([
-      19, 32, 21, 25, 26, 36, 45,
+    expect(
+      MODEL_ROWS.map((r) => [
+        wholePercent(r.topClips.mean),
+        wholePercent(r.quietChat.mean),
+      ]),
+    ).toEqual([
+      [6, 6],
+      [25, 18],
+      [28, 14],
+      [34, 26],
     ]);
   });
 
@@ -512,8 +539,80 @@ describe("model comparison", () => {
     expect(
       MODEL_ROWS.filter((r) => r.role).map((r) => [r.key, r.role]),
     ).toEqual([
-      ["chat_loudness_rules", "fallback"],
-      ["lightgbm_5seed", "app"],
+      ["rules", "fallback"],
+      ["pick", "app"],
     ]);
+  });
+});
+
+describe("scores that say what share of the stream a piece beats", () => {
+  it("draws only the better half, tallest for the best, in the same order", () => {
+    expect(shareHeight(0.2, 1)).toBe(0);
+    expect(shareHeight(0.5, 1)).toBe(0);
+    expect(shareHeight(1, 1)).toBe(1);
+    expect(shareHeight(1.2, 1.2)).toBe(1);
+    const heights = [0.6, 0.8, 0.95, 0.99].map((s) => shareHeight(s, 1));
+    expect(heights).toEqual([...heights].sort((a, b) => a - b));
+    expect(heights[1]).toBeLessThan(0.3);
+    expect(heights[3]).toBeGreaterThan(0.9);
+  });
+
+  it("never rounds a share up to all of the stream", () => {
+    expect(shareWords(0.9876)).toBe("98.7%");
+    expect(shareWords(0.99996)).toBe("99.9%");
+    expect(shareWords(0.5)).toBe("50%");
+  });
+});
+
+describe("shareScore", () => {
+  it("never rounds a share up to 1, and its parts add up", () => {
+    expect(shareScore({ ruled: 0.9996, clips: 0 }).total).toBe("0.999");
+    expect(shareScore({ ruled: 0.9978, clips: 0.095 })).toEqual({
+      share: "0.997",
+      clips: "0.095",
+      total: "1.092",
+    });
+  });
+});
+
+describe("gradeParts", () => {
+  const grade = (family: ShownFamily, letter: Grade): SignalGrade => ({
+    family,
+    label: "Chat",
+    grade: letter,
+    reason: "",
+  });
+
+  it("weighs chat, audio and viewer clips 45, 30 and 25", () => {
+    expect(
+      gradeParts([
+        grade("chat", "A"),
+        grade("audio", "D"),
+        grade("viewer_clips", "B"),
+      ]).map((p) => p.percent),
+    ).toEqual([45, 30, 25]);
+  });
+
+  it("leaves out a grade that isn't available and scales the others up", () => {
+    expect(
+      gradeParts([
+        grade("chat", "A"),
+        grade("audio", "C"),
+        grade("viewer_clips", "–"),
+      ]).map((p) => [p.family, p.percent]),
+    ).toEqual([
+      ["chat", 60],
+      ["audio", 40],
+    ]);
+  });
+
+  it("adds up to 100 for a YouTube replay with a curve, chat and audio", () => {
+    expect(
+      gradeParts([
+        grade("most_replayed", "A"),
+        grade("chat", "B"),
+        grade("audio", "D"),
+      ]).map((p) => p.percent),
+    ).toEqual([37.5, 37.5, 25]);
   });
 });

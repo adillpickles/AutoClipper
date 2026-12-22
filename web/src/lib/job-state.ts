@@ -30,10 +30,12 @@ type StoredTrimEntry = SavedTrim | ResetMarker;
 
 const exportsKey = (jobId: string) => `autoclipper.exports.${jobId}`;
 const trimsKey = (jobId: string) => `autoclipper.trims.${jobId}`;
+const HIGHLIGHTS_DRAFT_PREFIX = "autoclipper.highlights-draft.";
+const HIGHLIGHTS_EDITING_PREFIX = "autoclipper.highlights-editing.";
 const highlightsDraftKey = (jobId: string) =>
-  `autoclipper.highlights-draft.${jobId}`;
+  `${HIGHLIGHTS_DRAFT_PREFIX}${jobId}`;
 const highlightsEditingKey = (jobId: string) =>
-  `autoclipper.highlights-editing.${jobId}`;
+  `${HIGHLIGHTS_EDITING_PREFIX}${jobId}`;
 
 function isValidTrim(value: unknown): value is SavedTrim {
   if (typeof value !== "object" || value === null) return false;
@@ -303,6 +305,29 @@ export function highlightsEditingLeft(jobId: string): boolean {
 export function clearHighlightsEditing(jobId: string): void {
   try {
     window.sessionStorage.removeItem(highlightsEditingKey(jobId));
+  } catch {
+    // Storage is optional; nothing breaks without it.
+  }
+}
+
+/**
+ * Forget every picker's trip to the clip editor except the one of the job `pathname` is about
+ * (its results or its editor). Leaving the editor for any other page ends the trip, so the
+ * highlights window doesn't open by itself when that job's results are next shown.
+ */
+export function endHighlightsTrips(pathname: string): void {
+  try {
+    const storage = window.sessionStorage;
+    for (const key of Object.keys(storage)) {
+      const prefix = [HIGHLIGHTS_DRAFT_PREFIX, HIGHLIGHTS_EDITING_PREFIX].find(
+        (start) => key.startsWith(start),
+      );
+      if (prefix === undefined) continue;
+      const results = `/jobs/${encodeURIComponent(key.slice(prefix.length))}/results`;
+      if (pathname !== results && !pathname.startsWith(`${results}/`)) {
+        storage.removeItem(key);
+      }
+    }
   } catch {
     // Storage is optional; nothing breaks without it.
   }

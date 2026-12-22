@@ -119,7 +119,7 @@ from autoclipper.export.filenames import (
     collision_key,
     deduplicate_filename,
 )
-from autoclipper.export.framing import ClipFraming
+from autoclipper.export.framing import ClipFraming, still_moves
 from autoclipper.export.highlights import (
     HighlightsRequest,
     HighlightsResult,
@@ -141,6 +141,7 @@ from autoclipper.export.reframe import (
     DEFAULT_FACECAM_FRACTION,
     STACKED_PLAN_VERSION,
     WHOLE_FRAME_PLAN_VERSION,
+    FollowLayout,
     StackedLayout,
     layout_fingerprint,
     stacked_layout_from_region,
@@ -161,7 +162,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
-from autoclipper.fsutil import replace_with_retry
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.catalog import read_catalog
 from autoclipper.ingest.chat import (
     PINNED_TOOL_VERSION as TWITCHDOWNLOADER_VERSION,
@@ -200,6 +201,7 @@ from autoclipper.schemas import (
     MAX_TIMELINE_SPAN_S,
     MIN_RANGE_S,
     TIMELINE_DEFAULT_MARGIN_S,
+    YOUTUBE_CHANNEL_PREFIX,
     AiHelperSettings,
     AiKeyCheck,
     AiProvider,
@@ -220,6 +222,7 @@ from autoclipper.schemas import (
     CreateExportRequest,
     CreateHighlightsRequest,
     CreateJobRequest,
+    CropPathPoint,
     DeleteJobResponse,
     Export,
     ExportAvailability,
@@ -295,15 +298,23 @@ _RENDER_STOP: Final = (-1, -1, None)
 """Put on the render queue by `close()`, once per worker; sorts before any work."""
 # How long `close()` waits, in all, for the workers to finish the work in hand.
 _CLOSE_TIMEOUT_S: Final = 5.0
+# The background read of saved results starts once the app's first page has had its answers, and
+# pauses between two files, so requests come first.
+_READ_AHEAD_DELAY_S: Final = 3.0
+_READ_AHEAD_PAUSE_S: Final = 0.01
+# Fetching footage ahead looks this often for a clip to fetch, so renders that just started have
+# begun their own downloads by then.
+_FETCH_AHEAD_PAUSE_S: Final = 0.25
 
 
 def default_render_workers(cpu_count: int | None = None) -> int:
     """How many renders to run at once on a machine with `cpu_count` logical CPUs (#243).
 
     A captioned render is a faster-whisper transcription and then an x264 encode. Two workers
-    overlap one clip's transcription with another's encode. A third adds nothing measurable:
-    the encodes already use every core, and the shared faster-whisper model runs one
-    transcription at a time. 1 below 4 CPUs, else 2.
+    overlap one clip's transcription with another's encode (one encode runs at a time,
+    `autoclipper.export.encode.ENCODE_SLOTS`). A third adds nothing measurable: the encode
+    already uses every core, and the shared faster-whisper model runs one transcription at a
+    time. 1 below 4 CPUs, else 2.
 
     Args:
         cpu_count: Logical CPUs; defaults to `os.cpu_count()` (1 when unknown).
@@ -931,6 +942,12 @@ class _FramingState:
     # and whether its facecam is the remembered one; None when it isn't framed that way.
     parts: tuple[FramedPart, ...] | None = None
     remembered: Literal["vod", "channel"] | None = None
+    # Where the crop of a clip that follows the people in it is, in VOD seconds.
+    crop_path: tuple[CropPathPoint, ...] | None = None
+
+
+type _FramingKey = tuple[str, str, float, float]
+"""A framing's job, candidate and trim (VOD seconds; the candidate's own when untrimmed)."""
 
 
 class _FoundFacecam(NamedTuple):
@@ -951,7 +968,7 @@ type _FetchWork = (
     | tuple[Literal["segment_preview"], str, str]
     | tuple[Literal["file"], str]
     | tuple[Literal["filmstrip"], str, float, float]
-    | tuple[Literal["framing"], str, str]
+    | tuple[Literal["framing"], _FramingKey]
     # A pipeline timeline's sprite (#269), by its `TimelineFilmstrips` key.
     | tuple[Literal["clip_filmstrip"], str]
 )
@@ -1094,7 +1111,7 @@ class MockService:
     _segments: dict[tuple[str, str], _SegmentState] = field(default_factory=dict, init=False)
     _filmstrips: dict[_FilmstripKey, _FilmstripState] = field(default_factory=dict, init=False)
     # Per (job ID, candidate ID): where the facecam is (§ 6.7, #260).
-    _framings: dict[tuple[str, str], _FramingState] = field(default_factory=dict, init=False)
+    _framings: dict[_FramingKey, _FramingState] = field(default_factory=dict, init=False)
     # Per render ID: held while its captions are read or transcribed (§ 6.9).
     _caption_locks: dict[str, threading.Lock] = field(default_factory=dict, init=False)
     # Pipeline timelines' sprites (#269), cached under `output_dir/media/filmstrips`.
@@ -1123,6 +1140,8 @@ class MockService:
     )
     _render_seq: "itertools.count[int]" = field(default_factory=itertools.count, init=False)
     _fetch_queue: "queue.Queue[_FetchWork | None]" = field(default_factory=queue.Queue, init=False)
+    # Jobs whose waiting automatic clips get their footage early (`_fetch_ahead`).
+    _ahead_queue: "queue.Queue[str | None]" = field(default_factory=queue.Queue, init=False)
     _copy_queue: "queue.Queue[tuple[str, Path] | None]" = field(
         default_factory=queue.Queue, init=False
     )
@@ -1138,6 +1157,8 @@ class MockService:
     _active_fetches: int = field(default=0, init=False)
     _active_copies: int = field(default=0, init=False)
     _threads: list[threading.Thread] = field(default_factory=list, init=False)
+    # Set first by close(): the background read of saved results stops at the next file.
+    _closing: threading.Event = field(default_factory=threading.Event, init=False)
 
     def __post_init__(self) -> None:
         if not 1 <= self.render_workers <= MAX_RENDER_WORKERS:
@@ -1201,8 +1222,11 @@ class MockService:
             *analyses,
             *renders,
             ("fetch", self._run_fetches),
+            # Its own worker, so a preview the user asks for never waits for these downloads.
+            ("fetch-ahead", self._run_fetches_ahead),
             # Copies get their own worker so a long copy never holds up the next render.
             ("copy", self._run_copies),
+            ("read-ahead", functools.partial(self._read_results_ahead, _READ_AHEAD_DELAY_S)),
         )
         for name, target in workers:
             thread = threading.Thread(target=target, name=f"autoclipper-{name}", daemon=True)
@@ -1348,10 +1372,8 @@ class MockService:
                 record.error = _JOB_INTERRUPTED
                 record.times.updated_at = record.times.finished_at = now
                 self._store.upsert_job(record.to_stored())
-            elif record.state == "done" and record.result_path is not None:
-                loaded = read_result_json(record.result_path)
-                if loaded is not None:
-                    self._attach_result_locked(record, loaded)
+            # A done job's result file is read when it's first needed (`_result_available`) or by
+            # `_read_results_ahead`: reading a big library's here would hold up the start.
             self._jobs[record.job_id] = record
             if record.upload_id is not None:
                 self._resolve_upload_path(record.upload_id)  # warm the cache before workers start
@@ -1418,6 +1440,38 @@ class MockService:
 
         self._next_seq = max_seq
 
+    def _read_results_ahead(self, delay_s: float = 0.0) -> None:
+        """Read the saved results nothing has needed yet, newest first, in the background.
+
+        Each file is read without the service lock, so requests never wait for this. A result
+        that was loaded, replaced or deleted meanwhile is left alone.
+        """
+        if self._closing.wait(delay_s):
+            return
+        with self._lock:
+            done = [rec for rec in self._jobs.values() if rec.state == "done"]
+        for record in sorted(done, key=_job_sort_key, reverse=True):
+            if self._closing.wait(_READ_AHEAD_PAUSE_S):  # requests go first
+                return
+            path = record.result_path
+            if path is None or record.result is not None:
+                continue
+            loaded = read_result_json(path)
+            if loaded is None:
+                continue
+            with self._lock:
+                if (
+                    not self._closing.is_set()
+                    and self._jobs.get(record.job_id) is record
+                    and record.result is None
+                    and record.result_path == path
+                    and path.is_file()
+                ):
+                    try:
+                        self._attach_result_locked(record, loaded)
+                    except (sqlite3.Error, OSError):
+                        log.exception("couldn't save the warnings of job id=%s", record.job_id)
+
     def _persist_job(self, record: _JobRecord) -> None:
         """Persist `record` to the SQLite index (call with `self._lock` held)."""
         self._store.upsert_job(record.to_stored())
@@ -1478,6 +1532,7 @@ class MockService:
 
     def close(self) -> None:
         """Stop the workers: queued work is dropped, the work in hand finishes."""
+        self._closing.set()
         self._copy_stop.set()
         self.download_stop.set()  # no download starts another try after this
         if not self.synchronous:
@@ -1485,7 +1540,7 @@ class MockService:
                 self._analysis_pending.clear()
                 self._analysis_stopped = True
                 self._analysis_ready.notify_all()
-            queues = (self._fetch_queue, self._copy_queue)
+            queues = (self._fetch_queue, self._ahead_queue, self._copy_queue)
             for work in (*queues, self._render_queue):
                 while True:  # queued work is dropped; on next startup it becomes interrupted
                     try:
@@ -1519,13 +1574,19 @@ class MockService:
         """Whether any job, render, copy or background fetch is in flight (lock held)."""
         if self._active_fetches or self._active_copies or self._deleting:
             return True
-        if self._settles_queued or any(r.copy_held for r in self._renders.values()):
+        # A waiting copy counts from the moment its render is done, before it's on the queue.
+        if self._settles_queued or any(
+            r.copy_held or r.copy_pending for r in self._renders.values()
+        ):
             return True
         if not self._fetch_queue.empty() or not self._copy_queue.empty():
             return True
         if any(count > 0 for count in self._active_segment_paths.values()):
             return True
-        if any(job.state in ("queued", "running") for job in self._jobs.values()):
+        # A job that just finished still counts until its automatic clips are queued.
+        if any(
+            job.state in ("queued", "running") or job.queuing_outputs for job in self._jobs.values()
+        ):
             return True
         return any(render.state in ("queued", "running") for render in self._renders.values())
 
@@ -1628,7 +1689,7 @@ class MockService:
             StorageGroup(
                 id=group_id,
                 bytes=scan.groups[group_id],
-                deletable=group_id in storage.DELETABLE,
+                deletable=group_id in storage.DELETABLE and self.job_runner == "pipeline",
             )
             for group_id in storage.GROUP_ORDER
         )
@@ -1646,6 +1707,8 @@ class MockService:
     def cleanup_storage(self, request: StorageCleanupRequest) -> StorageCleanupResult:
         """Remove one safe group of app-owned files, or one VOD's source media (§ 9.13).
 
+        The mock server refuses with `409 storage_read_only`: it shares its folders with the
+        real one, so the downloads, clips and uploads in them aren't its own.
         Refuses with `409 storage_in_use` while any job, render, copy or fetch is active
         (global actions) or while that VOD is being analyzed/rendered/previewed (per-VOD).
         Deletion and the in-memory cleanup run under the service lock, so no work can start
@@ -1670,6 +1733,13 @@ class MockService:
                     "The request is invalid: video_id has an invalid value.",
                     {"fields": ["video_id"]},
                 ) from None
+        if self.job_runner == "mock":
+            raise ApiException(
+                409,
+                "storage_read_only",
+                "This is the demo server, so it can't delete files. Start AutoClipper normally "
+                "to free up space.",
+            )
         with self._lock:
             if video_id is None:
                 if self._storage_busy_locked():
@@ -1696,6 +1766,11 @@ class MockService:
                     own_videos=self._own_videos_locked(),
                 )
                 self._after_source_cleanup_locked(video_id)
+            elif request.target == "uploads":
+                count = storage.cleanup_uploads(
+                    artifacts_dir, output_folder, own_videos=self._own_videos_locked()
+                )
+                self._after_source_cleanup_locked(None)
             elif request.target == "renders":
                 count = storage.cleanup_renders(artifacts_dir, output_folder)
             else:
@@ -2140,19 +2215,22 @@ class MockService:
                 "That video file can't be opened. Check the path and that it's a complete video "
                 "file.",
             )
+        upload_path: Path | None = None
+        missing_upload = ApiException(
+            422,
+            "invalid_video_upload",
+            "The uploaded video file is missing or can't be opened. Upload the video again.",
+        )
         if request.upload_id is not None:
             upload_path = self._resolve_upload_path(request.upload_id)
             if (
                 upload_path is None
                 or not validate_video_file(upload_path, probe_video=self.probe_video)[0]
             ):
-                raise ApiException(
-                    422,
-                    "invalid_video_upload",
-                    "The uploaded video file is missing or can't be opened. Upload the video "
-                    "again.",
-                )
+                raise missing_upload
         with self._lock:
+            if upload_path is not None and not upload_path.is_file():
+                raise missing_upload  # freed in Settings → Storage since the check above (§ 9.13)
             key = _key_for(video_id, request.video_path, request.upload_id, job_options)
             reusable = self._active_job(key) if request.reanalyze else self._reusable_job(key)
             added: JobOutputs | None = None
@@ -2164,8 +2242,14 @@ class MockService:
                 if self._prefill_vod_locked(reusable, only_missing=True):
                     reusable.times.updated_at = self.clock()
                     self._persist_job(reusable)
+                asked = job_options
+                if options is None and "clip_count" not in request.model_fields_set:
+                    # Not chosen this time, so the job keeps the count it has (§ 3.1).
+                    asked = job_options.model_copy(
+                        update={"clip_count": reusable.options.clip_count}
+                    )
                 model, added, count_changed, result_update = self._merge_reuse_locked(
-                    reusable, job_options
+                    reusable, asked
                 )
                 reused_id = reusable.job_id
                 reused_done = reusable.state == "done"
@@ -2221,8 +2305,8 @@ class MockService:
     ) -> tuple[Job, JobOutputs | None, bool, tuple[Path, AnalysisResult] | None]:
         """Apply a reusing request's outputs and latest clip count to its job (§ 3.1).
 
-        Outputs are merged (a request can add clips or a highlights video); the requested
-        `clip_count` is the job's latest choice, including `None` for Auto. A finished job's
+        Outputs are merged (a request can add clips or a highlights video); `asked.clip_count`
+        is the job's latest choice, including `None` for Auto. A finished job's
         saved result gets its resolved `clip_count` updated to match when it has one. Returns
         the job as the response shows it, the outputs gained (for the caller to queue when the
         job is done, else None), whether the clip count changed, and an updated result to write
@@ -2291,6 +2375,8 @@ class MockService:
 
     def _job_model(self, record: _JobRecord) -> Job:
         """The job as the API shows it, with its queue position (call with the lock held)."""
+        if record.state == "done" and record.result is None:
+            self._result_available(record)  # its warnings are the result's (§ 4.5)
         self._current_progress_locked(record)
         return record.model(
             queue_position=self._queue_position(record),
@@ -2424,8 +2510,9 @@ class MockService:
             if len(members) == 1:
                 rows.append(members[0])
                 continue
-            usable = [rec for rec in members if self._usable_job(rec)]
-            rows.append(max(usable or members, key=_running_job_first))
+            # Best first, so only the results that decide the row are checked (and read).
+            members.sort(key=_running_job_first, reverse=True)
+            rows.append(next((rec for rec in members if self._usable_job(rec)), members[0]))
         return rows
 
     def get_job(self, job_id: str) -> Job:
@@ -2660,8 +2747,14 @@ class MockService:
             if result is not None
             else None
         )
-        order = {r.render_id: index for index, r in enumerate(self._renders.values())}
         auto_highlights = [r for r in current if r.kind == "highlights" and r.automatic]
+        # Only a tie between two needs the renders' order: counting every one for each job of a
+        # page made a big library's list slow.
+        order = (
+            {render_id: index for index, render_id in enumerate(self._renders)}
+            if len(auto_highlights) > 1
+            else {}
+        )
         newest_highlight = max(
             auto_highlights,
             key=lambda r: (r.times.created_at, order.get(r.render_id, -1)),
@@ -2765,7 +2858,8 @@ class MockService:
             results = [path for path in result_paths if _is_within(path, analysis_root)]
             for result_path in results if not failed_paths else ():
                 try:
-                    result_path.unlink()
+                    # `_read_results_ahead` can have it open for a moment.
+                    retry_windows_lock(result_path.unlink)
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
@@ -3260,7 +3354,13 @@ class MockService:
 
     # --- Framing and clip timeline (#259) ------------------------------------------------------
 
-    def candidate_framing(self, job_id: str, candidate_id: str) -> Framing:
+    def candidate_framing(
+        self,
+        job_id: str,
+        candidate_id: str,
+        start_s: float | None = None,
+        end_s: float | None = None,
+    ) -> Framing:
         """Where the facecam is in a candidate's source frame (§ 6.7, #260).
 
         The mock scenarios report a detected bottom-left facecam. Pipeline jobs look for it in
@@ -3273,9 +3373,11 @@ class MockService:
         ``unavailable`` (no video, or one that can't be read). A candidate whose untrimmed
         ``stacked`` export has finished is framed from that render's saved framing instead
         (`_reuse_render_framing`, #356), so the editor shows the facecam the clip shows at once.
+        `start_s`/`end_s` ask for the clip trimmed to them, as an export would frame it.
         """
-        self._reuse_render_framing(job_id, candidate_id)
-        framing, work = self._framing_step(job_id, candidate_id)
+        key = self._framing_key(job_id, candidate_id, start_s, end_s)
+        self._reuse_render_framing(key)
+        framing, work = self._framing_step(key)
         # A segment fetch, then the detection, and once more if the file moved meanwhile; work
         # a step returns is always queued, or its `preparing` state would never move on.
         for attempt in range(3):
@@ -3284,20 +3386,34 @@ class MockService:
             self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
             if not self.synchronous or attempt == 2:
                 break
-            framing, work = self._framing_step(job_id, candidate_id)
+            framing, work = self._framing_step(key)
         return framing
 
-    def _framing_step(self, job_id: str, candidate_id: str) -> tuple[Framing, _FetchWork | None]:
+    def _framing_key(
+        self, job_id: str, candidate_id: str, start_s: float | None, end_s: float | None
+    ) -> _FramingKey:
+        """The framing a request is for; a trim has to be one an export takes (§ 6.1)."""
+        with self._lock:
+            record = self._done_job(job_id)
+            candidate = self._candidate(record, candidate_id)
+            start = candidate.start_s if start_s is None else start_s
+            end = candidate.end_s if end_s is None else end_s
+            if (start, end) != (candidate.start_s, candidate.end_s):
+                export = self._media_for(record, candidate).export
+                self._require_available(export)
+                _check_bounds(export, start, end)
+            return job_id, candidate_id, start, end
+
+    def _framing_step(self, key: _FramingKey) -> tuple[Framing, _FetchWork | None]:
         """The framing as it stands, and the fetch work that moves it on, if any."""
+        job_id, candidate_id, start_s, end_s = key
         with self._lock:
             record = self._done_job(job_id)
             candidate = self._candidate(record, candidate_id)
             if self.job_runner == "mock" and not self._needs_segment(record):
                 video = record.video_id != mock.NO_MEDIA_VIDEO_ID or self._has_local_source(record)
-                return mock.mock_framing(
-                    video_available=video, interval=(candidate.start_s, candidate.end_s)
-                ), None
-            located = self._framing_source_locked(record, candidate)
+                return mock.mock_framing(video_available=video, interval=(start_s, end_s)), None
+            located = self._framing_source_locked(record, candidate, start_s, end_s)
             if isinstance(located, str):
                 return _framing_without("unavailable", located), None
             if located is None:  # the candidate's segment isn't downloaded yet
@@ -3306,12 +3422,15 @@ class MockService:
                 work = self._start_media_work_locked(record, candidate, need_source=True)
                 return _framing_without("preparing"), work
             source, interval, offset_s = located
-            key = (job_id, candidate_id)
             state = self._framings.get(key)
             if state is None or (state.source, state.interval) != (source, interval):
+                # One trim is kept per candidate: the last one asked for.
+                untrimmed = (job_id, candidate_id, candidate.start_s, candidate.end_s)
+                for other in [k for k in self._framings if k[:2] == key[:2] and k != untrimmed]:
+                    self._framings.pop(other)
                 state = _FramingState("preparing", source, interval, offset_s)
                 self._framings[key] = state
-                return _framing_without("preparing"), ("framing", job_id, candidate_id)
+                return _framing_without("preparing"), ("framing", key)
             if state.retry or state.status == "failed":
                 # Detection raised, or the file couldn't be read: this answer once, then look
                 # again, as the media endpoint retries a failed preview (a file replaced in place
@@ -3319,7 +3438,7 @@ class MockService:
                 self._framings.pop(key, None)
             return _framing_model(state), None
 
-    def _reuse_render_framing(self, job_id: str, candidate_id: str) -> None:
+    def _reuse_render_framing(self, key: _FramingKey) -> None:
         """Frame a candidate from its finished render's saved framing, with no detection (#356).
 
         Detection over a clip takes seconds (more while renders run), and the candidate's
@@ -3333,7 +3452,7 @@ class MockService:
         or a changed channel preset: that export would frame the clip again); detection answers
         as before.
         """
-        key = (job_id, candidate_id)
+        job_id, candidate_id, start_s, end_s = key
         with self._lock:
             job = self._done_job(job_id)
             candidate = self._candidate(job, candidate_id)
@@ -3341,7 +3460,7 @@ class MockService:
                 self.job_runner == "mock" and not self._needs_segment(job)
             ):
                 return
-            located = self._framing_source_locked(job, candidate)
+            located = self._framing_source_locked(job, candidate, start_s, end_s)
             if not isinstance(located, tuple):
                 return
             source, interval, offset_s = located
@@ -3352,16 +3471,22 @@ class MockService:
                 and state.status != "preparing"
             ):
                 return
-            shown = self._rendered_framing_locked(job, candidate)
-            if shown is None:
+            best = self._automatic_render_locked(key)
+            # The newest render is what the clip shows: one without a facecam box is left to
+            # detection rather than answered from an older render.
+            if (
+                best is None
+                or best.framing is None
+                or best.framing.facecam_source not in _FACECAM_SOURCES
+                or (shown := _stacked_facecam(best.framing.layout)) is None
+            ):
                 return
             leased = None if self._has_local_source(job) else source
             if leased is not None:
                 self._active_segment_paths[leased] += 1
-        record, (facecam, face) = shown
-        framing = record.framing
+        record, framing = best, best.framing
+        facecam, face = shown
         assert record.request is not None
-        assert framing is not None
         try:
             # Read without the service lock (`_channel_login`), only once a render qualifies.
             login = self._channel_login(job)
@@ -3397,50 +3522,57 @@ class MockService:
                 # drops its answer (`_find_framing`).
                 self._framings[key] = ready
 
-    def _rendered_framing_locked(
-        self, job: _JobRecord, candidate: Candidate
-    ) -> tuple[_RenderRecord, tuple[Region, Region | None]] | None:
-        """The newest finished render of the untrimmed candidate with a framing, and its facecam.
+    def _automatic_render_locked(self, key: _FramingKey) -> _RenderRecord | None:
+        """The newest finished export of a clip that framed itself, with its framing saved.
 
-        A current (not superseded) ``stacked`` export of exactly the candidate's interval, with
-        no crop overrides, whose detection didn't fail and whose saved framing shows a facecam
-        and says where it came from: the facecam a framing request would report (§ 6.7). The
-        facecam is the box (and face) of the encoded layout's first ``stacked`` part.
+        A current (not superseded) ``stacked`` export of exactly that trim, with no crop
+        overrides, whose detection didn't fail.
         """
+        job_id, candidate_id, start_s, end_s = key
         best: _RenderRecord | None = None
         for record in self._renders.values():
             request, framing = record.request, record.framing
             if (
                 record.kind != "export"
-                or record.job_id != job.job_id
+                or record.job_id != job_id
                 or record.state != "done"
                 or record.superseded_by is not None
                 or request is None
-                or request.candidate_id != candidate.candidate_id
+                or request.candidate_id != candidate_id
                 or request.layout != "stacked"
                 or request.crop is not None
                 or request.facecam_crop is not None
-                or not math.isclose(request.start_s, candidate.start_s, abs_tol=1e-6)
-                or not math.isclose(request.end_s, candidate.end_s, abs_tol=1e-6)
+                or not math.isclose(request.start_s, start_s, abs_tol=1e-6)
+                or not math.isclose(request.end_s, end_s, abs_tol=1e-6)
                 or (record.layout_key or "").endswith(":detect-error")
                 or framing is None
-                or framing.facecam_source not in _FACECAM_SOURCES
             ):
                 continue
             finished = record.times.finished_at or record.times.updated_at
             if best is None or finished > (best.times.finished_at or best.times.updated_at):
                 best = record
-        # The newest render is what the clip shows: one without a facecam box is left to
-        # detection rather than answered from an older render.
-        if best is None or best.framing is None:
-            return None
-        shown = _stacked_facecam(best.framing.layout)
-        return None if shown is None else (best, shown)
+        return best
+
+    def _keeps_still(self, key: _FramingKey) -> bool:
+        """Whether a clip was already rendered as a crop that doesn't follow the people in it.
+
+        Clips made before following existed: another export of the same clip (with other
+        captions, say) and the editor keep the framing it has.
+        """
+        with self._lock:
+            record = self._automatic_render_locked(key)
+        framing = None if record is None else record.framing
+        return (
+            framing is not None
+            and framing.layout is not None
+            and framing.followed is None
+            and not _facecam_boxes(framing.layout)
+        )
 
     def _framing_source_locked(
-        self, job: _JobRecord, candidate: Candidate
+        self, job: _JobRecord, candidate: Candidate, start_s: float, end_s: float
     ) -> tuple[Path, Interval, float] | str | None:
-        """What to frame: the file, the interval (file times) and the file's VOD offset.
+        """What to frame: the file, the trim (file times) and the file's VOD offset.
 
         None while the candidate's segment is being fetched, or a message saying why not.
         """
@@ -3448,7 +3580,7 @@ class MockService:
             source = self._source_video_path_locked(job)
             if source is None or not source.is_file():
                 return _FRAMING_FILE_MISSING
-            return source, Interval(candidate.start_s, candidate.end_s), 0.0
+            return source, Interval(start_s, end_s), 0.0
         if self.segment_fetcher is None:
             return _PIPELINE_MEDIA_IN_MOCK
         state = self._segments.get((job.job_id, candidate.candidate_id))
@@ -3463,35 +3595,36 @@ class MockService:
         assert state.begin_s is not None
         return (
             state.path,
-            Interval(max(0.0, candidate.start_s - state.begin_s), candidate.end_s - state.begin_s),
+            Interval(max(0.0, start_s - state.begin_s), end_s - state.begin_s),
             state.begin_s,
         )
 
-    def _find_framing(self, job_id: str, candidate_id: str) -> None:
+    def _find_framing(self, key: _FramingKey) -> None:
         """Measure a candidate's frame and find its facecam, on the fetch worker (§ 6.7).
 
         A downloaded segment is reserved while FFprobe and detection read it, as renders and
         preview preparation reserve theirs, so invalidating a short segment waits until they
         finish instead of moving the file away mid-read.
         """
-        key = (job_id, candidate_id)
         with self._lock:
             state = self._framings.get(key)
-            job = self._jobs.get(job_id)
+            job = self._jobs.get(key[0])
             if state is None or state.status != "preparing" or job is None:
                 return
             leased = None if self._has_local_source(job) else state.source
             if leased is not None:
                 self._active_segment_paths[leased] += 1
         try:
-            found = self._framing_found(job, state)
+            found = self._framing_found(job, state, self._keeps_still(key))
         finally:
             self._release_segment_path(leased)
         with self._lock:
             if self._framings.get(key) is state:  # not replaced or dropped meanwhile
                 self._framings[key] = found
 
-    def _framing_found(self, job: _JobRecord, state: _FramingState) -> _FramingState:
+    def _framing_found(
+        self, job: _JobRecord, state: _FramingState, keeps_still: bool
+    ) -> _FramingState:
         """`state` once its frame is measured and its facecam looked for, or failed."""
         try:
             video = probe(state.source).video_streams[0]
@@ -3501,6 +3634,9 @@ class MockService:
         size = (video.width, video.height)
         found = self._framing_facecam(job, state.source, state.interval, size)
         framing = found.framing
+        moves = None
+        if framing is not None and framing.follow is not None:
+            moves = still_moves(framing.follow.base) if keeps_still else framing.follow.moves
         return replace(
             state,
             status="ready",
@@ -3512,6 +3648,16 @@ class MockService:
             retry=found.retry,
             parts=None if framing is None else _framed_parts(framing, state.offset_s),
             remembered=None if framing is None else framing.remembered,
+            crop_path=None
+            if moves is None
+            else tuple(
+                CropPathPoint(
+                    at_s=round(state.offset_s + state.interval.start_s + move.at_s, 3),
+                    x=move.x,
+                    ease_s=move.ease_s,
+                )
+                for move in moves
+            ),
         )
 
     def _framing_facecam(
@@ -3812,6 +3958,8 @@ class MockService:
         # waits for the shared-tables lock (and Windows retries): read it before the service lock.
         with self._lock:
             known = self._jobs.get(request.job_id)
+            if known is not None:
+                self._result_available(known)  # the login is looked up from the result's channel
         # A job finishing between the two lock sections builds the key with login=None (harmless).
         login = (
             self._channel_login(known)
@@ -3923,28 +4071,7 @@ class MockService:
                 {"fields": ["facecam_crop"]},
             )
         self._check_caption_style(request.caption_style)
-        if not _within(
-            export,
-            request.start_s,
-            request.end_s,
-            min_duration_s=MIN_CLIP_DURATION_S,
-        ):
-            raise ApiException(
-                422,
-                "invalid_export_bounds",
-                _bounds_message(
-                    export,
-                    request.start_s,
-                    request.end_s,
-                    "Clips",
-                    min_duration_s=MIN_CLIP_DURATION_S,
-                ),
-                {
-                    "min_start_s": export.min_start_s,
-                    "max_end_s": export.max_end_s,
-                    "max_duration_s": export.max_duration_s,
-                },
-            )
+        _check_bounds(export, request.start_s, request.end_s)
         return job, candidate
 
     def _reusable_export_locked(
@@ -4022,7 +4149,9 @@ class MockService:
         spec (`_clip_spec`), detection cache and facecam memory, without rendering: from the
         cache it's instant, and after the memory has learned since, detection runs again (a
         second or two). It only reads the memory (`learn=False`): a question about a render
-        must not change what renders are framed with. The answer is None when the video isn't
+        must not change what renders are framed with. A clip that follows the people in it is
+        compared by the framing under that (`FollowLayout.base`), which clips made before
+        following existed have too. The answer is None when the video isn't
         at hand without a download (a segment not fetched since the server started) or
         detection fails: a finished render then stands. Call without the service lock.
         """
@@ -4037,7 +4166,7 @@ class MockService:
                 job, request, source, offset_s, self.output_dir / "exports" / "framing-check.mp4"
             )
             layout = resolve_layout(
-                spec,
+                replace(spec, follow_people=False),
                 region=self.export_region,
                 facecam_detector=self.facecam_detector,
                 on_warning=lambda warning: failed.append(warning.detection_failed),
@@ -5633,6 +5762,8 @@ class MockService:
                             "auto highlights skipped job_id=%s code=%s", job_id, exc.error.code
                         )
             self._drop_waiting_auto_renders(job_id)
+            if not self.synchronous:
+                self._ahead_queue.put(job_id)
         except Exception:  # a bug here must not fail the finished job
             log.exception("auto outputs failed job_id=%s", job_id)
 
@@ -5909,6 +6040,65 @@ class MockService:
         while (item := self._fetch_queue.get()) is not None:
             self._run_fetch_item_safely(item)
 
+    def _run_fetches_ahead(self) -> None:
+        while (job_id := self._ahead_queue.get()) is not None:
+            try:
+                self._fetch_ahead(job_id)
+            except Exception:  # a bug: the renders download what they need themselves
+                log.exception("fetching footage ahead failed job_id=%s", job_id)
+
+    def _fetch_ahead(self, job_id: str) -> None:
+        """Download the footage of a job's waiting automatic clips while earlier ones render.
+
+        A render without it downloads its own first, with the CPU idle meanwhile. One clip at a
+        time, in render order, and only while its render still waits, so a dropped clip or a
+        deleted job downloads nothing more. The segment is the one the render would fetch and is
+        recorded as if the clip's preview had asked for it (`_run_fetch`); a render that comes to
+        a clip being fetched waits for it (`_fetch_coordinated`), and one whose fetch failed
+        tries again itself. That failure is forgotten: nobody asked for the preview yet, so the
+        page that opens it fetches it instead of saying it failed.
+
+        It waits while the renders themselves download as many segments as there are render
+        workers: on a slow connection, one more at once would push them all past their time limit.
+        """
+        tried: set[str] = set()
+        while not self.download_stop.wait(_FETCH_AHEAD_PAUSE_S):
+            with self._lock:
+                record = self._jobs.get(job_id)
+                if (
+                    record is None
+                    or job_id in self._deleting
+                    or self.segment_fetcher is None
+                    or not self._needs_segment(record)
+                ):
+                    return
+                renders = [r for r in self._renders.values() if r.auto and r.kind == "export"]
+                running = sum(r.state == "running" for r in self._renders.values())
+                waiting = [r for r in renders if r.state == "queued"]
+                # Free render workers are about to take the first ones and fetch those.
+                free = max(self.render_workers - running, 0)
+                ahead = [
+                    r.request.candidate_id
+                    for r in waiting[free:]
+                    if r.job_id == job_id and r.request is not None
+                ]
+                missing = next(
+                    (c for c in ahead if c not in tried and (job_id, c) not in self._segments), None
+                )
+                if missing is None:
+                    return
+                if free + len(self._fetching) >= self.render_workers:
+                    continue
+                work = self._start_media_work_locked(record, self._candidate(record, missing))
+            if work is None:
+                return
+            self._run_fetch_item_safely(work)
+            tried.add(missing)
+            with self._lock:
+                state = self._segments.get((job_id, missing))
+                if state is not None and (state.status, state.reason) == ("failed", "fetch_failed"):
+                    del self._segments[(job_id, missing)]
+
     def _run_fetch_item_safely(self, item: _FetchWork) -> None:
         with self._lock:
             self._active_fetches += 1
@@ -5920,11 +6110,11 @@ class MockService:
 
     def _run_fetch_item(self, item: _FetchWork) -> None:
         if item[0] == "framing":
-            key = (item[1], item[2])
+            key = item[1]
             try:
-                self._find_framing(*key)
+                self._find_framing(key)
             except Exception:  # a bug: fail the framing, keep the worker alive
-                log.exception("framing failed job_id=%s candidate_id=%s", *key)
+                log.exception("framing failed job_id=%s candidate_id=%s", *key[:2])
                 with self._lock:
                     state = self._framings.get(key)
                     if state is not None and state.status == "preparing":
@@ -7219,6 +7409,9 @@ class MockService:
             if record.supersedes is not None:
                 # It re-frames a clip whose sighting the memory already holds (#313).
                 spec = replace(spec, remember_facecam=False)
+            clip = (job.job_id, request.candidate_id, request.start_s, request.end_s)
+            if request.layout == "stacked" and self._keeps_still(clip):
+                spec = replace(spec, follow_people=False)
             warnings: list[LayoutWarning] = []
             framings: list[ClipFraming] = []
             caption_lines: list[Sequence[CaptionLine]] = []
@@ -7312,6 +7505,9 @@ class MockService:
             # The layout the render encoded (`ExportResult.layout`), for reuse; a stand-in
             # renderer that returns none leaves its render without a fingerprint.
             encoded = getattr(result, "layout", None)
+            followed = isinstance(encoded, FollowLayout) if spec.follow_people else None
+            if isinstance(encoded, FollowLayout):
+                encoded = encoded.base
             record.framing = RenderFraming(
                 layout=None if encoded is None else layout_signature(encoded),
                 fingerprint=None if encoded is None else layout_fingerprint(encoded),
@@ -7319,6 +7515,7 @@ class MockService:
                 parts=None if framing is None else _framed_parts(framing, offset_s),
                 remembered=None if framing is None else framing.remembered,
                 facecam_source=None if framing is None else framing.facecam_source,
+                followed=followed,
             )
         self._finish_render(record, file=target)
 
@@ -8040,9 +8237,6 @@ def _load_profiles(raw: object) -> ProfileSettings:
 NO_CHANNEL: Final = "none"
 """The `channel` value of jobs whose channel isn't known yet (§ 3.7, #283)."""
 
-YOUTUBE_CHANNEL_PREFIX: Final = "yt:"
-"""What starts a YouTube channel's `channel` value: Twitch logins and IDs never contain `:`."""
-
 LOGIN_CHANNEL_PREFIX: Final = "login:"
 """What starts the key of a Twitch row known only by the login `NO_CHANNEL` (§ 3.7a)."""
 
@@ -8240,6 +8434,7 @@ def _framing_model(state: _FramingState) -> Framing:
         message=None,
         parts=state.parts,
         facecam_remembered=state.remembered,
+        crop_path=state.crop_path,
     )
 
 
@@ -8296,6 +8491,21 @@ def _within(
     if duration_s > export.max_duration_s:
         return False
     return not (min_duration_s > 0.0 and duration_s < min_duration_s - DURATION_EPSILON_S)
+
+
+def _check_bounds(export: ExportAvailability, start_s: float, end_s: float) -> None:
+    """Raise `422 invalid_export_bounds` for a trim that can't be exported (§ 6.1)."""
+    if not _within(export, start_s, end_s, min_duration_s=MIN_CLIP_DURATION_S):
+        raise ApiException(
+            422,
+            "invalid_export_bounds",
+            _bounds_message(export, start_s, end_s, "Clips", min_duration_s=MIN_CLIP_DURATION_S),
+            {
+                "min_start_s": export.min_start_s,
+                "max_end_s": export.max_end_s,
+                "max_duration_s": export.max_duration_s,
+            },
+        )
 
 
 # How long a render waits for a fetch of the same range that is already running (#46):

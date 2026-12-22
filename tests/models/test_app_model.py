@@ -14,6 +14,7 @@ import pytest
 
 from autoclipper.features.audio import AUDIO_FEATURE_VERSION
 from autoclipper.features.chat import load_lexicon
+from autoclipper.features.reactions import reaction_feature_version
 from autoclipper.models import app_model as app_model_module
 from autoclipper.models.app_model import (
     APP_MODEL_FEATURE_VERSIONS,
@@ -385,6 +386,7 @@ def test_the_pinned_feature_versions_are_this_codes_own() -> None:
     assert dict(APP_MODEL_FEATURE_VERSIONS) == {
         "chat": lexicon.feature_version,
         "audio": AUDIO_FEATURE_VERSION,
+        "reactions": reaction_feature_version(lexicon),
     }
 
 
@@ -410,6 +412,12 @@ def test_a_model_dir_bundle_brings_its_feature_versions_or_says_they_cant_be_che
     (bundle / "build.json").write_text(json.dumps(build), encoding="utf-8")
     checked = AppModelResolver(cache_dir=tmp_path / "cache", model_dir=bundle)()
     assert checked.feature_versions == {"chat": "chat-v2+lexicon-v9", "audio": "audio-v1"}
+
+    build["versions"]["feature_versions"]["features_reactions"] = ["reactions-v1+lexicon-v9"]
+    (bundle / "build.json").write_text(json.dumps(build), encoding="utf-8")
+    versions = build_feature_versions(bundle)
+    assert versions is not None
+    assert versions["reactions"] == "reactions-v1+lexicon-v9"
 
 
 @pytest.mark.parametrize(

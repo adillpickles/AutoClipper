@@ -1053,6 +1053,57 @@ describe("createMockClient channels", () => {
       error: { code: "invalid_request" },
     });
   });
+
+  it("lists a YouTube channel by handle or key, and marks what it analyzed", async () => {
+    let now = T0;
+    const client = createMockClient(() => now);
+    const first = await client.getChannelVods("youtube.com/@MockVideos");
+    expect(first.channel).toMatchObject({
+      platform: "youtube",
+      display_name: "Mock Videos",
+    });
+    expect(first.vods.map((vod) => vod.was_live)).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+    const key = `yt:${first.channel.broadcaster_id}`;
+    expect(await client.getChannelVods(key)).toEqual(first);
+    // The Twitch channel of the same name is another one.
+    expect((await client.getChannelVods("mock_videos")).channel.platform).toBe(
+      "twitch",
+    );
+
+    const { job } = await client.createJob({ vod: first.vods[1].url });
+    now = T0 + 60_000;
+    const after = await client.getChannelVods("@mockvideos", 2);
+    expect(after.truncated).toBe(true);
+    expect(after.vods[1]).toMatchObject({
+      analyzed: true,
+      last_job_id: job.job_id,
+    });
+    const jobs = await client.listJobs({ channel: key });
+    expect(jobs.items.map((item) => item.title)).toEqual(["Synthetic video 2"]);
+  });
+
+  it("serves the YouTube channel error and empty scenarios", async () => {
+    const client = createMockClient(() => T0);
+    const empty = await client.getChannelVods("@empty_channel");
+    expect(empty.vods).toEqual([]);
+    expect(
+      await client.getChannelVods(`yt:${empty.channel.broadcaster_id}`),
+    ).toEqual(empty);
+    await expect(
+      client.getChannelVods("@unknown_channel"),
+    ).rejects.toMatchObject({
+      status: 404,
+      error: { code: "channel_not_found" },
+    });
+    await expect(client.getChannelVods("@youtube_error")).rejects.toMatchObject(
+      { status: 502, error: { code: "upstream_unavailable" } },
+    );
+  });
 });
 
 describe("createMockClient library (listJobs and deleteJob)", () => {

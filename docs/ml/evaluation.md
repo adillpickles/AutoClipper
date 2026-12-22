@@ -66,8 +66,8 @@ Fixed before exp-007 ran, so #47's choice can't be made after seeing the numbers
 - **Comparison:** pooled top-clip recall@10, paired per VOD (model minus reference), 95% VOD-bootstrap interval; plus the sign of each streamer's mean difference.
 - **Beats** the reference: the interval's lower bound is above zero **and** the model is better on at least 3 of the 4 streamers. **Worse:** the upper bound is below zero and it is worse on at least 3 of 4. Anything else: **no clear difference**.
 - **#47:** switch to the model with the highest pooled top-clip recall@10 among those that beat the reference, after weighing its product risks; if none does, keep chat + loudness + ranking rules.
-- **Outcome:** exp-007 found untuned LightGBM and logistic regression beat the reference; the owner chose untuned LightGBM averaged over 5 seeds. [exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md), pre-registered with this rule and a second one (keep the ranking rules on the model unless they lower pooled top-clip recall@10), measured that average: it **beats** the reference (+18.8 points, +4.8 to +31.8, 4 of 4 streamers), and the rules lower it (−2.7 points), so the app ships it without them.
-- **What that outcome does and doesn't show:** exp-007 and exp-008 score the same 20 VODs, the ones the model was chosen on, so exp-008 is not an independent confirmation. The one-time test on the reserved streamer ([exp-009](../../experiments/exp-009-held-out-test/README.md), #49) did not repeat the gain: the fallback rules found more of the biggest clips there. The model is **not proven better** than the rules on streamers it hasn't seen; the default scorer is the owner's call.
+- **Outcome:** exp-007 found untuned LightGBM and logistic regression beat the reference; the owner chose untuned LightGBM averaged over 5 seeds. [exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md), pre-registered with this rule and a second one (keep the ranking rules on the model unless they lower pooled top-clip recall@10), measured that average: it **beats** the reference (+18.8 points, +4.8 to +31.8, 4 of 4 streamers), and the rules lower it (−2.7 points), so the app shipped it without them.
+- **What that outcome does and doesn't show:** exp-007 and exp-008 score the same 20 VODs, the ones the model was chosen on, so exp-008 is not an independent confirmation. The one-time test on the reserved streamer ([exp-009](../../experiments/exp-009-held-out-test/README.md), #49) did not repeat the gain: the fallback rules found more of the biggest clips there. That model was not proven better than the rules on streamers it hadn't seen, and [exp-012](../../experiments/exp-012-better-ranking/README.md) (#371) replaced it (§ 8).
 
 ## 4. Window-level diagnostics
 
@@ -104,6 +104,8 @@ The pilot channels are all large, so the "few clips" case is simulated on held-o
 - **Few clips:** for API-assisted runs, randomly keep only a fraction of the VOD's clips (e.g. 50%, 20%, 5%, with a fixed seed) before building candidates, then evaluate against the full clip snapshot. Report the metrics as a curve over the kept fraction.
 
 This tests how much the scorer depends on viewer clips being available. It is **not** a test of small channels: the held-out VODs still have a large channel's busy chat, and a small channel's quieter chat and audience are a different input. Report that limitation with every result. If time allows, add one or two small channels' VODs as an extra, unlabeled spot check in the taste test (§ 7).
+
+Two closer looks at small channels are in [exp-012](../../experiments/exp-012-better-ranking/README.md): real channels with 20 to 499 live viewers, and big chats with only 20%, 5% or none of their chatters left.
 
 ## 7. Blind taste test
 
@@ -165,13 +167,21 @@ Template table:
 | Logistic regression | chat + audio | TBD | TBD | TBD | |
 | LightGBM | chat + audio | TBD | TBD | TBD | |
 
-The [final test report](../../experiments/exp-009-held-out-test/README.md) (#49)
+The [first final test](../../experiments/exp-009-held-out-test/README.md) (#49)
 uses only the saved fold 0 test streamer. It compares the released
 `lightgbm-v1` bundle with the four baselines and the app's fallback under the
 same independent-discovery protocol. Its primary comparison is the paired
 top-clip recall@10 difference against the fallback, with a 95% VOD-bootstrap
 interval. The interval describes variation among the test streamer's VODs.
 The release model and ranking settings were fixed before the test.
+
+The [second one](../../experiments/exp-012-better-ranking/README.md) (#371) chose
+the app's current model. It scored 10 streamers, drawn at random from a new
+collection of big, mid and small channels, once. Each streamer counts once, and
+the intervals are over streamers. A model beat the rules if the one-sided 90%
+lower bound of its top-clip recall@10 gain was above zero and it was better on
+more streamers than worse. Those 10 streamers can't be used to choose anything
+again.
 
 ## 9. Implementation notes
 

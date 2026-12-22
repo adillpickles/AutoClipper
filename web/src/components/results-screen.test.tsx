@@ -46,10 +46,12 @@ const api = vi.hoisted(() => ({
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 
 vi.mock("next/navigation", async () => {
-  const { useTestSearchParams } = await import("@/test/results-page");
+  const { useTestPathname, useTestSearchParams } =
+    await import("@/test/results-page");
   return {
     useParams: () => params,
     useRouter: () => router,
+    usePathname: useTestPathname,
     useSearchParams: useTestSearchParams,
   };
 });

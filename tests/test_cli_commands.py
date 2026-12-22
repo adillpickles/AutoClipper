@@ -137,7 +137,7 @@ def test_synth_ffmpeg_error_exits_with_external_failure(
     def _fail(*_args: object, **_kwargs: object) -> object:
         raise FFmpegError("ffmpeg crashed")
 
-    monkeypatch.setattr(cli_mod, "generate_dataset", _fail)
+    monkeypatch.setattr("autoclipper.synthetic.generate_dataset", _fail)
 
     result = runner.invoke(app, ["synth", "--seed", "1"])
 
@@ -159,7 +159,7 @@ def test_build_dataset_prints_alert_when_null_offset_rate_exceeds_threshold(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(cli_mod, "build_labeled_dataset", lambda *_a, **_kw: manifest)
+    monkeypatch.setattr("autoclipper.labels.dataset.build_dataset", lambda *_a, **_kw: manifest)
 
     result = runner.invoke(app, ["build-dataset", "--dataset-version", "v-alert"])
 
@@ -2231,7 +2231,7 @@ def test_synth_pilot_defaults_to_a_pilot_seed_directory(
         calls.append((out_dir, seed, pilot, video, force))
         return SimpleNamespace(files=("one", "two"), out_dir=out_dir)
 
-    monkeypatch.setattr(cli_mod, "generate_dataset", _fake_generate)
+    monkeypatch.setattr("autoclipper.synthetic.generate_dataset", _fake_generate)
     result = runner.invoke(app, ["synth", "--pilot", "--seed", "2", "--no-video", "--force"])
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
@@ -2254,7 +2254,7 @@ def test_build_dataset_maps_build_errors_to_user_error(
     def _fail(*_args: object, **_kwargs: object) -> Path:
         raise error
 
-    monkeypatch.setattr(cli_mod, "build_labeled_dataset", _fail)
+    monkeypatch.setattr("autoclipper.labels.dataset.build_dataset", _fail)
     result = runner.invoke(app, ["build-dataset", "--dataset-version", "v-bad"])
 
     assert result.exit_code == ExitCode.USER_ERROR
@@ -2275,7 +2275,7 @@ def test_build_dataset_without_null_offset_alert_does_not_warn(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(cli_mod, "build_labeled_dataset", lambda *_a, **_kw: manifest)
+    monkeypatch.setattr("autoclipper.labels.dataset.build_dataset", lambda *_a, **_kw: manifest)
     result = runner.invoke(app, ["build-dataset", "--dataset-version", "v-clean"])
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
@@ -2312,7 +2312,9 @@ def test_train_uses_default_run_id_and_prints_metrics(
     config_path.write_text("dataset_version: v1\nmodel: lightgbm\n", encoding="utf-8")
 
     monkeypatch.setattr(train_mod, "load_config", lambda _path: SimpleNamespace(model="lightgbm"))
-    monkeypatch.setattr(cli_mod, "default_run_id", lambda prefix: f"{prefix}-20260101T000000Z")
+    monkeypatch.setattr(
+        "autoclipper.eval.harness.default_run_id", lambda prefix: f"{prefix}-20260101T000000Z"
+    )
 
     def _fake_train(config: object, **kwargs: Any) -> Path:  # noqa: ANN401
         calls.append((config, kwargs))

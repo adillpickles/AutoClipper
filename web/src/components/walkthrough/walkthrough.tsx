@@ -9,12 +9,13 @@
 // let clicks through, and the card is the only thing it puts in the way. An action step keeps
 // Next off until the visitor does the thing (the target pulses meanwhile); its ✕ always works.
 // Once they do it, the card stays for a calm moment with a thin accent fill across its bottom
-// (`REST_MS`, or a step's `restAfter`) so they see what happened first; the next step's text
-// fades in after that. The last step glides to the middle, with confetti when the host asks for
-// it (`celebrate`); reduced motion skips the fill animation, the glide and the confetti.
-// Esc on the card (or its ✕) skips the tour and restores focus, ←/→ step it. When a modal `<Dialog>` is open, the card portals into that dialog's overlay host so
-// it stays inside `aria-modal="true"` and shares the dialog's Tab trap. On a phone the card
-// docks along the top or bottom edge, away from what it points at.
+// (`REST_MS`, or a step's `restAfter`) and a tick in place of its text, so they see it worked;
+// the next step's text fades in after that. The last step glides to the middle, with confetti when
+// the host asks for it (`celebrate`); reduced motion skips the fill animation, the glide and the
+// confetti. Esc on the card (or its ✕) skips the tour and restores focus, ←/→ step it. When a modal
+// `<Dialog>` is open, the card portals into that dialog's overlay host so it stays inside
+// `aria-modal="true"` and shares the dialog's Tab trap. On a phone the card docks along the top or
+// bottom edge, away from what it points at and below an open dialog's Close button.
 
 import {
   useCallback,
@@ -39,7 +40,7 @@ import {
 } from "@/components/ui/dialog";
 import { placeFloating, useMounted } from "@/components/ui/floating";
 import { IconButton } from "@/components/ui/icon-button";
-import { CloseIcon } from "@/components/ui/icons";
+import { CheckCircleIcon, CloseIcon } from "@/components/ui/icons";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
 import { Confetti } from "./confetti";
@@ -129,6 +130,13 @@ interface TargetState {
   missing: boolean;
   /** An action step's `isDone()` holds. */
   done: boolean;
+  /** Where the open dialog's Close button ends, in px from the top (0 with none on screen). */
+  closeBottom: number;
+}
+
+function dialogCloseBottom(): number {
+  const close = activeDialogPanel()?.querySelector("[data-dialog-close]");
+  return Math.max(0, Math.round(close?.getBoundingClientRect().bottom ?? 0));
 }
 
 function sameBox(a: Box | null, b: Box | null): boolean {
@@ -198,6 +206,7 @@ function useStepTarget(
     spot: null,
     missing: false,
     done: false,
+    closeBottom: 0,
   });
   const appearRef = useRef(onAppear);
   useEffect(() => {
@@ -235,15 +244,26 @@ function useStepTarget(
       } catch {
         done = false;
       }
+      const closeBottom = dialogCloseBottom();
       if (
         last === null ||
         last.element !== element ||
         last.missing !== missing ||
         last.done !== done ||
+        last.closeBottom !== closeBottom ||
         !sameBox(last.box, box) ||
         !sameBox(last.spot, spot)
       ) {
-        last = { step: index, element, which, box, spot, missing, done };
+        last = {
+          step: index,
+          element,
+          which,
+          box,
+          spot,
+          missing,
+          done,
+          closeBottom,
+        };
         setState(last);
       }
       if (appears.length > 0) {
@@ -275,6 +295,7 @@ function useStepTarget(
         spot: null,
         missing: false,
         done: false,
+        closeBottom: 0,
       };
 }
 
@@ -602,6 +623,9 @@ export function Walkthrough({
     step?.action !== undefined &&
     (target.done || doneSteps.has(step.id) || advancingPause);
   const gated = step?.action !== undefined && !done;
+  // The card says "done" while it pauses, instead of asking again for what was just done. It
+  // keeps its size, so nothing jumps.
+  const [askingHeight, setAskingHeight] = useState(0);
 
   // `dom` and `window` triggers: `window` triggers stay live while `paused` (e.g. a modal note
   // closing advances the step behind it), while `suspended` disables everything off-route.
@@ -755,6 +779,7 @@ export function Walkthrough({
       const width = card.offsetWidth;
       const height = card.offsetHeight;
       if (width <= 0 || height <= 0) return;
+      if (!advancingPause) setAskingHeight(height);
       setCardSize((size) =>
         size.width === width && size.height === height
           ? size
@@ -766,7 +791,7 @@ export function Walkthrough({
     const observer = new ResizeObserver(measure);
     observer.observe(card);
     return () => observer.disconnect();
-  }, [shown, index, viewport.width, dialogOverlayHost]);
+  }, [shown, index, viewport.width, dialogOverlayHost, advancingPause]);
 
   // ← and → also step the tour while focus is on a plain button or link the step points at (the
   // Download and Share an export just revealed, say). They press the card's own Back and Next,
@@ -887,7 +912,10 @@ export function Walkthrough({
     cardStyle = {
       left: EDGE_PX,
       right: EDGE_PX,
-      ...(targetLow ? { top: EDGE_PX } : { bottom: EDGE_PX }),
+      // At the top it starts below an open dialog's Close button, which stays in reach.
+      ...(targetLow
+        ? { top: target.closeBottom + EDGE_PX }
+        : { bottom: EDGE_PX }),
     };
   } else if (box) {
     const placed = placeFloating(
@@ -1058,7 +1086,9 @@ export function Walkthrough({
         className={`fixed z-[70] flex flex-col gap-2 rounded-card border border-border-strong bg-surface-elevated p-4 text-ink-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-safe:animate-tour-card-in ${
           phone ? "" : "w-[22rem]"
         }${glide}`}
-        style={cardStyle}
+        style={
+          advancingPause ? { ...cardStyle, minHeight: askingHeight } : cardStyle
+        }
       >
         <div className={`flex items-center justify-between gap-2 ${textClass}`}>
           <p className="text-2xs font-medium text-ink-tertiary tabular-nums">
@@ -1076,18 +1106,24 @@ export function Walkthrough({
         </div>
         <h2
           id={titleId}
-          className={`text-label font-semibold text-balance ${textClass}`}
+          className={`flex items-center gap-1.5 text-label font-semibold text-balance ${textClass}`}
         >
+          {advancingPause && (
+            <CheckCircleIcon
+              data-walkthrough-tick=""
+              className="size-4 shrink-0 text-status-done motion-safe:animate-pop-in"
+            />
+          )}
           {title}
         </h2>
         <div
           id={bodyId}
           className={`text-sm leading-5 text-pretty text-ink-secondary ${textClass}`}
         >
-          {body}
+          {advancingPause ? "Done." : body}
         </div>
         <div
-          className={`mt-2 flex flex-wrap items-center justify-end gap-2 ${textClass}`}
+          className={`mt-auto flex flex-wrap items-center justify-end gap-2 pt-2 ${textClass}`}
         >
           {gated ? (
             <p

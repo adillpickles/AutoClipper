@@ -37,6 +37,7 @@ import type {
   Export,
   ArchiveStatus,
   Framing,
+  FramingParams,
   Health,
   HighlightsVideo,
   Job,
@@ -135,8 +136,15 @@ export interface ApiClient {
     jobId: string,
     candidateId: string,
   ): Promise<CandidateMedia>;
-  /** `GET /jobs/{job_id}/candidates/{candidate_id}/framing`: the facecam box (§ 6.7). */
-  getFraming(jobId: string, candidateId: string): Promise<Framing>;
+  /**
+   * `GET /jobs/{job_id}/candidates/{candidate_id}/framing`: how an export of the clip, trimmed to
+   * `params`, is framed (§ 6.7).
+   */
+  getFraming(
+    jobId: string,
+    candidateId: string,
+    params?: FramingParams,
+  ): Promise<Framing>;
   /**
    * `GET /jobs/{job_id}/candidates/{candidate_id}/timeline`: waveform, chat and filmstrip
    * (§ 6.8). Without a span, the candidate plus 30 s on each side.

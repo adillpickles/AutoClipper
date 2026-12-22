@@ -15,6 +15,7 @@ import {
 import { Activity, StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { HighlightsTrips } from "@/components/highlights-trips";
 import { ResultsScreen } from "@/components/results-screen";
 import type { ApiClient } from "@/lib/api/client";
 import {
@@ -31,10 +32,12 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("next/navigation", async () => {
-  const { useTestSearchParams } = await import("@/test/results-page");
+  const { useTestPathname, useTestSearchParams } =
+    await import("@/test/results-page");
   return {
     useParams: () => ({ jobId: state.jobId }),
     useRouter: () => ({ push: vi.fn() }),
+    usePathname: useTestPathname,
     useSearchParams: useTestSearchParams,
   };
 });
@@ -120,6 +123,41 @@ function closeDialog() {
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   expect(screen.queryByRole("dialog", { name: "Highlights video" })).toBeNull();
 }
+
+it("doesn't open the picker behind another page, or later on its own", async () => {
+  // Next keeps this page mounted, hidden, while the clip editor and then the Library show.
+  const view = render(
+    <>
+      <HighlightsTrips />
+      <ResultsScreen />
+    </>,
+  );
+  await highlightsButton();
+  const picker = () =>
+    screen.queryByRole("dialog", { name: "Highlights video" });
+  const results = window.location.pathname;
+  act(() => window.history.pushState(null, "", `${results}/c001`));
+  rememberHighlightsDraft(state.jobId, {
+    picked: ["c001"],
+    order: "chronological",
+    customOrder: [],
+    captionsChoice: null,
+    optionsSet: false,
+    optionsChoice: null,
+  });
+  view.rerender(
+    <>
+      <HighlightsTrips />
+      <ResultsScreen />
+    </>,
+  );
+  expect(picker()).toBeNull();
+
+  act(() => window.history.pushState(null, "", "/library"));
+  act(() => window.history.pushState(null, "", results));
+  await highlightsButton();
+  expect(picker()).toBeNull();
+});
 
 it("keeps showing a render in the toolbar after the dialog is closed, until it's ready", async () => {
   await startRendering();

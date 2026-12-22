@@ -10,7 +10,7 @@ import { isSampleMode } from "@/lib/api/mode";
 export const metadata: Metadata = {
   title: "Channels",
   description:
-    "Track Twitch channels, open or process their past broadcasts in one click, process a whole channel, or have new broadcasts processed automatically.",
+    "Track Twitch and YouTube channels, open or process their past streams and videos in one click, or have a Twitch channel's new broadcasts processed automatically.",
 };
 
 export default function ChannelsPage() {

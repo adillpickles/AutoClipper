@@ -51,6 +51,7 @@ import math
 import mmap
 import os
 import re
+import socket
 import threading
 import time
 import traceback
@@ -60,6 +61,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Protocol
 
+from autoclipper.background import in_background, wait_for_all
 from autoclipper.disk_space import check_free_space
 from autoclipper.ffmpeg import (
     TIMELINE_AUDIO_FILTER,
@@ -77,6 +79,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
     run_subprocess,
+    says_file_is_bad,
 )
 from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.chat import (
@@ -1080,7 +1083,8 @@ def _close_files_left_open(directory: Path, stem: str) -> None:
     The garbage collector's object list finds a stream wherever it is referenced. Outside
     Windows, yt-dlp opens the ``.part`` file with ``os.fdopen`` (``locked_file`` in
     yt_dlp/utils/_utils.py), so the stream's ``name`` is a file descriptor, not a path; such
-    streams are matched to the staging files by device and inode instead.
+    streams are matched to the staging files by device and inode instead. Network connections are
+    streams with a number for a name too, but not files: they are left to the garbage collector.
     """
     directory = directory.resolve()
     staging = {
@@ -1094,7 +1098,7 @@ def _close_files_left_open(directory: Path, stem: str) -> None:
             continue
         name = getattr(obj, "name", None)
         try:
-            if obj.closed:
+            if obj.closed or isinstance(getattr(obj, "raw", obj), socket.SocketIO):
                 continue
             if isinstance(name, str):
                 ours = Path(name).name.startswith(f"{stem}.") and (
@@ -1181,8 +1185,30 @@ def download_audio(
             `classify_download_error`.
         DownloadIntegrityError: The finished download was damaged; it has been deleted.
         AudioDownloadError: More than one complete download exists for the VOD.
-        FFmpegError: FFmpeg or FFprobe could not run (not installed, timed out).
+        FFmpegError: FFmpeg or FFprobe could not run (not installed, timed out, stopped). The
+            finished download is kept, and the next run checks it again.
     """
+    path, _ = _download_audio(
+        video_id,
+        data_dir=data_dir,
+        downloader=downloader,
+        runner=runner,
+        on_progress=on_progress,
+        duration_s=duration_s,
+    )
+    return path
+
+
+def _download_audio(
+    video_id: str,
+    *,
+    data_dir: Path,
+    downloader: Downloader | None,
+    runner: Runner | None,
+    on_progress: Callable[[float], None] | None,
+    duration_s: float | None,
+) -> tuple[Path, float | None]:
+    """`download_audio`, and how long the file it just checked plays (None for an earlier one)."""
     key = video_path_key(video_id)
     audio_dir = raw_audio_dir(data_dir)
     existing = _complete_downloads(audio_dir, key)
@@ -1193,7 +1219,7 @@ def download_audio(
         )
     if existing:
         log.info("audio already downloaded video_id=%s path=%s", video_id, existing[0])
-        return existing[0]
+        return existing[0], None
 
     check_audio_download_space(data_dir, duration_s)
     audio_dir.mkdir(parents=True, exist_ok=True)
@@ -1219,10 +1245,22 @@ def download_audio(
         raise DownloadToolError(
             video_id, f"the downloader returned {media.path}, expected an existing {stem}.<ext>"
         )
+    played_s = None
     try:
         info = probe(media.path, runner=runner)
-        problem = _download_problem(info, media.duration_s, runner)
+        if info.audio_streams:
+            # Damage is checked here, not only when normalizing: a kept download is never fetched
+            # again, so a damaged one would fail normalization on every later run.
+            try:
+                played_s = _checked_duration_s(info, runner)
+                problem = _download_problem(info, played_s, media.duration_s)
+            except _DamagedAudioError as exc:
+                problem = f"{info.path.name} is damaged: {exc}"
+        else:
+            problem = f"{info.path.name} has no audio stream"
     except (FFmpegExitError, FFmpegOutputError) as exc:
+        if not says_file_is_bad(exc):
+            raise  # the check didn't run to its end: the download is kept for the next run
         _delete_staging_files(audio_dir, stem)
         raise DownloadIntegrityError(video_id, f"FFmpeg can't read it: {exc}") from exc
     if problem is not None:
@@ -1232,7 +1270,7 @@ def download_audio(
     final = audio_dir / f"{key}.{_container_extension(info) or extension}"
     replace_with_retry(media.path, final)  # a scanner may hold the new file a moment
     log.info("downloaded audio video_id=%s path=%s", video_id, final)
-    return final
+    return final, played_s
 
 
 # A segment far shorter than asked for is unusable, and one much longer means the range was
@@ -1383,6 +1421,8 @@ def download_video_segment(
         FFmpegError: FFprobe or FFmpeg could not run while verifying the segment.
     """
     validate_video_id(video_id)
+    if is_youtube_video_id(video_id):
+        raise InvalidVideoIdError(f"{video_id!r} isn't a Twitch video ID (digits)")
     if not (math.isfinite(begin_s) and math.isfinite(end_s) and 0.0 <= begin_s < end_s):
         raise ValueError(f"the segment range must be 0 <= begin < end, got {begin_s!r}-{end_s!r}")
     # TwitchDownloader's TimeSpans are whole seconds; the caller's margin (the fetch spans
@@ -1462,7 +1502,7 @@ def download_video_segment(
             cause = FFmpegExitError(command, result.returncode, result.stderr)
             stdout_text = result.stdout.decode("utf-8", errors="replace").strip()
             error = classify_video_download_error(cause, video_id, stdout=stdout_text)
-        staging.unlink(missing_ok=True)
+        _unlink_staging(staging)
         took_s = _monotonic() - started
         retry = (
             attempt <= len(delays)
@@ -1485,6 +1525,10 @@ def download_video_segment(
         if not retry:
             raise error from cause
 
+    if not staging.is_file():
+        raise DownloadToolError(
+            video_id, f"{TWITCHDOWNLOADER_TOOL_NAME} exited successfully but wrote no file"
+        )
     try:
         info = probe(staging, runner=runner)
         problem = _segment_problem(info, requested_s, runner)
@@ -1510,19 +1554,24 @@ def download_video_segment(
     return VideoSegment(final, float(begin), begin + info.duration_s)
 
 
+def _unlink_staging(path: Path) -> None:
+    """Delete a failed try's file; one that stays (still open) mustn't hide why the try failed."""
+    try:
+        retry_windows_lock(lambda: path.unlink(missing_ok=True))
+    except OSError as exc:
+        log.warning("could not delete a failed download path=%s error=%s", path, exc)
+
+
 def _segment_problem(info: MediaInfo, requested_s: float, runner: Runner | None) -> str | None:
     """Why a downloaded segment can't be kept, or None if it is fine (#46)."""
     if not info.video_streams:
         return f"{info.path.name} has no video stream"
     if not info.audio_streams:
         return f"{info.path.name} has no audio stream"
-    damage = _byte_damage(info)
-    if damage is not None and damage.fraction > MAX_DECODE_ERROR_RATE:
-        return f"{info.path.name} is damaged: {damage}"
-    undecoded = _undecoded_fraction(info.path, runner, timeout_s=READ_CHECK_TIMEOUT_S)
-    if undecoded > MAX_DECODE_ERROR_RATE:
-        return f"{info.path.name} is damaged: {undecoded:.1%} of its audio frames fail to decode"
-    played_s = _played_duration_s(info.path, runner)
+    try:
+        played_s = _checked_duration_s(info, runner)
+    except _DamagedAudioError as exc:
+        return f"{info.path.name} is damaged: {exc}"
     if played_s < max(2.0, SEGMENT_MIN_PLAYED_FRACTION * requested_s):
         return (
             f"{info.path.name} plays for only {played_s:.1f} s of the requested {requested_s:g} s"
@@ -1535,23 +1584,45 @@ def _segment_problem(info: MediaInfo, requested_s: float, runner: Runner | None)
     return None
 
 
-def _download_problem(
-    info: MediaInfo, expected_duration_s: float | None, runner: Runner | None
-) -> str | None:
-    if not info.audio_streams:
-        return f"{info.path.name} has no audio stream"
-    damage = _byte_damage(info)
+class _DamagedAudioError(Exception):
+    """More than `MAX_DECODE_ERROR_RATE` of a file's audio is damaged; the message says what."""
+
+
+def _checked_duration_s(
+    info: MediaInfo, runner: Runner | None, *, timeout_s: float = READ_CHECK_TIMEOUT_S
+) -> float:
+    """How long `info`'s first audio stream plays (`_played_duration_s`), once it is checked.
+
+    The checks are `_byte_damage` and `_undecoded_fraction`. All three read the whole file and
+    use about one CPU core each, so they run at the same time and take as long as the slowest.
+
+    Raises:
+        _DamagedAudioError: Too much of the audio is damaged.
+        FFmpegError: A read failed.
+    """
+    damage_read = in_background(lambda: _byte_damage(info), name="audio-check-bytes")
+    undecoded_read = in_background(
+        lambda: _undecoded_fraction(info.path, runner, timeout_s=timeout_s),
+        name="audio-check-frames",
+    )
+    played_read = in_background(
+        lambda: _played_duration_s(info.path, runner), name="audio-check-length"
+    )
+    # All of them, whatever the first says: the caller may move or delete the file next.
+    wait_for_all(damage_read, undecoded_read, played_read)
+    damage = damage_read.result()
     if damage is not None and damage.fraction > MAX_DECODE_ERROR_RATE:
-        return f"{info.path.name} is damaged: {damage}"
-    # Also checked here, not only when normalizing: a kept download is never fetched again, so
-    # one whose frames don't decode would fail normalization on every later run.
-    undecoded = _undecoded_fraction(info.path, runner, timeout_s=READ_CHECK_TIMEOUT_S)
+        raise _DamagedAudioError(str(damage))
+    undecoded = undecoded_read.result()
     if undecoded > MAX_DECODE_ERROR_RATE:
-        return f"{info.path.name} is damaged: {undecoded:.1%} of its audio frames fail to decode"
-    if expected_duration_s is None:
-        return None
-    played_s = _played_duration_s(info.path, runner)
-    if not _durations_agree(
+        raise _DamagedAudioError(f"{undecoded:.1%} of its audio frames fail to decode")
+    return played_read.result()
+
+
+def _download_problem(
+    info: MediaInfo, played_s: float, expected_duration_s: float | None
+) -> str | None:
+    if expected_duration_s is not None and not _durations_agree(
         played_s,
         expected_duration_s,
         tolerance_s=DOWNLOAD_DURATION_TOLERANCE_S,
@@ -1945,25 +2016,36 @@ def normalize_audio(
             damaged bytes), or the WAV has the wrong format or duration. No WAV is written or
             returned then.
     """
+    return _normalize_audio(
+        source, video_id, data_dir=data_dir, runner=runner, timeout_s=timeout_s, force=force
+    )
+
+
+def _normalize_audio(
+    source: Path,
+    video_id: str,
+    *,
+    data_dir: Path,
+    runner: Runner | None,
+    timeout_s: float = NORMALIZE_TIMEOUT_S,
+    force: bool = False,
+    played_s: float | None = None,
+) -> NormalizedAudio:
+    """`normalize_audio`; `played_s` is what `_checked_duration_s` just found for `source`."""
     output = normalized_audio_path(data_dir, video_id)
     if not source.is_file():
         raise FileNotFoundError(f"audio file not found: {source}")
     source_info = probe(source, runner=runner)
     if not source_info.audio_streams:
         raise FFmpegOutputError(f"{source} has no audio stream")
-    played_s = _played_duration_s(source, runner)
-    damage = _byte_damage(source_info)
-    if damage is not None and damage.fraction > MAX_DECODE_ERROR_RATE:
-        raise FFmpegOutputError(
-            f"more than {MAX_DECODE_ERROR_RATE:.0%} of the audio in {source} could not be "
-            f"decoded (damaged file): {damage}"
-        )
-    undecoded = _undecoded_fraction(source, runner, timeout_s=timeout_s)
-    if undecoded > MAX_DECODE_ERROR_RATE:
-        raise FFmpegOutputError(
-            f"more than {MAX_DECODE_ERROR_RATE:.0%} of the audio in {source} could not be "
-            f"decoded (damaged file): {undecoded:.1%} of its audio frames failed to decode"
-        )
+    if played_s is None:
+        try:
+            played_s = _checked_duration_s(source_info, runner, timeout_s=timeout_s)
+        except _DamagedAudioError as exc:
+            raise FFmpegOutputError(
+                f"more than {MAX_DECODE_ERROR_RATE:.0%} of the audio in {source} could not be "
+                f"decoded (damaged file): {exc}"
+            ) from None
     if output.exists() and not force:
         try:
             info = _check_normalized(probe(output, runner=runner), source_info, played_s)
@@ -2036,9 +2118,12 @@ def _check_normalized(info: MediaInfo, source: MediaInfo, played_s: float) -> Me
     expected = [("plays for", played_s)]
     # MPEG-TS has no index: its container duration is only the first-to-last timestamp span,
     # which timestamp resets make meaningless. Other containers (MP4) store the duration, and a
-    # truncated file plays shorter than that.
+    # truncated file plays shorter than that. One made of fragments (many Twitch VODs) can start
+    # its clock at, say, 62 s and count its length from 0: then the audio is that much shorter.
     if "mpegts" not in source.format_name.split(","):
-        expected.append(("says it lasts", source.duration_s))
+        lengths = (source.duration_s, source.duration_s - source.start_s)
+        says_s = min(lengths, key=lambda length_s: abs(length_s - info.duration_s))
+        expected.append(("says it lasts", says_s))
     for how, expected_s in expected:
         if not _durations_agree(
             info.duration_s,
@@ -2082,14 +2167,15 @@ def prepare_vod_audio(
 ) -> NormalizedAudio:
     """Download a VOD's audio (`download_audio`) and normalize it (`normalize_audio`).
 
-    Both steps skip work that is already done, so running this again after a failure resumes.
+    Both steps skip work that is already done, so running this again after a failure resumes. A
+    file downloaded by this call is checked once, not again before it is converted.
     `on_progress` gets the download's fraction done (`download_audio`). `duration_s` is the
     VOD's length for the download's free-space estimate.
 
     Raises:
         The exceptions of `download_audio` and `normalize_audio`.
     """
-    source = download_audio(
+    source, played_s = _download_audio(
         video_id,
         data_dir=data_dir,
         downloader=downloader,
@@ -2097,4 +2183,4 @@ def prepare_vod_audio(
         on_progress=on_progress,
         duration_s=duration_s,
     )
-    return normalize_audio(source, video_id, data_dir=data_dir, runner=runner)
+    return _normalize_audio(source, video_id, data_dir=data_dir, runner=runner, played_s=played_s)

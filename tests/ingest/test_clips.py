@@ -2,6 +2,8 @@
 
 import itertools
 import json
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -20,7 +22,12 @@ from autoclipper.ingest.clips import (
     fetch_channel_clips,
     fetch_vod_clips,
 )
-from autoclipper.ingest.twitch_api import HelixClient, TwitchResponseError, Vod
+from autoclipper.ingest.twitch_api import (
+    HelixClient,
+    TwitchRequestError,
+    TwitchResponseError,
+    Vod,
+)
 from autoclipper.privacy import pseudonymize
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -217,15 +224,93 @@ def test_search_runs_from_the_broadcast_start_to_the_capture_time_in_6_hour_rang
 
     result = fetch_vod_clips(client_for(fake), make_vod(), salt=SALT, captured_at=CAPTURED_AT)
 
-    assert fake.queries[0][0] == VOD_START
-    assert fake.queries[-1][1] == CAPTURED_AT
-    assert len(fake.queries) == 8 * 4  # 8 days of 6 h ranges
-    for (_, end), (start, _) in zip(fake.queries, fake.queries[1:], strict=False):
+    queries = sorted(fake.queries)  # several are asked at once, in any order
+    assert queries[0][0] == VOD_START
+    assert queries[-1][1] == CAPTURED_AT
+    assert len(queries) == 8 * 4  # 8 days of 6 h ranges
+    for (_, end), (start, _) in itertools.pairwise(queries):
         assert end == start  # consecutive, no gaps
     assert result.summary.search_range == TimeRange(VOD_START, CAPTURED_AT)
-    assert len(result.summary.ranges_queried) == len(fake.queries)
+    assert [(r.started_at, r.ended_at) for r in result.summary.ranges_queried] == queries
     assert result.summary.complete
     assert result.clips == ()
+
+
+def test_ranges_are_listed_together_and_read_in_order() -> None:
+    clips = [clip_record(i, VOD_START + timedelta(hours=i)) for i in range(5 * 24)]
+    # A busy first range, which is split while the ranges after it are already being listed.
+    clips += [
+        clip_record(1000 + i, VOD_START + timedelta(seconds=9 * i), views=i) for i in range(1500)
+    ]
+    fake = FakeGetClips(clips)
+    together = threading.Barrier(2, timeout=30)
+    met = threading.Event()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/helix/clips" and "after" not in request.url.params:
+            start = parse_time(request.url.params["started_at"])
+            if not met.is_set():
+                together.wait()  # one range at a time would never get past this
+                met.set()
+            if start == VOD_START:
+                time.sleep(0.05)  # the first range is answered after later ones
+        return fake(request)
+
+    result = fetch_vod_clips(
+        client_for(answer), make_vod(), salt=SALT, captured_at=VOD_START + timedelta(days=5)
+    )
+
+    assert [clip.clip_id for clip in result.clips] == [
+        clip["id"] for clip in sorted(clips, key=lambda c: (str(c["created_at"]), str(c["id"])))
+    ]
+    queried = result.summary.ranges_queried
+    first, *parts = queried[:5]
+    assert result.summary.split_ranges[0] == first
+    assert tuple(parts[:1]) == first.split(4)[:1]  # its parts come before the next range
+    starts = [r.started_at for r in queried]
+    assert starts == sorted(starts)
+
+
+def test_the_lookups_never_keep_the_app_from_closing_and_are_at_most_eight_at_once() -> None:
+    # Two busy ranges in a row are split, which adds ranges while earlier ones are being listed.
+    clips = [clip_record(i, VOD_START + timedelta(seconds=14 * i), views=i) for i in range(3000)]
+    fake = FakeGetClips(clips)
+    lock = threading.Lock()
+    daemons: set[bool] = set()
+    now, most = 0, 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal now, most
+        with lock:
+            now, most = now + 1, max(most, now + 1)
+            if request.url.path == "/helix/clips":
+                daemons.add(threading.current_thread().daemon)
+        time.sleep(0.002)
+        try:
+            return fake(request)
+        finally:
+            with lock:
+                now -= 1
+
+    fetch_vod_clips(
+        client_for(answer), make_vod(), salt=SALT, captured_at=VOD_START + timedelta(days=5)
+    )
+
+    assert daemons == {True}  # Python waits for any other thread when it exits
+    assert most <= 8
+
+
+def test_the_first_ranges_failure_is_the_one_reported() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "id.twitch.tv":
+            return FakeGetClips([])(request)
+        first = parse_time(request.url.params["started_at"]) == VOD_START
+        if first:
+            time.sleep(0.05)
+        return httpx.Response(400, json={"message": "the first" if first else "a later one"})
+
+    with pytest.raises(TwitchRequestError, match="the first"):
+        fetch_vod_clips(client_for(answer), make_vod(), salt=SALT, captured_at=CAPTURED_AT)
 
 
 def test_capture_time_defaults_to_now() -> None:
@@ -388,6 +473,27 @@ def test_malformed_clip_of_another_vod_does_not_abort_the_fetch() -> None:
     other = clip_record(2, VOD_START + timedelta(minutes=2), video_id="9100000002")
     other["creator_id"] = ""  # would fail to parse, but isn't this VOD's
     other["duration"] = "bad"
+    page = {"data": [clip_record(1, VOD_START + timedelta(minutes=1)), other], "pagination": {}}
+
+    result = fetch_vod_clips(
+        client_for(Replay(page)),
+        make_vod(),
+        salt=SALT,
+        captured_at=VOD_START + timedelta(hours=1),
+    )
+
+    assert [c.clip_id for c in result.clips] == ["SyntheticClip00001"]
+    assert result.summary.n_other_videos == 1
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"), [("id", 12345), ("id", None), ("broadcaster_id", None)]
+)
+def test_a_damaged_id_on_another_vods_clip_does_not_abort_the_fetch(
+    field_name: str, value: object
+) -> None:
+    other = clip_record(2, VOD_START + timedelta(minutes=2), video_id="9100000002")
+    other[field_name] = value
     page = {"data": [clip_record(1, VOD_START + timedelta(minutes=1)), other], "pagination": {}}
 
     result = fetch_vod_clips(

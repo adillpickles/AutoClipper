@@ -65,7 +65,9 @@ from typing import IO, Final, Literal, Protocol, TypeGuard
 from pydantic import SecretStr
 
 from autoclipper.disk_space import check_free_space
+from autoclipper.fsutil import retry_windows_lock
 from autoclipper.privacy import pseudonymize
+from autoclipper.processes import ProcessTree, run_captured
 
 log = logging.getLogger(__name__)
 
@@ -304,6 +306,7 @@ def _run_reading_progress(
         stderr=subprocess.PIPE,
         bufsize=0,
     )
+    tree = ProcessTree(process)
     stdout, stderr = process.stdout, process.stderr
     assert stdout is not None
     assert stderr is not None
@@ -325,12 +328,14 @@ def _run_reading_progress(
     try:
         returncode = process.wait(timeout=timeout_s)
     except BaseException:
-        # A timeout, or an interrupt such as Ctrl+C: end the tool, as subprocess.run does.
-        process.kill()
+        # A timeout, or an interrupt such as Ctrl+C: end the tool and whatever it started.
+        tree.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=READER_JOIN_TIMEOUT_S)
         _finish_readers(readers)
         raise
+    finally:
+        tree.close()
     _finish_readers(readers)
     return CommandResult(returncode, "".join(out), b"".join(err).decode("utf-8", errors="replace"))
 
@@ -358,14 +363,14 @@ def run_command(
 ) -> CommandResult:
     """Run ``args`` without a shell and with no stdin, and capture its output.
 
-    A run longer than ``timeout_s`` seconds is ended: the child is killed and waited for, then
-    `subprocess.TimeoutExpired` is raised. ``chatdownload`` is a single process, so this ends the
-    download. An interrupt (Ctrl+C) kills it too.
+    A run longer than ``timeout_s`` seconds is ended: the child and everything it started are
+    killed (`autoclipper.processes`), then `subprocess.TimeoutExpired` is raised. An interrupt
+    (Ctrl+C) kills them too.
 
-    Without `on_progress` this is ``subprocess.run``, as before #333. With it, stdout is read
-    while the tool runs and `on_progress` is called with each new ``Downloading N%`` as N/100
-    (`_DownloadProgress`); output without such lines reports nothing. Either way the whole
-    output is returned once the tool exits, decoded as UTF-8 with errors replaced.
+    With `on_progress`, stdout is read while the tool runs and `on_progress` is called with each
+    new ``Downloading N%`` as N/100 (`_DownloadProgress`); output without such lines reports
+    nothing. Either way the whole output is returned once the tool exits, decoded as UTF-8 with
+    errors replaced.
 
     Raises:
         OSError: The program could not be started.
@@ -373,17 +378,13 @@ def run_command(
     """
     if on_progress is not None:
         return _run_reading_progress(args, timeout_s=timeout_s, on_progress=on_progress)
-    completed = subprocess.run(
-        list(args),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdin=subprocess.DEVNULL,
-        check=False,
-        timeout=timeout_s,
-    )
-    return CommandResult(completed.returncode, completed.stdout, completed.stderr)
+    completed = run_captured(args, timeout_s=timeout_s)
+    return CommandResult(completed.returncode, _text(completed.stdout), _text(completed.stderr))
+
+
+def _text(output: bytes) -> str:
+    text = output.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 CHAT_DOWNLOAD_THREADS: Final = 1
@@ -448,6 +449,12 @@ def chat_download_timeout_s(vod_duration_s: float | None) -> float:
     return CHAT_TIMEOUT_BASE_S + CHAT_TIMEOUT_PER_VOD_HOUR_S * vod_duration_s / 3600.0
 
 
+def chat_download_estimate_bytes(vod_duration_s: float | None) -> int:
+    """Estimated room one chat download needs; None assumes one VOD-hour, the least it assumes."""
+    hours = max(1.0, (vod_duration_s or 0.0) / 3600.0)
+    return math.ceil(hours * CHAT_BYTES_PER_VOD_HOUR)
+
+
 def find_twitchdownloader(binary: str | Path | None = None) -> Path:
     """Return the path of the TwitchDownloaderCLI executable.
 
@@ -481,6 +488,21 @@ def find_twitchdownloader(binary: str | Path | None = None) -> Path:
             f"{_RELEASES_URL} and put it on PATH, or pass its path (see {_SETUP_DOCS})."
         )
     return Path(found)
+
+
+def remove_raw_chat(path: Path) -> bool:
+    """Delete a raw chat file (it holds usernames); whether it is gone.
+
+    Windows won't delete a file another program (an antivirus scanner) has open, so this waits
+    a moment for it. A file that stays is logged, never raised: it mustn't cost the user a chat
+    replay that downloaded fine, and the video's next analysis deletes it.
+    """
+    try:
+        retry_windows_lock(lambda: path.unlink(missing_ok=True))
+    except OSError as exc:
+        log.warning("raw chat file not deleted path=%s error=%s", path, exc.strerror)
+        return False
+    return True
 
 
 def build_chatdownload_command(
@@ -533,7 +555,7 @@ def download_chat(
     Args:
         video_id: The Twitch video ID (digits only).
         raw_path: Where the tool writes the raw JSON, e.g. ``<data_dir>/raw/chat/<video_id>.json``.
-            Its directory is created if needed; an existing file is overwritten.
+            Its directory is created if needed; an existing file is deleted first.
         salt: The HMAC key for ``user_hash`` (``get_settings().require_chat_hash_salt()``).
         binary: The TwitchDownloaderCLI executable; see `find_twitchdownloader`.
         runner: Runs the command; the default starts a subprocess.
@@ -570,13 +592,18 @@ def download_chat(
     command = build_chatdownload_command(
         find_twitchdownloader(binary), video_id, raw_path, embed_images=embed_images
     )
-    hours = max(1.0, (duration_s or 0.0) / 3600.0)
     check_free_space(
         raw_path.parent,
-        math.ceil(hours * CHAT_BYTES_PER_VOD_HOUR),
+        chat_download_estimate_bytes(duration_s),
         what="download the chat replay",
     )
     raw_path.parent.mkdir(parents=True, exist_ok=True)
+    # The file read below must be this run's: an old one would pass for a new download when the
+    # tool writes nothing.
+    if not remove_raw_chat(raw_path):
+        raise ChatDownloadError(
+            f"another program has the old chat file open, so a new one can't replace it: {raw_path}"
+        )
     delays = CHAT_RETRY_DELAYS_S
     result = CommandResult(1, "", "")
     for attempt in range(1, len(delays) + 2):
@@ -587,7 +614,7 @@ def download_chat(
         except subprocess.TimeoutExpired as exc:
             # A partial raw file holds usernames and is worthless: never keep it (#89). A run
             # that took its whole limit isn't tried again: that could take hours.
-            raw_path.unlink(missing_ok=True)
+            remove_raw_chat(raw_path)
             raise ChatDownloadError(
                 f"{TOOL_NAME} chatdownload timed out after {exc.timeout:g} s and was killed for "
                 f"video_id={video_id}."
@@ -597,7 +624,7 @@ def download_chat(
         if result.returncode == 0:
             break
         # A quick crash (`RETRY_WITHIN_S`) may pass in a moment; a late failure fails at once.
-        raw_path.unlink(missing_ok=True)
+        remove_raw_chat(raw_path)
         took_s = _monotonic() - started
         retry = attempt <= len(delays) and took_s <= RETRY_WITHIN_S
         log.warning(
@@ -634,14 +661,15 @@ def download_chat(
     if not raw_path.is_file():
         raise ChatDownloadError(f"{TOOL_NAME} exited successfully but wrote no file at {raw_path}")
     try:
-        replay = parse_chat_json(raw_path.read_bytes(), video_id=video_id, salt=salt)
+        data = retry_windows_lock(raw_path.read_bytes)  # a scanner may hold the new file a moment
+        replay = parse_chat_json(data, video_id=video_id, salt=salt)
     except ChatDownloadError as exc:
         exc.add_note(
             f"The raw file was kept at {raw_path}; it holds usernames, delete it after use."
         )
         raise
     if not keep_raw:
-        raw_path.unlink()
+        remove_raw_chat(raw_path)
     log.info(
         "downloaded chat replay video_id=%s tool_version=%s raw_kept=%s",
         video_id,

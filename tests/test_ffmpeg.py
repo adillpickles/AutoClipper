@@ -380,7 +380,7 @@ def test_subprocess_start_failure_raises_ffmpeg_error(
         raise os_error
 
     # Simulates the OS refusing to start the process, which can't be staged portably.
-    monkeypatch.setattr(subprocess, "run", fail_to_start)
+    monkeypatch.setattr(subprocess, "Popen", fail_to_start)
 
     with pytest.raises(expected) as excinfo:
         run_command(python_command("pass"), timeout_s=5)

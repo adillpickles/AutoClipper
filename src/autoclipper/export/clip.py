@@ -33,6 +33,11 @@ preset or an estimated box, or detection failing. ``screenshare`` uses the same 
 memory for the whole clip. A caller that passes `facecam_detector` (tests, the API's mock) gets
 the whole-clip behaviour of #191.
 
+Talk videos. When no part of a ``stacked`` clip shows a facecam and the clip is of people
+talking to the camera, its crop follows them (`autoclipper.export.speaker`) and it renders as a
+`FollowLayout`. A crop override, a preset or a facecam in any part leaves it out, and so does
+`ClipSpec.follow_people` off. If it can't be worked out, the clip is framed as above.
+
 `resolve_layout` gives the `Layout` a render of a spec would encode, without rendering, so the
 API can tell whether a finished render still matches what the same request would get now
 (`autoclipper.export.reframe.layout_fingerprint`, #313).
@@ -82,17 +87,25 @@ from autoclipper.export.encode import (
     export_clip,
 )
 from autoclipper.export.errors import ExportError
-from autoclipper.export.facecam import FacecamCache, FacecamDetection, detect_facecam
+from autoclipper.export.face_model import YuNetFaceDetector, default_face_detector
+from autoclipper.export.facecam import (
+    FacecamCache,
+    FacecamDetection,
+    default_facecam_cache,
+    detect_facecam,
+)
 from autoclipper.export.facecam_memory import FacecamMemory
 from autoclipper.export.framing import (
     ClipFraming,
     FacecamSource,
     describe,
+    following,
     plan_parts,
 )
 from autoclipper.export.reframe import (
     DEFAULT_FACECAM_FRACTION,
     CenterCrop,
+    CropMove,
     FitLayout,
     FixedRegion,
     Layout,
@@ -104,6 +117,7 @@ from autoclipper.export.reframe import (
     layout_from_settings,
     stacked_layout_from_region,
 )
+from autoclipper.export.speaker import FOLLOW_VERSION, follow_people
 from autoclipper.ffmpeg import FFmpegError, Runner, probe
 
 log = logging.getLogger(__name__)
@@ -218,6 +232,8 @@ class ClipSpec:
         remember_facecam: Save the facecam this render finds to the memory (#313). Off for a
             render that only re-frames a clip whose sighting the memory already holds (the
             API's settle pass), so the memory stays as the checks that chose it saw it.
+        follow_people: Let the crop of a ``stacked`` clip without a facecam follow the people
+            talking in it (module docs).
     """
 
     source: Path
@@ -236,6 +252,7 @@ class ClipSpec:
     channel: str | None = None
     caption_options: CaptionOptions | None = None
     remember_facecam: bool = True
+    follow_people: bool = True
 
 
 def available_layouts(
@@ -371,15 +388,16 @@ def frame_clip(
     split: bool = True,
     memory: FacecamMemory | None = None,
     learn: bool = True,
+    follow: bool = True,
 ) -> ClipFraming:
     """How a ``stacked`` render frames `source` over `interval`, part by part (#301).
 
     The same steps `render_clip` takes without a crop override or an explicit facecam: detect
     the facecam with the VOD's and channel's memory (`detect_facecam`), pick the facecam to show
     (`choose_facecam`: a detected or estimated one, else the channel preset), then split the
-    clip into parts (`autoclipper.export.framing.plan_parts`). A preset is used for the whole
-    clip, as before #301. The API's framing endpoint can call this to show what a render will
-    do.
+    clip into parts (`autoclipper.export.framing.plan_parts`), or follow the people in it when
+    no part shows a facecam. A preset is used for the whole clip, as before #301. The API's
+    framing endpoint can call this to show what a render will do.
 
     Args:
         source: The video file.
@@ -396,6 +414,8 @@ def frame_clip(
         memory: The facecam memory; defaults to the one under the configured artifacts dir.
         learn: Save what detection finds to the memory (`detect_facecam`'s `learn`); off for a
             question about a render (the API's reuse check and framing endpoint, #313).
+        follow: Follow the people in a clip without a facecam (module docs); only without a
+            `detector`.
 
     Raises:
         Whatever detection raises (FFmpeg errors, OpenCV failing, the file vanishing);
@@ -437,13 +457,39 @@ def frame_clip(
         if detection.origin != "clip" and facecam_source in ("detected", "estimated")
         else None
     )
-    return ClipFraming(
+    framing = ClipFraming(
         parts=parts,
         detection=detection,
         facecam=facecam,
         facecam_source=facecam_source,
         remembered=remembered,
     )
+    if follow and detector is None and dims is not None and "facecam" not in framing.kinds:
+        moves = _people_moves(source, interval, dims, cache or default_facecam_cache(), runner)
+        if moves is not None:
+            return following(framing, interval, moves)
+    return framing
+
+
+def _people_moves(
+    source: Path,
+    interval: Interval,
+    frame_size: tuple[int, int],
+    cache: FacecamCache,
+    runner: Runner | None,
+) -> tuple[CropMove, ...] | None:
+    """`follow_people`, cached; None when it can't be worked out, which is tried again."""
+    try:
+        faces = default_face_detector()
+        if not isinstance(faces, YuNetFaceDetector):
+            return None
+        key = cache.key(source, interval, 0, context=f"follow{FOLLOW_VERSION}")
+        return cache.moves(
+            key, lambda: follow_people(source, interval, frame_size, faces.marks, runner=runner)
+        )
+    except Exception:  # best effort, like detection: the clip still has its framing
+        log.warning("couldn't follow the people in source=%s", source, exc_info=True)
+        return None
 
 
 def _framed_stacked(
@@ -503,6 +549,7 @@ def _framed_stacked(
             cache=cache,
             split=main is None,
             learn=learn,
+            follow=spec.follow_people and main is None,
         )
     except Exception as exc:  # detection is best effort; it must never fail the render
         log.warning("facecam detection failed source=%s", spec.source, exc_info=True)
@@ -536,9 +583,10 @@ def _framed_stacked(
         # No part shows the facecam (none found, or seen too briefly to keep a part), so the
         # clip renders as a crop, whatever the detection said.
         if framing.full_camera:
+            on = "the streamer" if framing.follow is None else "the people in it"
             warn(
-                f"{detection.message}; rendering center_crop on the streamer instead of stacked",
-                _NOTE_STREAMER_CAMERA,
+                f"{detection.message}; rendering center_crop on {on} instead of stacked",
+                _NOTE_STREAMER_CAMERA if framing.follow is None else framing.notice or "",
                 effective="center_crop",
                 kind="full_camera",
             )

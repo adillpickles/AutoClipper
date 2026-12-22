@@ -46,6 +46,7 @@ import logging
 import math
 import os
 import tempfile
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -66,6 +67,7 @@ from autoclipper.export.reframe import (
     AnyReframePlan,
     CenterCrop,
     FitReframePlan,
+    FollowReframePlan,
     Layout,
     ReframePlan,
     StackedReframePlan,
@@ -108,6 +110,14 @@ ENCODE_TIMEOUT_PER_OUTPUT_S = 10.0
 
 # Free-space estimate before rendering: 1080x1920 H.264/AAC at up to about 12 Mbit/s.
 OUTPUT_BYTES_PER_S_ESTIMATE = 1_500_000
+
+
+ENCODE_SLOTS = threading.BoundedSemaphore(max(1, (os.cpu_count() or 1) // 16))
+"""How many clips this process encodes at once: one, and one more per 16 further CPU threads.
+
+One x264 encode already keeps a CPU of up to 16 threads busy, so two at once finish no sooner and
+hold twice the memory (about 1 GB each at 16 threads). Render workers (`autoclipper.api.service`)
+that wait here have their framing and captions done, so the next encode starts at once."""
 
 
 def check_export_space(output: Path, duration_s: float) -> None:
@@ -351,7 +361,7 @@ def build_export_command(
             audio_map,
         )
     else:
-        assert isinstance(reframe, ReframePlan)
+        assert isinstance(reframe, ReframePlan | FollowReframePlan)
         filters = (*pre_filters, *reframe.filters(), *post_filters)
         video_args = (
             "-map",
@@ -552,8 +562,8 @@ def _export(
         request.interval, media_end_s, media_start_s=media_start_s, padding=request.padding
     )
     reframe = plan_reframe(request.layout, video.width, video.height)
-    if isinstance(reframe, TimedReframePlan):
-        # The parts are timed from the requested start; the filters run in the cut's time.
+    if isinstance(reframe, TimedReframePlan | FollowReframePlan):
+        # Parts and moves are timed from the requested start; the filters run in the cut's time.
         reframe = reframe.shifted(request.interval.start_s - cut.actual.start_s)
     extra_filters = (
         list(video_filters)
@@ -597,7 +607,8 @@ def _export(
             video_filters=extra_filters,
         )
         limit_s = encode_timeout_s(cut.actual.duration_s) if timeout_s is None else timeout_s
-        run_command(command, timeout_s=limit_s, runner=runner)
+        with ENCODE_SLOTS:
+            run_command(command, timeout_s=limit_s, runner=runner)
         out_info, out_times = probe_media_and_times(temp, runner=runner)
         result = _check_output(out_info, out_times, cut, encode)
         publish_output(temp, output, overwrite=request.overwrite)

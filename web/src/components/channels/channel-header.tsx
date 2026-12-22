@@ -3,16 +3,16 @@
 import Link from "next/link";
 import { useId, type ReactNode } from "react";
 
-import { Avatar } from "@/components/ui/avatar";
 import { Button, FOCUS_RING } from "@/components/ui/button";
 import { ChevronRightIcon } from "@/components/ui/icons";
 import { Popover, usePopoverClose } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
+import { isYouTubeChannel } from "@/lib/api/channel";
 import { libraryUrl } from "@/lib/library";
 import type { TrackedChannel } from "@/lib/tracked-channels";
 
-import { WandIcon } from "./icons";
+import { ChannelAvatar, WandIcon } from "./icons";
 import { useLedgerWritable } from "./queue-ledger";
 import { channelHref } from "./tracked-channels-bar";
 import type { StateCounts } from "./vod-state";
@@ -145,15 +145,17 @@ function AutoSwitch({
 
 function ProcessAllConfirm({
   count,
+  noun,
   profileName,
   onConfirm,
 }: {
   count: number;
+  noun: "VOD" | "video";
   profileName: string | null;
   onConfirm: () => void;
 }) {
   const close = usePopoverClose();
-  const vods = plural(count, "VOD", "VODs");
+  const vods = plural(count, noun, `${noun}s`);
   return (
     <div className="flex w-72 flex-col gap-3 p-4">
       <p className="text-label font-semibold text-ink-primary">
@@ -170,6 +172,10 @@ function ProcessAllConfirm({
           "your default profile"
         )}
         .
+        {noun === "video" &&
+          (count === 1
+            ? " The whole video is downloaded and kept on this computer."
+            : " Each whole video is downloaded and kept on this computer, which can take a lot of space.")}
       </p>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={close}>
@@ -196,11 +202,13 @@ function ProcessAllConfirm({
  */
 function ProcessAllButton({
   count,
+  noun,
   progress,
   profileName,
   onProcessAll,
 }: {
   count: number;
+  noun: "VOD" | "video";
   progress: ProcessAllProgress | null;
   profileName: string | null;
   onProcessAll: () => void;
@@ -221,7 +229,7 @@ function ProcessAllButton({
   }
   if (count === 0) {
     return (
-      <Tooltip content="Every VOD here is processed or on its way">
+      <Tooltip content={`Every ${noun} here is processed or on its way`}>
         <Button variant="secondary" size="md" aria-disabled="true">
           <WandIcon />
           Process all
@@ -246,6 +254,7 @@ function ProcessAllButton({
     >
       <ProcessAllConfirm
         count={count}
+        noun={noun}
         profileName={profileName}
         onConfirm={onProcessAll}
       />
@@ -256,7 +265,7 @@ function ProcessAllButton({
 /**
  * A tracked channel's header above its VODs: the avatar and name, what's processed and in
  * progress (links into the Library, filtered to the channel), new VODs, the auto-process switch
- * (always there) and "Process all" (once the VODs are listed). `variant="page"` is the channel's own page (a larger name, the page's
+ * (always there on a Twitch channel; YouTube's lists give no exact dates to tell new videos by) and "Process all" (once the VODs are listed). `variant="page"` is the channel's own page (a larger name, the page's
  * heading); `"row"` is a section of "All", where the name and "View all" open the channel.
  */
 export function ChannelHeader({
@@ -291,11 +300,12 @@ export function ChannelHeader({
   vodCount: number;
   onProcessAll: () => void;
   onAutoChange: (on: boolean, newestCreatedAt: string | null) => void;
-  /** More controls at the end (the Twitch link). */
+  /** More controls at the end (the link to the channel's own page). */
   actions?: ReactNode;
   headingId?: string;
 }) {
   const page = variant === "page";
+  const youtube = isYouTubeChannel(channel.login);
   const name = page ? (
     <h1
       id={headingId}
@@ -321,12 +331,7 @@ export function ChannelHeader({
   return (
     <div className="flex flex-col gap-x-6 gap-y-3 lg:flex-row lg:items-center">
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <Avatar
-          src={channel.profile_image_url}
-          name={channel.display_name}
-          size={page ? "xl" : "lg"}
-          decorative
-        />
+        <ChannelAvatar channel={channel} size={page ? "xl" : "lg"} />
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 items-center gap-2">
             {name}
@@ -346,14 +351,17 @@ export function ChannelHeader({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-        <AutoSwitch
-          channel={channel}
-          listed={listed}
-          onChange={(on) => onAutoChange(on, newestCreatedAt)}
-        />
+        {!youtube && (
+          <AutoSwitch
+            channel={channel}
+            listed={listed}
+            onChange={(on) => onAutoChange(on, newestCreatedAt)}
+          />
+        )}
         {listed && (
           <ProcessAllButton
             count={processable}
+            noun={youtube ? "video" : "VOD"}
             progress={progress}
             profileName={profileName}
             onProcessAll={onProcessAll}

@@ -93,7 +93,12 @@ export function ClipDialog({
         >
           <ArrowDownIcon />
         </IconButton>
-        <IconButton label="Close" variant="control" onClick={onClose}>
+        <IconButton
+          label="Close"
+          variant="control"
+          data-dialog-close=""
+          onClick={onClose}
+        >
           <CloseIcon />
         </IconButton>
       </div>

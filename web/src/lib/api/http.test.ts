@@ -61,6 +61,41 @@ describe("HTTP API client", () => {
     expect(init?.credentials).toBeUndefined();
   });
 
+  it("shares one health request while it's in flight and asks again after", async () => {
+    const answers: ((response: Response) => void)[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const client = createHttpClient("http://127.0.0.1:8000", fetchMock);
+
+    const together = Promise.all([client.getHealth(), client.getHealth()]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    answers[0](jsonResponse({ captions_available: false }));
+    expect((await together).map((h) => h.captions_available)).toEqual([
+      false,
+      false,
+    ]);
+
+    // Captions can have been installed since: nothing is remembered.
+    const later = client.getHealth();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    answers[1](jsonResponse({ captions_available: true }));
+    expect((await later).captions_available).toBe(true);
+
+    // A failure reaches everyone who asked, and the next call tries again.
+    fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+    const failed = await Promise.allSettled([
+      client.getHealth(),
+      client.getHealth(),
+    ]);
+    expect(failed.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    void client.getHealth();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it("sends cookies to the configured desktop API only", async () => {
     vi.stubGlobal("window", {
       __AUTOCLIPPER_RUNTIME_CONFIG__: {

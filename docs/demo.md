@@ -4,10 +4,10 @@ How to run the live AutoClipper demo from start to finish on one page.
 
 ## Before the demo
 
-- **App ready:** the installed Windows app ([Windows guide](user/windows-app.md); the first launch downloads its components, about 280 MB, once), or the source setup from [README Getting started](../README.md#getting-started) (Git, uv and Node.js 24).
-- **Twitch keys saved:** in the Windows app open **Settings > Twitch keys**, paste both keys and click **Save and check** (or use the welcome screen's Twitch step). From source, set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` in `.env`; the demo scripts warn `Twitch links need keys` when they are empty.
+- **App ready:** the installed Windows app ([Windows guide](user/windows-app.md); the first launch downloads its components, about 280 MB, once), or the source setup from [README Getting started](../README.md#getting-started) (install Git, uv and Node.js 24, then clone the repository).
+- **Twitch keys saved:** in the Windows app open **Settings > Twitch keys**, paste both keys and click **Save and check** (or use the welcome screen's Twitch step). From source, use the same page, or set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` in `.env`. The keys are free: [how to get them](user/windows-app.md#add-your-twitch-keys).
 - **Tools installed:** the Windows app's welcome screen downloads FFmpeg and TwitchDownloaderCLI. From source, run `uv run autoclipper setup-tools` (the demo scripts do this, and the app's setup icon installs missing tools).
-- **One analysis already finished:** Twitch VOD `2941757172` is the VOD the whole demo path ran on end to end. Start its analysis well before the demo so its clips are ready.
+- **One analysis already finished:** Twitch VOD `2941757172` is the VOD the whole demo path ran on end to end. Analyze it the day before, so its clips are ready ([what to open](#what-to-open)).
 
 ## Start the app
 
@@ -21,7 +21,7 @@ The scripts also copy `https://www.twitch.tv/videos/2941757172` to the clipboard
 
 ## What to open
 
-A finished analysis of Twitch VOD 2941757172. If it isn't in the **Library** yet, paste `https://www.twitch.tv/videos/2941757172` into **Stream, video or channel link** on **Home** ahead of time, click **Continue**, then **Find moments**, and wait until the analysis shows **Done**.
+A finished analysis of Twitch VOD 2941757172. If it isn't in the **Library** yet, paste `https://www.twitch.tv/videos/2941757172` into **Stream, video or channel link** on **Home** ahead of time, click **Continue**, then **Find moments**, and wait until the analysis shows **Done** and its clips have finished rendering.
 
 ## Click path
 

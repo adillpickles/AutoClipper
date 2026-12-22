@@ -48,7 +48,8 @@ import type {
   ProfileSettings,
   VodInfo,
 } from "@/lib/api/types";
-import { isYouTubeVideoId, parseVod } from "@/lib/api/vod";
+import { parseVod } from "@/lib/api/vod";
+import { channelPageHref } from "@/lib/library";
 import { formatBroadcastDate, localFileName } from "@/lib/format";
 import {
   loadProfiles,
@@ -403,7 +404,25 @@ export function SetupView() {
       const key = `${id}|${profileParam ?? ""}`;
       if (draftFor.current !== key) {
         const profile = pickProfile(settings, profileParam);
-        setDraft(draftFromProfile(profile, capabilities, info.duration_s));
+        const started = draftFromProfile(
+          profile,
+          capabilities,
+          info.duration_s,
+        );
+        // Find moments keeps an earlier analysis's clip count (§ 3.1), so the page starts from
+        // it: the number shown is the number of clips that comes back.
+        const earlierCount = info.existing_job_id
+          ? await getApiClient()
+              .getJob(info.existing_job_id)
+              .then((job) => job.options?.clip_count ?? null)
+              .catch(() => null)
+          : null;
+        if (cancelled) return;
+        setDraft(
+          earlierCount === null
+            ? started
+            : { ...started, clipCount: earlierCount },
+        );
         draftFor.current = key;
       }
       setLoad({ kind: "ready", videoId: id, info, settings, capabilities });
@@ -506,6 +525,7 @@ export function SetupView() {
     );
   } else {
     const { info, capabilities } = load;
+    const channelHref = channelPageHref(info);
     const current = draft as SetupDraft;
     tone = draftTone(current);
     const uploadLost = uploadKey !== null && upload === null;
@@ -614,8 +634,7 @@ export function SetupView() {
 
           <div className="flex min-w-0 flex-col gap-6 lg:pt-1">
             <div className="flex min-w-0 flex-col gap-3">
-              {isYouTubeVideoId(info.video_id) ? (
-                // The Channels page is Twitch's only (#376): a YouTube channel isn't a link.
+              {channelHref === null ? (
                 <span className="inline-flex items-center gap-2 self-start pr-2 text-sm font-medium text-ink-secondary">
                   <Avatar
                     src={info.profile_image_url}
@@ -627,7 +646,7 @@ export function SetupView() {
                 </span>
               ) : (
                 <Link
-                  href={`/channels?channel=${encodeURIComponent(info.broadcaster_login)}`}
+                  href={channelHref}
                   className={`inline-flex items-center gap-2 self-start rounded-pill pr-2 text-sm font-medium text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
                 >
                   <Avatar

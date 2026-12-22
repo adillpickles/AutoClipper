@@ -8,7 +8,9 @@ import {
 
 describe("parseChannel with unusual inputs", () => {
   it.each([
-    ["@User_001", "user_001"],
+    // An @ makes it a YouTube handle.
+    ["@User_001", "@user_001"],
+    ["@9000000001", "@9000000001"],
     ["  twitch.tv/User_001  ", "user_001"],
     ["https://TWITCH.TV/User_001/", "user_001"],
     ["HTTP://M.TWITCH.TV/User_001/VIDEOS?x=1#y", "user_001"],
@@ -27,7 +29,6 @@ describe("parseChannel with unusual inputs", () => {
     "   ",
     "@",
     "9000000001",
-    "@9000000001",
     "twitch.tv/videos/9000000001",
     "twitch.tv/videos",
     "videos",
@@ -40,7 +41,6 @@ describe("parseChannel with unusual inputs", () => {
     "twitch.tv/user_001/videos/extra",
     "clips.twitch.tv/Abc",
     "twitch.tv/user_001/clip/Abc",
-    "youtube.com/@user_001",
     "youtu.be/AbCdEfGhIjK",
     "bad name",
     "bad-name",
@@ -66,11 +66,8 @@ describe("parseChannel with unusual inputs", () => {
     expect(
       channelInputMessage("https://m.twitch.tv/user_001/clip/Abc"),
     ).toMatch(/clip link/i);
-    expect(channelInputMessage("https://www.youtube.com/@someone")).toMatch(
-      /Twitch channels/,
-    );
     expect(channelInputMessage("https://youtube.com/shorts/x")).toMatch(
-      /Twitch channels/,
+      /YouTube link isn't a channel/,
     );
     expect(channelInputMessage("not a channel")).toBe(INVALID_CHANNEL_MESSAGE);
     expect(channelInputMessage("https://player.twitch.tv/?channel=x")).toBe(

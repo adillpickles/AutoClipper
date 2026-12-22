@@ -1,8 +1,8 @@
 "use client";
 
 // The step-by-step for one clip on `/how-it-works` (#354): its peak's readings turned into points
-// and a score (one picture), the rules that touched it and its rank. Every number is one the
-// result saved; the bars and the ladder carry most of it, so the words stay short.
+// and a score (one picture), the rules that touched it, its rank and its 0 to 100 number. Every
+// number is one the result saved; the bars and the ladder carry most of it, so the words stay short.
 
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -26,6 +26,8 @@ import {
 } from "@/lib/how-it-works-math";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { GradePicture } from "./grade-picture";
+import { ModelScore } from "./model-score";
 import { PointsBars } from "./points-bars";
 
 interface Step {
@@ -39,22 +41,40 @@ function capital(text: string): string {
 }
 
 /** The picks' scores as bars, best first, with this clip's bar lit. */
-function Ladder({ picks, rank }: { picks: readonly ClipPick[]; rank: number }) {
+function Ladder({
+  picks,
+  rank,
+  fromLowest,
+}: {
+  picks: readonly ClipPick[];
+  rank: number;
+  /** Start the bars at the lowest clip instead of 0, for scores that are all close to 1. */
+  fromLowest: boolean;
+}) {
   const ladder = scoreLadder(picks);
   const max = Math.max(...ladder.map((l) => l.score));
-  const min = Math.min(0, ...ladder.map((l) => l.score));
+  const lowest = Math.min(...ladder.map((l) => l.score));
+  const min = fromLowest ? lowest : Math.min(0, lowest);
+  // On a phone, this many ranks side by side would run together: only this clip's is shown.
+  const crowded = ladder.length > 13;
   const height = (s: number) =>
     max > min ? 12 + ((s - min) / (max - min)) * 36 : 48;
   return (
-    <span aria-hidden="true" className="flex items-end gap-1">
+    <span
+      aria-hidden="true"
+      className={`flex items-end ${ladder.length > 10 ? "gap-0.5" : "gap-1"}`}
+    >
       {ladder.map((l) => (
-        <span key={l.rank} className="flex w-6 flex-col items-center gap-1">
+        <span
+          key={l.rank}
+          className="flex max-w-6 min-w-0 flex-1 flex-col items-center gap-1"
+        >
           <span
             className={`w-full rounded-t-[3px] ${l.rank === rank ? "bg-accent" : "bg-surface-elevated"}`}
             style={{ height: height(l.score) }}
           />
           <span
-            className={`text-2xs tabular-nums ${l.rank === rank ? "font-semibold text-ink-primary" : "text-ink-tertiary"}`}
+            className={`text-2xs tabular-nums ${l.rank === rank ? "font-semibold text-ink-primary" : crowded ? "text-ink-tertiary max-sm:invisible" : "text-ink-tertiary"}`}
           >
             {l.rank}
           </span>
@@ -89,18 +109,26 @@ function scoreLine(
   return `It scored ${fixed(pick.rankScore)}.`;
 }
 
-/** Only the rules that touched this clip, one short line each. */
-function ruleLines(pick: ClipPick, math: PieceMath | null): string[] {
-  const lines: string[] = [];
-  if (math?.rule) {
-    lines.push(
-      `${capital(ruleWords(math.rule.flags))}: kept ${factorWords(math.rule.factor)} its lift, ${fixed(math.base)} → ${fixed(math.final)}.`,
-    );
-  }
-  if (pick.source === "both") lines.push("Viewers clipped it too.");
+/** "3.30 → 4.50", with true minus signs. */
+function change(from: number, to: number): string {
+  return `${fixed(from)} → ${fixed(to)}`.replaceAll("-", "−");
+}
+
+/** The rules that touched this clip, or `null`. */
+function ruleLine(math: PieceMath | null): string | null {
+  return math?.rule
+    ? `${capital(ruleWords(math.rule.flags))}: kept ${factorWords(math.rule.factor)} its lift, ${change(math.base, math.ruled)}.`
+    : null;
+}
+
+/** What viewer clips did for this clip, or `null` when nobody clipped it. */
+function clipLine(pick: ClipPick, math: PieceMath | null): string | null {
+  if (math && math.clips > 0)
+    return `Viewers clipped it: ${change(math.ruled, math.final)}.`;
+  if (pick.source === "both") return "Viewers clipped it too.";
   if (pick.source === "viewer_clips")
-    lines.push("Added because viewers clipped it.");
-  return lines;
+    return "Added because viewers clipped it.";
+  return null;
 }
 
 function rankLine(rank: number, scoredFrom: Explanation["scoredFrom"]): string {
@@ -118,6 +146,8 @@ function rankLine(rank: number, scoredFrom: Explanation["scoredFrom"]): string {
 export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
   const math = pieceMath(e.trace, pick.peakIndex ?? -1, e.durationS);
   const steps: Step[] = [];
+  // Today's model: its score and the viewer clips' points are one picture.
+  const modelMath = e.model?.scoreIsShare ? math : null;
   if (pointsExplain(e, math)) {
     steps.push({
       key: "points",
@@ -133,28 +163,36 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
     steps.push({
       key: "score",
       title: "Score",
-      body: scoreLine(e, pick, math),
-    });
-  }
-  const rules = ruleLines(pick, math);
-  if (rules.length > 0) {
-    steps.push({
-      key: "rules",
-      title: "Rules",
-      body: (
-        <span className="flex flex-col gap-1">
-          {rules.map((line) => (
-            <span key={line}>{line}</span>
-          ))}
-        </span>
+      body: modelMath ? (
+        <ModelScore e={e} math={modelMath} pick={pick} />
+      ) : (
+        scoreLine(e, pick, math)
       ),
     });
   }
+  const rule = ruleLine(math);
+  if (rule) steps.push({ key: "rules", title: "Rules", body: rule });
+  const clips = clipLine(pick, math);
+  if (clips && !modelMath)
+    steps.push({ key: "clips", title: "Viewer clips", body: clips });
   steps.push({
     key: "rank",
     title: rankLine(pick.rank, e.scoredFrom),
-    body: <Ladder picks={e.picks} rank={pick.rank} />,
+    body: (
+      <Ladder
+        picks={e.picks}
+        rank={pick.rank}
+        fromLowest={e.model?.scoreIsShare ?? false}
+      />
+    ),
   });
+  if (pick.displayScore !== null) {
+    steps.push({
+      key: "number",
+      title: `${pick.displayScore} out of 100`,
+      body: <GradePicture e={e} pick={pick} />,
+    });
+  }
   return steps;
 }
 

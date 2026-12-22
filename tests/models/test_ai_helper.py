@@ -28,6 +28,7 @@ from autoclipper.models.ai_helper import (
     chat_lines,
     check_key,
     clean_chat_line,
+    helped_count,
     parse_reply,
     redact_names,
     run_ai_helper,
@@ -326,21 +327,28 @@ def test_model_ratings_still_follow_the_rank_after_a_swap() -> None:
 # --- Running it ----------------------------------------------------------------------------------
 
 
-def test_the_top_ten_are_sent_in_two_requests_and_summaries_applied() -> None:
-    candidates = ranked([1.0 - i * 0.01 for i in range(15)])
+@pytest.mark.parametrize(
+    ("shown", "asked"), [(1, 5), (5, 10), (8, 10), (10, 15), (12, 15), (17, 20), (20, 20)]
+)
+def test_every_shown_clip_is_asked_about_with_one_to_spare(shown: int, asked: int) -> None:
+    assert helped_count(shown) == asked
+
+
+def test_the_top_twenty_are_sent_in_four_requests_and_summaries_applied() -> None:
+    candidates = ranked([1.0 - i * 0.01 for i in range(25)])
     texts = [MomentText(chat=(f"chat {i}",)) for i in range(MAX_HELPED)]
     seen: list[httpx.Request] = []
 
     outcome = run_ai_helper(candidates, texts, config(), transport=transport(echo(), seen))
 
-    assert len(seen) == 2
+    assert len(seen) == 4
     assert all(r.headers["authorization"] == f"Bearer {KEY}" for r in seen)
     assert all(str(r.url) == "https://api.deepseek.com/chat/completions" for r in seen)
-    assert [len(sent_moments(r)) for r in seen] == [5, 5]
+    assert [len(sent_moments(r)) for r in seen] == [5, 5, 5, 5]
     assert sum(c.ai_summary is not None for c in outcome.candidates) == MAX_HELPED
     assert all(c.ai_summary is None for c in outcome.candidates[MAX_HELPED:])
     info = outcome.info
-    assert (info.state, info.n_requests, info.n_summaries, info.n_nudged) == ("used", 2, 10, 10)
+    assert (info.state, info.n_requests, info.n_summaries, info.n_nudged) == ("used", 4, 20, 20)
     assert info.message is None
     assert [rank_key(c) for c in outcome.candidates] == sorted(
         rank_key(c) for c in outcome.candidates

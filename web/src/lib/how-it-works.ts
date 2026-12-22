@@ -1,6 +1,6 @@
 // Pure data for `/how-it-works` (#354): turn one finished `AnalysisResult` into what the page
 // draws. The pieces (10 s windows) and their scores come from the result's saved `window_scores`;
-// the chat and loudness lines come from `activity`; the picks are the top 10 candidates.
+// the chat and loudness lines come from `activity`; the picks are the clips the app made.
 
 import { normalizeSeries, quantile } from "@/components/timeline/activity";
 import type {
@@ -11,6 +11,16 @@ import type {
   WindowScores,
 } from "@/lib/api/types";
 import {
+  clipContextOf,
+  displayScores,
+  GRADE_WEIGHTS,
+  gradesFor,
+  type ShownFamily,
+  type SignalGrade,
+} from "@/lib/score";
+import { effectiveClipCount } from "./clip-count";
+import { modelFacts, type ModelFacts } from "./how-it-works-data";
+import {
   dbOf,
   hasSignals,
   LEVEL_Z,
@@ -20,8 +30,6 @@ import {
 
 /** The pipeline's window length and stride (`src/autoclipper/labels/windows.py`). */
 export const PIECE_S = 10;
-/** How many clips the app makes from a stream. */
-export const TOP_K = 10;
 /** The default zoomed stretch of the example: ten minutes. */
 export const STRETCH_S = 600;
 
@@ -39,7 +47,7 @@ export interface Piece {
   score: number;
 }
 
-/** One of the top 10 clips, with what made it stand out. */
+/** One of the app's clips, with what made it stand out. */
 export interface ClipPick {
   rank: number;
   candidateId: string;
@@ -77,6 +85,12 @@ export interface ClipPick {
   /** The saved window (`window_scores` index) holding the clip's score, when saved. */
   peakIndex: number | null;
   source: CandidateSource;
+  /** The 0 to 100 number the app shows on the clip, when it has one. */
+  displayScore: number | null;
+  /** The clip's letter grades, as the app shows them. */
+  grades: SignalGrade[];
+  /** How many viewer clips the moment has. */
+  clipCount: number;
 }
 
 /**
@@ -100,7 +114,7 @@ export interface Explanation {
   pieceCount: number;
   /** The part of the stream that was cut and scored (the whole VOD unless a range was ranked). */
   analyzed: Span;
-  /** The top 10 clips by rank (fewer when the result has fewer). */
+  /** The clips the app made, by rank (fewer when the result has fewer). */
   picks: ClipPick[];
   /** Chat and loudness heights in `[0, 1]` for drawing, per `activity.step_s`. */
   chat: (number | null)[] | null;
@@ -112,6 +126,10 @@ export interface Explanation {
   scoredFrom: ScoredFrom;
   /** The scores came from a trained model rather than a simple rule. */
   trainedModel: boolean;
+  /** The trained model that ranked it, `null` for a simple rule. */
+  model: ModelFacts | null;
+  /** The 0 to 100 numbers are the model's rating within the stream, not the letters' points. */
+  modelRating: boolean;
   /** The result's saved score trace, for the step-by-step math; `null` on older results. */
   trace: WindowScores | null;
 }
@@ -232,15 +250,21 @@ function peakVsStream(math: PieceMath): {
   };
 }
 
-/** Top `TOP_K` candidates, by rank. */
-export function topCandidates(candidates: readonly Candidate[]): Candidate[] {
+/** The best `count` candidates, by rank. */
+export function topCandidates(
+  candidates: readonly Candidate[],
+  count: number,
+): Candidate[] {
   return [...candidates]
     .sort((a, b) => a.rank - b.rank || a.start_s - b.start_s)
-    .slice(0, TOP_K);
+    .slice(0, count);
 }
 
-/** Everything the page draws for one result. */
-export function explain(result: AnalysisResult): Explanation {
+/** Everything the page draws for one result, and the `clipCount` clips the app shows for it. */
+export function explain(
+  result: AnalysisResult,
+  clipCount = effectiveClipCount(result),
+): Explanation {
   const durationS = finiteDuration(result.vod.duration_s);
   const pieces = savedPieces(result);
   const peakByCandidate = new Map<string, number>(
@@ -249,7 +273,10 @@ export function explain(result: AnalysisResult): Explanation {
       p.window_index,
     ]),
   );
-  const picks: ClipPick[] = topCandidates(result.candidates).map((c) => {
+  const context = clipContextOf(result);
+  const shownScores = displayScores(result.candidates, context);
+  const made = topCandidates(result.candidates, clipCount);
+  const picks: ClipPick[] = made.map((c) => {
     const peakIndex = peakByCandidate.get(c.candidate_id);
     const peak =
       pieces && peakIndex !== undefined ? (pieces[peakIndex] ?? null) : null;
@@ -279,6 +306,9 @@ export function explain(result: AnalysisResult): Explanation {
       rankScore: c.score,
       peakIndex: peak ? peak.index : null,
       source: c.source,
+      displayScore: shownScores.get(c.candidate_id) ?? null,
+      grades: gradesFor(c, context),
+      clipCount: c.n_viewer_clips,
     };
   });
 
@@ -306,6 +336,11 @@ export function explain(result: AnalysisResult): Explanation {
     minGapS: result.window_scores?.min_gap_s ?? 60,
     scoredFrom: scoredFrom(result, chatRaw !== null, loudRaw !== null),
     trainedModel: result.scorer?.kind === "trained_model",
+    model:
+      result.scorer?.kind === "trained_model"
+        ? modelFacts(result.scorer.name)
+        : null,
+    modelRating: result.display_score_is_model_rating === true,
     trace: pieces ? (result.window_scores ?? null) : null,
   };
 }
@@ -346,6 +381,28 @@ export function scoresAddUpSignals(
     e.scoredFrom !== "most_replayed" &&
     e.scoredFrom !== "no_signals"
   );
+}
+
+/** How much one letter grade counts in the 0 to 100 number, in percent. */
+export interface GradePart extends SignalGrade {
+  percent: number;
+}
+
+/** The weights in `autoclipper.models.explain`; Most replayed counts like chat. */
+const NUMBER_WEIGHTS: Record<ShownFamily, number> = {
+  ...GRADE_WEIGHTS,
+  most_replayed: 0.45,
+};
+
+/** How much each available grade counts in the number: one that's missing is left out. */
+export function gradeParts(grades: readonly SignalGrade[]): GradePart[] {
+  const available = grades.filter((g) => g.grade !== "–");
+  const total = available.reduce((sum, g) => sum + NUMBER_WEIGHTS[g.family], 0);
+  return available.map((g) => ({
+    ...g,
+    // One decimal, so three grades of 37.5, 37.5 and 25 still add up to 100.
+    percent: Math.round((NUMBER_WEIGHTS[g.family] / total) * 1000) / 10,
+  }));
 }
 
 /**
@@ -389,6 +446,38 @@ export function defaultStretch(
   }
   const fallback = clamp(top.startS - 30);
   return best?.span ?? { startS: fallback, endS: fallback + lengthS };
+}
+
+/**
+ * How tall a score that says what share of the stream a piece beats is drawn, 0 to 1. Those
+ * scores are spread evenly, so drawn as they are every other piece would look tall: only the
+ * better half gets a bar, and the best ones stand out. The order never changes.
+ */
+export function shareHeight(score: number, max: number): number {
+  if (score <= 0.5 || max <= 0.5) return 0;
+  return ((score - 0.5) / (max - 0.5)) ** 3;
+}
+
+/** "99.4%": the share of the stream's pieces a piece beats, never rounded up to 100%. */
+export function shareWords(share: number): string {
+  const percent = Math.floor(Math.min(Math.max(share, 0), 0.999) * 1000) / 10;
+  return `${percent}%`;
+}
+
+/**
+ * A score of today's model as shown: the share of the stream it beats, what viewer clips added,
+ * and both together. Cut to three decimals like `shareWords`, so 0.994 and "beats 99.4%" are
+ * visibly the same number, and a piece that doesn't beat everything never reads 1.00.
+ */
+export function shareScore(math: Pick<PieceMath, "ruled" | "clips">): {
+  share: string;
+  clips: string;
+  total: string;
+} {
+  const share = Math.floor(Math.min(math.ruled, 0.999) * 1000);
+  const clips = Math.round(math.clips * 1000);
+  const show = (thousandths: number) => (thousandths / 1000).toFixed(3);
+  return { share: show(share), clips: show(clips), total: show(share + clips) };
 }
 
 /** Plain words for a piece's score (a z-score or sum of two z-scores). */

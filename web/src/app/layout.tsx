@@ -1,6 +1,8 @@
 import "@fontsource-variable/inter";
 import type { Metadata, Viewport } from "next";
+import { Suspense } from "react";
 
+import { HighlightsTrips } from "@/components/highlights-trips";
 import { SampleNote, SampleTourLayer } from "@/components/sample/sample-mode";
 import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
@@ -54,6 +56,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         suppressHydrationWarning
       >
         <SkipLink />
+        <Suspense fallback={null}>
+          <HighlightsTrips />
+        </Suspense>
         <ToastProvider>
           {/* Before the page, so the tour's bar (after "Maybe later") sits above it. */}
           {sample && <SampleTourLayer />}

@@ -81,7 +81,10 @@ def test_the_download_stage_rises_and_ends_where_the_estimate_expects(
         data_dir=tmp_path / "data",
         artifacts_dir=tmp_path / "artifacts",
         tools=IngestTools(
-            downloader=ReportingYtDlp(audio, picture), clock=lambda: NOW, youtube_info=_info
+            downloader=ReportingYtDlp(audio, picture),
+            clock=lambda: NOW,
+            youtube_info=_info,
+            youtube_live_chat=lambda *_: False,
         ),
         lexicon=lexicon,
         clock=lambda: NOW,

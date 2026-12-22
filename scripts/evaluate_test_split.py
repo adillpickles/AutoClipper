@@ -33,9 +33,6 @@ from autoclipper.eval.metrics import TOL_S, TOP_CLIPS, TOP_K
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.models.app_model import (
-    APP_MODEL_FEATURE_VERSIONS,
-    APP_MODEL_ID,
-    APP_MODEL_SHA256,
     AppModelError,
     _unpack,  # pyright: ignore[reportPrivateUsage]
     load_app_model,
@@ -48,6 +45,10 @@ from autoclipper.models.ranking_rules import RankingRules
 log = logging.getLogger(__name__)
 
 MODEL_NAME: Final = "lightgbm_5seed"
+MODEL_ID: Final = "lightgbm-v1"
+"""The app's model when exp-009 ran. The app has another one now, so its pins live here."""
+MODEL_SHA256: Final = "22be777cdfd4b1f6b24526db03f2fce1259e2cc322157cb888dde945882810e4"
+MODEL_FEATURE_VERSIONS: Final = {"chat": "chat-v2+lexicon-v2", "audio": "audio-v1"}
 TABLES: Final = ("vods", "windows", "features_chat", "features_audio", "moments", "clips")
 
 
@@ -70,10 +71,10 @@ class TestSplitConfig(BaseModel):
 def _released_scorer(
     archive: Path, config: TestSplitConfig, n_training_streamers: int
 ) -> tuple[Scorer, dict[str, object]]:
-    if file_sha256(archive) != APP_MODEL_SHA256:
+    if file_sha256(archive) != MODEL_SHA256:
         raise ValueError("archive checksum differs from the released app model")
     with TemporaryDirectory(prefix="autoclipper-test-model-") as scratch:
-        directory = _unpack(archive, Path(scratch), APP_MODEL_ID)
+        directory = _unpack(archive, Path(scratch), MODEL_ID)
         build = json.loads((directory / "build.json").read_bytes())
         dataset = build["dataset"]
         if (
@@ -84,11 +85,11 @@ def _released_scorer(
         ):
             raise ValueError("released model training provenance differs from this split")
         model = load_app_model(directory)
-    if (model.name, model.model_id, model.ranking_rules) != (MODEL_NAME, APP_MODEL_ID, False):
+    if (model.name, model.model_id, model.ranking_rules) != (MODEL_NAME, MODEL_ID, False):
         raise ValueError("released model identity or ranking policy differs")
     return model.scorer, {
         "id": model.model_id,
-        "archive_sha256": APP_MODEL_SHA256,
+        "archive_sha256": MODEL_SHA256,
         "build_git_commit": build["git_commit"],
         "validation_experiment": build["experiment"]["id"],
         "training_streamers": n_training_streamers,
@@ -118,7 +119,7 @@ def run_experiment(
     if len(test) != 1 or len(non_test) != 4 or test & non_test:
         raise ValueError("the saved split must hold out one streamer from the other four")
     expected_versions = {
-        f"features_{family}": [version] for family, version in APP_MODEL_FEATURE_VERSIONS.items()
+        f"features_{family}": [version] for family, version in MODEL_FEATURE_VERSIONS.items()
     }
     if manifest["feature_versions"] != expected_versions:
         raise ValueError("frozen feature versions differ from the released model")

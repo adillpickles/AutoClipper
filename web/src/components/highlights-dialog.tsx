@@ -14,6 +14,7 @@
 
 import { useRouter } from "next/navigation";
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useId,
@@ -31,6 +32,7 @@ import { HighlightsProgressPanel } from "@/components/progress/highlights-progre
 import { ShareMenu } from "@/components/share-menu";
 import { Button, buttonClasses, FOCUS_RING } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { ErrorState } from "@/components/ui/error-state";
 import { CheckIcon, DownloadIcon, EditIcon } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -69,6 +71,7 @@ import {
   type SavedTrim,
 } from "@/lib/job-state";
 import { titleFor } from "@/lib/reason";
+import { useMediaQuery } from "@/lib/use-media-query";
 import {
   requestOf,
   useHighlightsRender,
@@ -80,6 +83,8 @@ import {
 const MAX_TOTAL_S = 900;
 /** How many of the job's newest highlights videos are checked for its automatic one. */
 const FIND_AT_MOST = 5;
+/** How long a finger rests on a play-order tile to pick it up, when a swipe scrolls the strip. */
+const HOLD_MS = 300;
 /** Default per-segment maximum when export bounds haven't loaded yet (§ 5, § 7.1). */
 const DEFAULT_MAX_SEGMENT_S = 90;
 
@@ -1368,7 +1373,9 @@ function SequencePreview({
 }) {
   const hintId = useId();
   const keysId = useId();
-  const listRef = useRef<HTMLOListElement | null>(null);
+  const [fadeRef, fadeStyle] = useEdgeFade<HTMLOListElement>();
+  const scrolls = fadeStyle !== undefined;
+  const touch = useMediaQuery("(pointer: coarse)");
   const tileRefs = useRef<(HTMLLIElement | null)[]>([]);
   const pendingFocus = useRef<number | null>(null);
   const drag = useRef<{
@@ -1376,6 +1383,33 @@ function SequencePreview({
     startX: number;
     moved: boolean;
   } | null>(null);
+  // A finger on a strip that scrolls: a swipe scrolls it, and holding a tile picks it up.
+  const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [heldIndex, setHeldIndex] = useState<number | null>(null);
+  const endDrag = useCallback(() => {
+    if (hold.current !== null) clearTimeout(hold.current);
+    hold.current = null;
+    drag.current = null;
+    setHeldIndex(null);
+  }, []);
+  useEffect(() => endDrag, [endDrag]);
+  // While a tile is held the finger moves it, so the strip must not scroll away with it. React's
+  // own touch listeners are passive and can't say so.
+  const listRef = useCallback(
+    (list: HTMLOListElement | null) => {
+      fadeRef(list);
+      if (!list) return;
+      const keepStill = (event: TouchEvent) => {
+        if (drag.current !== null) event.preventDefault();
+      };
+      list.addEventListener("touchmove", keepStill, { passive: false });
+      return () => {
+        list.removeEventListener("touchmove", keepStill);
+        fadeRef(null);
+      };
+    },
+    [fadeRef],
+  );
 
   useLayoutEffect(() => {
     if (pendingFocus.current !== null) {
@@ -1425,7 +1459,7 @@ function SequencePreview({
         </p>
         {onMove && (
           <p id={hintId} className="text-xs text-ink-tertiary">
-            Drag to reorder
+            {scrolls && touch ? "Hold and drag to reorder" : "Drag to reorder"}
           </p>
         )}
       </div>
@@ -1434,12 +1468,13 @@ function SequencePreview({
           Use the left and right arrow keys to change the order.
         </span>
       )}
-      {/* On a phone the lengths are left out, so the blocks are shorter and the ranks drop
-          their "#", which keeps ten of them ("10" included) inside the strip. */}
+      {/* On a phone, and in a block too narrow for them (20 clips), the lengths and the "#" are
+          left out, so "10" is never cut off. More than fit scroll. */}
       <ol
         ref={listRef}
         aria-label="Play order"
-        className="flex h-12 gap-[3px] overflow-hidden rounded-card bg-surface-canvas p-[3px] max-sm:h-9"
+        style={fadeStyle}
+        className="flex h-12 [scrollbar-width:none] gap-[3px] overflow-x-auto overflow-y-hidden rounded-card bg-surface-canvas p-[3px] max-sm:h-9"
         onPointerDown={
           onMove
             ? (event: PointerEvent<HTMLOListElement>) => {
@@ -1454,6 +1489,17 @@ function SequencePreview({
                   tile,
                 );
                 if (index < 0) return;
+                if (scrolls && event.pointerType === "touch") {
+                  endDrag();
+                  const startX = event.clientX;
+                  hold.current = setTimeout(() => {
+                    hold.current = null;
+                    drag.current = { index, startX, moved: false };
+                    setHeldIndex(index);
+                    tile.focus();
+                  }, HOLD_MS);
+                  return;
+                }
                 drag.current = { index, startX: event.clientX, moved: false };
                 tile.focus();
                 if (
@@ -1468,7 +1514,7 @@ function SequencePreview({
           onMove
             ? (event: PointerEvent<HTMLOListElement>) => {
                 const state = drag.current;
-                if (state === null) return;
+                if (state === null) return; // a swipe: `pointercancel` follows
                 if (!state.moved) {
                   if (Math.abs(event.clientX - state.startX) < 4) return;
                   state.moved = true;
@@ -1477,7 +1523,10 @@ function SequencePreview({
                 const to = targetIndexAt(event.clientX, from);
                 if (to !== from && onMove(from, to)) {
                   state.index = to;
-                  pendingFocus.current = to; // the outline follows the dragged tile
+                  setHeldIndex((held) => (held === null ? null : to));
+                  // The outline follows the dragged tile, and the strip scrolls to keep it and
+                  // its neighbours in view (`scroll-mx`).
+                  pendingFocus.current = to;
                 }
               }
             : undefined
@@ -1485,23 +1534,18 @@ function SequencePreview({
         onPointerUp={
           onMove
             ? (event: PointerEvent<HTMLOListElement>) => {
-                drag.current = null;
+                endDrag();
                 if (
                   typeof event.currentTarget.releasePointerCapture ===
-                  "function"
+                    "function" &&
+                  event.currentTarget.hasPointerCapture?.(event.pointerId)
                 ) {
                   event.currentTarget.releasePointerCapture(event.pointerId);
                 }
               }
             : undefined
         }
-        onPointerCancel={
-          onMove
-            ? () => {
-                drag.current = null;
-              }
-            : undefined
-        }
+        onPointerCancel={onMove ? endDrag : undefined}
       >
         {sequence.map((item, index) => (
           <li
@@ -1529,21 +1573,23 @@ function SequencePreview({
                   }
                 : undefined
             }
-            className={`flex min-w-7 basis-0 flex-col justify-between overflow-hidden rounded-[0.4375rem] border border-accent/60 px-1.5 py-1 text-ink-primary max-sm:items-center max-sm:justify-center max-sm:px-0.5 ${
+            className={`@container min-w-7 basis-0 scroll-mx-10 overflow-hidden rounded-[0.4375rem] border border-accent/60 text-ink-primary ${
               index % 2 === 0 ? "bg-accent/30" : "bg-accent/20"
             } ${
               onMove
-                ? `cursor-grab touch-pan-y select-none active:cursor-grabbing ${FOCUS_RING}`
+                ? `cursor-grab select-none active:cursor-grabbing ${scrolls ? "touch-manipulation" : "touch-pan-y"} ${FOCUS_RING}`
                 : ""
-            }`}
+            } ${heldIndex === index ? "border-ink-primary bg-accent/60" : ""}`}
           >
-            <span className="text-2xs leading-4 font-bold tabular-nums">
-              <span className="max-sm:hidden">#</span>
-              {item.rank}
-            </span>
-            <span className="truncate text-2xs leading-3 text-ink-secondary tabular-nums max-sm:hidden">
-              {formatTime(item.duration_s)}
-            </span>
+            <div className="flex h-full flex-col justify-between px-1.5 py-1 max-sm:items-center max-sm:justify-center max-sm:px-0.5 @max-[2.5rem]:items-center @max-[2.5rem]:justify-center @max-[2.5rem]:px-0.5">
+              <span className="text-2xs leading-4 font-bold tabular-nums">
+                <span className="max-sm:hidden @max-[2.5rem]:hidden">#</span>
+                {item.rank}
+              </span>
+              <span className="truncate text-2xs leading-3 text-ink-secondary tabular-nums max-sm:hidden @max-[2.5rem]:hidden">
+                {formatTime(item.duration_s)}
+              </span>
+            </div>
           </li>
         ))}
       </ol>

@@ -6,6 +6,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -24,6 +26,7 @@ from autoclipper import tables
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
 from autoclipper.disk_space import InsufficientDiskSpaceError
+from autoclipper.ffmpeg import FFmpegCommand, FFmpegError, FFmpegNotFoundError, FFmpegTimeoutError
 from autoclipper.ingest import vod as vod_module
 from autoclipper.ingest.catalog import (
     CatalogEntry,
@@ -349,7 +352,8 @@ def test_a_full_drive_stops_ingest_before_the_chat_download(
 def test_a_full_drive_stops_ingest_before_the_audio_download(
     tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answers = iter([10**12, 10 * 1024 * 1024])  # room for the chat, then none for the audio
+    # No room for both downloads at once, so one by one: room for the chat, none for the audio.
+    answers = iter([10 * 1024 * 1024, 10**12, 10 * 1024 * 1024])
 
     def disk_usage(_path: object) -> SimpleNamespace:
         free = next(answers)
@@ -933,6 +937,140 @@ def test_a_timed_out_chat_download_fails_the_step_and_the_audio_still_runs(
     assert "offline" in (read_catalog(data)[("audio", VIDEO_ID)].error or "")
 
 
+class WaitingChatTool(FakeChatTool):
+    """A chat download that ends only once `audio` is set, or after 20 s."""
+
+    def __init__(self, audio: threading.Event) -> None:
+        super().__init__()
+        self.audio = audio
+        self.audio_came = False
+
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
+        self.audio_came = self.audio.wait(20)
+        return super().__call__(args)
+
+
+@pytest.mark.ffmpeg
+def test_retrying_a_failed_chat_leaves_the_finished_audio_alone(
+    tmp_path: Path, chat_binary: Path, audio_source: Path
+) -> None:
+    data = tmp_path / "data"
+    downloader = FakeDownloader(audio_source)
+    failing = FakeChatTool(payload=b"not json")
+    first = ingest_vod(
+        VIDEO_ID, data_dir=data, tools=tools(chat_binary, chat=failing, downloader=downloader)
+    )
+    assert (outcomes(first)["chat"], outcomes(first)["audio"]) == ("failed", "ok")
+    wav = normalized_audio_path(data, VIDEO_ID)
+    made = wav.stat().st_mtime_ns
+
+    again = ingest_vod(VIDEO_ID, data_dir=data, tools=tools(chat_binary, downloader=downloader))
+
+    assert (outcomes(again)["chat"], outcomes(again)["audio"]) == ("ok", "skipped")
+    assert wav.stat().st_mtime_ns == made
+
+
+@pytest.mark.ffmpeg
+def test_without_room_for_both_the_audio_downloads_after_the_chat(
+    tmp_path: Path, chat_binary: Path, audio_source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    class Chat(FakeChatTool):
+        def __call__(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_s: float | None = None,
+            on_progress: Callable[[float], None] | None = None,
+        ) -> CommandResult:
+            time.sleep(0.3)  # an audio download started early would come first
+            order.append("chat")
+            return super().__call__(args)
+
+    class Audio(FakeDownloader):
+        def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+            order.append("audio")
+            return super().__call__(request)
+
+    def no_room(_data_dir: Path, _duration_s: float | None) -> bool:
+        return False
+
+    monkeypatch.setattr(vod_module, "_room_for_chat_and_audio", no_room)
+    report = ingest_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        tools=tools(chat_binary, chat=Chat(), downloader=Audio(audio_source)),
+    )
+
+    assert set(outcomes(report).values()) == {"ok"}
+    assert order == ["chat", "audio"]
+
+
+@pytest.mark.ffmpeg
+def test_the_audio_downloads_while_the_chat_does_and_is_reported_after_it(
+    tmp_path: Path, chat_binary: Path, audio_source: Path
+) -> None:
+    downloading = threading.Event()
+    events: list[str] = []
+
+    class Reporting(FakeDownloader):
+        def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+            assert request.on_progress is not None
+            request.on_progress(0.5)
+            downloading.set()
+            return super().__call__(request)
+
+    chat = WaitingChatTool(downloading)
+    report = ingest_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        tools=tools(chat_binary, chat=chat, downloader=Reporting(audio_source)),
+        on_step=lambda step: events.append(step.step),
+        on_audio_progress=lambda fraction: events.append(f"audio {fraction}"),
+    )
+
+    assert chat.audio_came
+    assert set(outcomes(report).values()) == {"ok"}
+    assert events == ["vod_meta", "clips", "chat", "audio 0.5", "audio"]
+
+
+def test_a_failing_run_waits_for_the_audio_download_it_started(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """A run started right after it would write the same files."""
+    downloading = threading.Event()
+    ended: list[bool] = []
+
+    class Slow(FakeDownloader):
+        def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+            downloading.set()
+            time.sleep(0.3)
+            ended.append(True)
+            raise RuntimeError("offline")
+
+    def on_step(step: StepResult) -> None:
+        if step.step == "chat":
+            raise RuntimeError("the caller stopped")
+
+    chat = WaitingChatTool(downloading)
+    with pytest.raises(RuntimeError, match="the caller stopped"):
+        ingest_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            tools=tools(chat_binary, chat=chat, downloader=Slow(None)),
+            on_step=on_step,
+        )
+
+    assert ended == [True]
+
+
 def test_a_leftover_raw_chat_file_is_removed_even_when_chat_is_done(
     tmp_path: Path, chat_binary: Path
 ) -> None:
@@ -1056,6 +1194,37 @@ def test_cached_local_audio_is_length_checked_once_the_vod_length_is_known(
     )
     assert outcomes(third)["audio"] == "failed"
     assert no_download.calls == 1
+
+
+@pytest.mark.parametrize("problem", ["missing", "slow"])
+def test_cached_local_audio_is_kept_when_its_check_cannot_run(
+    tmp_path: Path, chat_binary: Path, problem: str
+) -> None:
+    data = tmp_path / "data"
+    wav = normalized_audio_path(data, VIDEO_ID)
+    wav.parent.mkdir(parents=True, exist_ok=True)
+    wav.write_bytes(b"cached wav")
+    media = tmp_path / "video.mp4"
+    media.write_bytes(b"video")
+    identity = vod_module._local_file_identity(media)  # pyright: ignore[reportPrivateUsage]
+    vod_module._write_audio_source(audio_source_path(data, VIDEO_ID), identity)  # pyright: ignore[reportPrivateUsage]
+    record(data, CatalogEntry("audio", VIDEO_ID, "ok", LOCAL_FILE_TOOL, STAGE_VERSION, NOW, None))
+
+    def broken_tool(command: FFmpegCommand, /, *, timeout_s: float) -> object:
+        error: FFmpegError = (
+            FFmpegNotFoundError(command.program)
+            if problem == "missing"
+            else FFmpegTimeoutError(command, timeout_s, b"")
+        )
+        raise error
+
+    ingest = replace(tools(chat_binary), runner=broken_tool)
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=ingest, media_file=media)
+
+    assert outcomes(report)["audio"] == "skipped"
+    assert wav.read_bytes() == b"cached wav"
+    assert audio_source_path(data, VIDEO_ID).is_file()
+    assert read_catalog(data)[("audio", VIDEO_ID)].status == "ok"
 
 
 @pytest.mark.ffmpeg
@@ -1884,12 +2053,91 @@ def test_a_catalog_write_failure_for_a_non_video_step_is_raised(
     tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken_record(_data_dir: Path, _entry: CatalogEntry) -> None:
-        raise OSError("disk full")
+        raise OSError("read-only folder")
 
     monkeypatch.setattr(vod_module, "record", broken_record)
 
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(OSError, match="read-only folder"):
         ingest_vod(VIDEO_ID, data_dir=tmp_path / "data", tools=tools(chat_binary))
+
+
+def disk_full() -> OSError:
+    """What Windows raises when a drive is full (elsewhere it's a plain ENOSPC)."""
+    return OSError(28, "No space left on device")
+
+
+def test_a_full_drive_found_by_the_catalog_write_is_the_disk_space_error(
+    tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(_data_dir: Path, _entry: CatalogEntry) -> None:
+        raise disk_full()
+
+    monkeypatch.setattr(vod_module, "record", full)
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        ingest_vod(VIDEO_ID, data_dir=tmp_path / "data", tools=tools(chat_binary))
+    assert caught.value.message.startswith("Not enough disk space to save this video's details.")
+
+
+@pytest.mark.parametrize("video_id", [VIDEO_ID, "yt-AbCdEfGhIjK"], ids=["twitch", "youtube"])
+def test_details_a_full_drive_has_no_room_for_are_the_disk_space_error(
+    tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch, video_id: str
+) -> None:
+    def full(*_args: object) -> None:
+        raise disk_full()
+
+    monkeypatch.setattr(vod_module, "_write_vod", full)
+    ingest = replace(tools(chat_binary), youtube_info=lambda _: youtube_info())
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        ingest_vod(video_id, data_dir=tmp_path / "data", tools=ingest)
+    assert caught.value.message.startswith("Not enough disk space to save this video's details.")
+
+
+@pytest.mark.parametrize("video_id", [VIDEO_ID, "yt-AbCdEfGhIjK"], ids=["twitch", "youtube"])
+def test_details_that_cannot_be_saved_are_a_failed_step(
+    tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch, video_id: str
+) -> None:
+    def refused(*_args: object) -> None:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(vod_module, "_write_vod", refused)
+    data = tmp_path / "data"
+    offline = FakeDownloader(None, RuntimeError("offline"))
+    ingest = replace(
+        tools(chat_binary, downloader=offline),
+        youtube_info=lambda _: youtube_info(),
+        youtube_live_chat=lambda *_: False,
+    )
+
+    report = ingest_vod(video_id, data_dir=data, tools=ingest)
+
+    assert outcomes(report)["vod_meta"] == "failed"
+    error = read_catalog(data)[("vod_meta", video_id)].error or ""
+    assert error.startswith("the video's details couldn't be saved")
+
+
+def test_a_raw_chat_file_still_in_use_does_not_stop_the_run(
+    tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    offline = FakeDownloader(None, RuntimeError("offline"))
+    ingest_vod(VIDEO_ID, data_dir=data, tools=tools(chat_binary, downloader=offline))
+    raw = raw_chat_path(data, VIDEO_ID)
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_text("{}", encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def unlink_refused(self: Path, missing_ok: bool = False) -> None:
+        if self == raw:
+            raise PermissionError(13, "The process cannot access the file")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_refused)
+
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=tools(chat_binary, downloader=offline))
+
+    assert outcomes(report)["chat"] == "skipped"  # the chat saved earlier is still used
 
 
 def test_a_legacy_saved_chat_that_cannot_be_read_is_kept_and_skipped(
@@ -2197,7 +2445,11 @@ def test_a_youtube_video_download_refusal_is_unavailable(
         raise VodUnavailableError(YOUTUBE_ID, "gone")
 
     monkeypatch.setattr(vod_module, "download_youtube_video", refuse)
-    ingest = IngestTools(clock=lambda: NOW, youtube_info=lambda _: youtube_info())
+    ingest = IngestTools(
+        clock=lambda: NOW,
+        youtube_info=lambda _: youtube_info(),
+        youtube_live_chat=lambda *_: False,
+    )
 
     report = ingest_vod(YOUTUBE_ID, data_dir=data, tools=ingest)
 
@@ -2233,7 +2485,9 @@ def test_a_failed_youtube_curve_recheck_keeps_saved_metadata(
 
     monkeypatch.setattr(vod_module, "prepare_vod_audio", offline_prepare)
     later = NOW + timedelta(hours=2)
-    ingest = IngestTools(clock=lambda: later, youtube_info=failing_fetch)
+    ingest = IngestTools(
+        clock=lambda: later, youtube_info=failing_fetch, youtube_live_chat=lambda *_: False
+    )
 
     with caplog.at_level("WARNING", logger="autoclipper.ingest.vod"):
         report = ingest_vod(YOUTUBE_ID, data_dir=data, tools=ingest)
@@ -2245,3 +2499,135 @@ def test_a_failed_youtube_curve_recheck_keeps_saved_metadata(
     assert read_vod(data, YOUTUBE_ID) is not None
     assert read_catalog(data)[("vod_meta", YOUTUBE_ID)].error is None
     assert youtube_meta_path(data, YOUTUBE_ID).is_file()
+
+
+def test_a_curve_recheck_that_cannot_be_saved_keeps_the_saved_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    video = fetch_youtube_video(
+        YOUTUBE_ID, fetch_info=lambda _: youtube_info(heatmap=None), clock=lambda: NOW
+    )
+    _write_vod(data, to_vod(video))
+    write_broadcaster(data, to_broadcaster(video))
+    write_youtube_meta(data, video)
+    record(data, CatalogEntry("vod_meta", YOUTUBE_ID, "ok", "yt-dlp", STAGE_VERSION, NOW, None))
+
+    def refused(*_args: object) -> None:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(vod_module, "_write_vod", refused)
+    ingest = IngestTools(
+        clock=lambda: NOW + timedelta(hours=2),
+        downloader=FakeDownloader(None, RuntimeError("offline")),
+        youtube_info=lambda _: youtube_info(),
+        youtube_live_chat=lambda *_: False,
+    )
+
+    report = ingest_vod(YOUTUBE_ID, data_dir=data, tools=ingest)
+
+    assert outcomes(report)["vod_meta"] == "skipped"
+    assert read_vod(data, YOUTUBE_ID) is not None
+
+
+# --- Asking YouTube again for a chat replay it didn't have ----------------------------------------
+
+LIVE_CHAT = (FIXTURES / "youtube_live_chat.jsonl").read_bytes()
+
+
+class LiveChat:
+    """YouTube's chat replay: `payload` once published, or no replay (None), or a failure."""
+
+    def __init__(self, payload: bytes | None = None, error: Exception | None = None) -> None:
+        self.payload = payload
+        self.error = error
+        self.calls = 0
+
+    def __call__(self, _video_id: str, raw_path: Path) -> bool:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        if self.payload is None:
+            return False
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_path.write_bytes(self.payload)
+        return True
+
+
+def youtube_chat_run(
+    data: Path,
+    live_chat: LiveChat,
+    *,
+    after: timedelta = timedelta(0),
+    live_status: str = "was_live",
+    salt: SecretStr | None = SALT,
+) -> StepResult:
+    """One ingest of the YouTube video `after` the first; its chat step."""
+    report = ingest_vod(
+        YOUTUBE_ID,
+        data_dir=data,
+        tools=IngestTools(
+            salt=salt,
+            clock=lambda: NOW + after,
+            downloader=FakeDownloader(None, RuntimeError("offline")),
+            youtube_info=lambda _: youtube_info(live_status=live_status),
+            youtube_live_chat=live_chat,
+        ),
+    )
+    return chat_step(report)
+
+
+def test_a_chat_youtube_publishes_later_is_found_after_an_hour(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    assert youtube_chat_run(data, LiveChat()).outcome == "unavailable"
+
+    published = LiveChat(LIVE_CHAT)
+    # The answer is still fresh: YouTube isn't asked again.
+    assert youtube_chat_run(data, published, after=timedelta(minutes=59)).outcome == "skipped"
+    assert published.calls == 0
+    assert youtube_chat_run(data, published, after=timedelta(hours=1)).outcome == "ok"
+    assert pl.read_parquet(chat_path(data, YOUTUBE_ID)).height == 5
+    # Found: it is never asked for again.
+    assert youtube_chat_run(data, published, after=timedelta(days=9)).outcome == "skipped"
+    assert published.calls == 1
+
+
+@pytest.mark.parametrize("salt", [SALT, None], ids=["with-salt", "without-salt"])
+def test_still_no_chat_is_believed_for_another_hour(tmp_path: Path, salt: SecretStr | None) -> None:
+    data = tmp_path / "data"
+    none = LiveChat()
+    youtube_chat_run(data, none, salt=salt)
+    youtube_chat_run(data, none, after=timedelta(hours=2), salt=salt)
+    assert none.calls == 2
+
+    step = youtube_chat_run(data, none, after=timedelta(hours=2, minutes=59), salt=salt)
+
+    assert step.outcome == "skipped"
+    assert none.calls == 2
+
+
+@pytest.mark.parametrize("salt", [SALT, None], ids=["with-salt", "without-salt"])
+def test_asking_again_without_an_answer_keeps_the_no_chat_answer(
+    tmp_path: Path, salt: SecretStr | None
+) -> None:
+    data = tmp_path / "data"
+    youtube_chat_run(data, LiveChat(), salt=salt)
+    before = read_catalog(data)[("chat", YOUTUBE_ID)]
+    offline = LiveChat(error=RuntimeError("network failed"))
+
+    step = youtube_chat_run(data, offline, after=timedelta(hours=2), salt=salt)
+
+    assert offline.calls == 1
+    assert step.outcome == "skipped"
+    assert read_catalog(data)[("chat", YOUTUBE_ID)] == before  # so the next run asks again
+
+
+def test_a_video_that_was_never_live_is_not_asked_about_again(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    none = LiveChat()
+    youtube_chat_run(data, none, live_status="not_live")
+
+    step = youtube_chat_run(data, none, after=timedelta(days=3), live_status="not_live")
+
+    assert step.outcome == "skipped"
+    assert none.calls == 1

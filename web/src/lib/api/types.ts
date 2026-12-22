@@ -171,7 +171,7 @@ export interface CreateJobRequest {
   range_start_s?: number | null;
   range_end_s?: number | null;
   clip_length?: ClipLength;
-  /** The requested clip count (1-20); omitted or null is automatic. */
+  /** The clip count (1-20), null for automatic; omitted keeps a reused job's own. */
   clip_count?: number | null;
   outputs?: Partial<JobOutputs>;
   /** What the automatic exports use (#259); null is the server's default. */
@@ -480,12 +480,14 @@ export interface WindowScores {
   kept_peak_indices: number[];
   candidate_peaks: CandidatePeak[];
   // How each score was made (#354); omitted in results saved before them.
-  /** The scorer's own scores before the ranking rules; present when `rules_applied`. */
+  /** The scorer's own scores, before the ranking rules and viewer clips, when either changed one. */
   base_scores?: number[] | null;
   /** The median of `base_scores` the rules measure heights from. */
   rules_median?: number | null;
   /** Windows the rules lowered: score = median + factor × (base − median). */
   rule_adjustments?: RuleAdjustment[] | null;
+  /** What viewer clips added to each window's score, after the rules; omitted when nothing. */
+  clip_points?: number[] | null;
   signals?: WindowSignals | null;
 }
 
@@ -740,7 +742,7 @@ export interface UpdateSettingsRequest {
 
 /** Storage groups and cleanup (contract § 9.13). */
 export type StorageGroupId =
-  "source_media" | "renders" | "working" | "kept" | "output_folder";
+  "source_media" | "uploads" | "renders" | "working" | "kept" | "output_folder";
 
 export interface StorageGroup {
   id: StorageGroupId;
@@ -763,7 +765,7 @@ export interface StorageUsage {
   busy: boolean;
 }
 
-export type StorageTarget = "source_media" | "renders" | "working";
+export type StorageTarget = "source_media" | "uploads" | "renders" | "working";
 
 export interface StorageCleanupRequest {
   target: StorageTarget;
@@ -879,6 +881,8 @@ export interface ToolSetupStatus {
 }
 
 export interface ChannelInfo {
+  /** Missing from servers that only know Twitch channels. */
+  platform?: "twitch" | "youtube";
   broadcaster_id: string;
   login: string;
   display_name: string;
@@ -888,7 +892,12 @@ export interface ChannelInfo {
 export interface ChannelVod {
   video_id: string;
   title: string;
-  created_at: string;
+  /** Null when YouTube gives no date. */
+  created_at: string | null;
+  /** The date is only as exact as YouTube's "3 weeks ago". */
+  created_at_estimated?: boolean;
+  /** Whether it was a live stream (always, on Twitch). */
+  was_live?: boolean;
   duration_s: number;
   thumbnail_url: string | null;
   url: string;
@@ -956,6 +965,27 @@ export interface Framing {
   parts?: FramedPart[] | null;
   /** Whether that facecam is the one remembered for the VOD or the channel (#313). */
   facecam_remembered?: FacecamRemembered | null;
+  /**
+   * Where the 9:16 crop of a `stacked` export is over the clip, for a clip of people talking to a
+   * camera (no facecam); null for any other clip. Older servers omit it.
+   */
+  crop_path?: CropPathPoint[] | null;
+}
+
+/**
+ * One move of a clip's crop (§ 6.7 `crop_path`): its middle starts moving to `x` (0-1 of the
+ * frame's width) at `at_s` (VOD seconds) and is there `ease_s` later, 0 being at once.
+ */
+export interface CropPathPoint {
+  at_s: number;
+  x: number;
+  ease_s: number;
+}
+
+/** The trim a framing is asked for (§ 6.7); without it, the candidate's own. */
+export interface FramingParams {
+  start_s: number;
+  end_s: number;
 }
 
 /** One horizontal sprite of frame thumbnails across a timeline span (§ 6.8). */

@@ -3,6 +3,7 @@
 
 import { ordinal } from "@/components/ui/progress-pill";
 import type { Status } from "@/components/ui/status";
+import { parseChannel } from "@/lib/api/channel";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
 import {
   channelKey as jobChannelKey,
@@ -113,17 +114,27 @@ export function jobHref(job: Pick<JobSummary, "job_id">): string {
 }
 
 /**
- * The channel's own page (its VODs on Twitch, tracking), or null without a known login. The
- * Channels page is Twitch's only: a YouTube channel has none (#376).
+ * The channel's own page (its VODs or videos, tracking), or null without a known login or
+ * YouTube channel ID.
  */
-export function channelPageHref(job: JobSummary): string | null {
-  if (isYouTubeJob(job)) return null;
-  return twitchChannelHref(job.broadcaster_login);
+export function channelPageHref(
+  job: Pick<JobSummary, "video_id" | "broadcaster_id" | "broadcaster_login">,
+): string | null {
+  return isYouTubeJob(job)
+    ? youtubeChannelHref(jobChannelKey(job))
+    : twitchChannelHref(job.broadcaster_login);
 }
 
 function twitchChannelHref(login: string | null | undefined): string | null {
   const trimmed = login?.trim();
   return trimmed ? `/channels?channel=${encodeURIComponent(trimmed)}` : null;
+}
+
+/** The page of a `yt:` key; null when it isn't a channel ID (an old analysis without one). */
+function youtubeChannelHref(key: string): string | null {
+  return parseChannel(key) === null
+    ? null
+    : `/channels?channel=${encodeURIComponent(key)}`;
 }
 
 /**
@@ -357,9 +368,10 @@ export function channelGroups(
           channel.broadcaster_login ||
           UNKNOWN_CHANNEL_NAME,
       avatarUrl: channel.profile_image_url,
-      href:
-        unknown || youtube
-          ? null
+      href: unknown
+        ? null
+        : youtube
+          ? youtubeChannelHref(channel.key)
           : twitchChannelHref(channel.broadcaster_login),
       count: channel.vod_count,
       latestAt: channel.latest_created_at,

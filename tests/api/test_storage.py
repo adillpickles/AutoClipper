@@ -151,6 +151,11 @@ def make_client(
             "auto_export_top": 0,
             "data_dir": env["data"],
             "artifacts_dir": env["artifacts"],
+            "job_runner": "pipeline",
+            "lexicon": load_lexicon(LEXICON_PATH),
+            "tools_for": IngestTools,
+            "analyze": FakeAnalyze(),
+            "segment_fetcher": FakeFetcher(env["data"] / "raw" / "video"),
         }
         options.update(kwargs)
         service = MockService(**options)  # type: ignore[arg-type]
@@ -171,16 +176,7 @@ def make_pipeline(
     fetcher: FakeFetcher | None = None,
 ) -> tuple[TestClient, MockService]:
     fetch = fetcher or FakeFetcher(env["data"] / "raw" / "video")
-    client, service = make_client(
-        job_runner="pipeline",
-        data_dir=env["data"],
-        artifacts_dir=env["artifacts"],
-        lexicon=load_lexicon(LEXICON_PATH),
-        tools_for=IngestTools,
-        analyze=FakeAnalyze(),
-        segment_fetcher=fetch,
-    )
-    return client, service
+    return make_client(segment_fetcher=fetch)
 
 
 def done_job(client: TestClient, vod: str = "9000000001") -> dict[str, Any]:
@@ -222,16 +218,18 @@ def test_storage_reports_groups_vods_and_free_space(
     write(artifacts / "facecam" / "vods" / "111.json", 12)
     write(artifacts / "mock-media" / "preview.mp4", 8)
     write(artifacts / "analysis" / "111.json", 90)
-    write(artifacts / "uploads" / "up_1.mp4", 110)
+    write(artifacts / "uploads" / "upl_0123456789abcdef.mp4", 700)
+    write(artifacts / "uploads" / "upl_0123456789abcdef.json", 6)
+    write(artifacts / "uploads" / ".upl_1111111111111111.ab.part.mp4", 110)  # still uploading
     write(artifacts / "models" / "run" / "x.json", 13)
     write(artifacts / "reports" / "r" / "x.md", 14)
     write(artifacts / "features" / "111.parquet", 16)
     write(artifacts / "unknown-extra.bin", 999)
     client, _ = make_client()
     write(artifacts / "ai-helper.json", 7, b" ")
-    db = artifacts / "library-mock.db"
+    db = artifacts / "library.db"
     assert db.is_file()
-    db_size = sum(p.stat().st_size for p in artifacts.glob("library-mock.db*") if p.is_file())
+    db_size = sum(p.stat().st_size for p in artifacts.glob("library.db*") if p.is_file())
 
     response = client.get(f"{API}/storage")
 
@@ -240,6 +238,7 @@ def test_storage_reports_groups_vods_and_free_space(
     body = response.json()
     assert [g["id"] for g in body["groups"]] == [
         "source_media",
+        "uploads",
         "renders",
         "working",
         "kept",
@@ -248,10 +247,11 @@ def test_storage_reports_groups_vods_and_free_space(
     groups = {g["id"]: g for g in body["groups"]}
     assert groups["source_media"] == {"id": "source_media", "bytes": 1060, "deletable": True}
     assert groups["renders"] == {"id": "renders", "bytes": 1115, "deletable": True}
-    assert groups["working"] == {"id": "working", "bytes": 200, "deletable": True}
+    assert groups["uploads"] == {"id": "uploads", "bytes": 706, "deletable": True}
+    assert groups["working"] == {"id": "working", "bytes": 188, "deletable": True}
     assert groups["kept"] == {
         "id": "kept",
-        "bytes": 340 + db_size,
+        "bytes": 352 + db_size,
         "deletable": False,
     }
     assert groups["output_folder"] == {"id": "output_folder", "bytes": 0, "deletable": False}
@@ -304,7 +304,7 @@ def test_cleanup_working_clears_only_caches_and_is_idempotent(
     working_files = [
         write(artifacts / "media" / "med_1.mp4", 10),
         write(artifacts / "cache" / "facecam" / "det.json", 20),
-        write(artifacts / "facecam" / "vods" / "111.json", 30),
+        write(artifacts / "media" / "filmstrips" / "fs.jpg", 30),
         write(artifacts / "mock-media" / "preview.mp4", 40),
         write(data / "interim" / "transcripts" / "111" / "t.json", 50),
         write(data / "raw" / "chat" / "111.json", 60),
@@ -315,7 +315,9 @@ def test_cleanup_working_clears_only_caches_and_is_idempotent(
         write(artifacts / "exports" / "exp_1.mp4", 90),
         write(artifacts / "analysis" / "111.json", 100),
         write(artifacts / "uploads" / "up_1.mp4", 110),
-        write(artifacts / "library.db", 120),
+        # Where each streamer's webcam sits: tiny, and slow to learn again.
+        write(artifacts / "facecam" / "vods" / "111.json", 120),
+        write(artifacts / "facecam" / "channels" / "streamer.json", 130),
     ]
     client, _ = make_client()
 
@@ -333,8 +335,8 @@ def test_cleanup_working_clears_only_caches_and_is_idempotent(
     assert all(not path.exists() for path in working_files)
     assert all(path.exists() for path in kept)
     # Empty subfolders under cleaned roots are pruned, roots stay.
-    assert not (artifacts / "facecam" / "vods").exists()
-    assert (artifacts / "facecam").is_dir()
+    assert not (artifacts / "media" / "filmstrips").exists()
+    assert (artifacts / "media").is_dir()
 
     again = client.post(f"{API}/storage/cleanup", json={"target": "working"})
 
@@ -376,7 +378,7 @@ def test_cleanup_renders_keeps_output_folder_analysis_uploads_and_allows_reexpor
     highlight = write(env["artifacts"] / "highlights" / "hl_manual.mp4", 44)
     analysis = write(env["artifacts"] / "analysis" / "keep.json", 55)
     upload = write(env["artifacts"] / "uploads" / "keep.mp4", 66)
-    db = env["artifacts"] / "library-mock.db"
+    db = env["artifacts"] / "library.db"
     assert db.is_file()
 
     response = client.post(f"{API}/storage/cleanup", json={"target": "renders"})
@@ -894,14 +896,11 @@ def test_cleanup_request_validation_and_origin_check(
 def test_storage_with_only_output_dir_and_missing_folders(
     env: dict[str, Path], make_client: Callable[..., tuple[TestClient, MockService]]
 ) -> None:
-    client, _ = make_client(data_dir=None)
+    client, _ = make_client(data_dir=None, job_runner="mock")
     body = client.get(f"{API}/storage").json()
     assert {g["id"]: g["bytes"] for g in body["groups"]}["source_media"] == 0
     assert body["vods"] == []
     assert body["busy"] is False
-    response = client.post(f"{API}/storage/cleanup", json={"target": "source_media"})
-    assert response.status_code == 200
-    assert response.json()["freed_bytes"] == 0
 
 
 def test_cleanup_working_resets_preview_states_and_drops_segments_without_source(
@@ -949,3 +948,269 @@ def test_cleanup_working_resets_preview_states_and_drops_segments_without_source
     assert (job_id, "missing") not in service._segments  # pyright: ignore[reportPrivateUsage]
     assert set(service._media) == {service._preview_media_id}  # pyright: ignore[reportPrivateUsage]
     assert not (env["artifacts"] / "media" / "seed.mp4").exists()
+
+
+def groups_of(body: dict[str, Any]) -> dict[str, int]:
+    return {g["id"]: g["bytes"] for g in body["groups"]}
+
+
+def upload(client: TestClient, payload: bytes = b"my stream") -> str:
+    response = client.post(f"{API}/uploads", params={"filename": "stream.mp4"}, content=payload)
+    assert response.status_code == 201, response.text
+    return response.json()["upload_id"]
+
+
+def test_uploaded_videos_are_freed_on_their_own(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    client, _ = make_client(probe_video=lambda _path: True)
+    upload_id = upload(client)
+    folder = env["artifacts"] / "uploads"
+    video = folder / f"{upload_id}.mp4"
+    uploading = write(folder / ".upl_1111111111111111.ab.part.mp4", 40)
+    unfinished = write(folder / "upl_2222222222222222.mp4", 50)  # its details aren't saved yet
+    strays = [write(folder / "my-own.mp4", 60), write(folder / "sub" / video.name, 70)]
+    job_id = client.post(f"{API}/jobs", json={"vod": "9000000001", "upload_id": upload_id}).json()[
+        "job_id"
+    ]
+    media_url = f"{API}/jobs/{job_id}/candidates/c001/media"
+    assert client.get(media_url).json()["export"]["status"] == "available"
+    size = video.stat().st_size + video.with_suffix(".json").stat().st_size
+    assert groups_of(client.get(f"{API}/storage").json())["uploads"] == size
+
+    # The other cleanups leave it alone.
+    for target in ("source_media", "renders", "working"):
+        assert client.post(f"{API}/storage/cleanup", json={"target": target}).status_code == 200
+        assert video.is_file()
+
+    body = client.post(f"{API}/storage/cleanup", json={"target": "uploads"}).json()
+
+    assert (body["freed_bytes"], body["deleted_files"], body["failed_files"]) == (size, 2, 0)
+    assert groups_of(body["usage"])["uploads"] == 0
+    assert not video.exists()
+    assert all(path.exists() for path in (uploading, unfinished, *strays))
+    assert client.get(f"{API}/jobs/{job_id}/result").status_code == 200
+    media = client.get(media_url).json()
+    assert media["preview"]["reason"] == media["export"]["reason"] == "local_file_missing"
+    again = client.post(f"{API}/jobs/{job_id}/reanalyze")
+    assert again.status_code == 422
+    assert body_with_error(again)["code"] == "invalid_video_upload"
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_an_uploaded_video_a_job_uses_is_not_deleted(
+    state: str,
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    client, service = make_client(probe_video=lambda _path: True)
+    upload_id = upload(client)
+    created = client.post(f"{API}/jobs", json={"vod": "9000000001", "upload_id": upload_id})
+    service._jobs[created.json()["job_id"]].state = state  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+
+    refused = client.post(f"{API}/storage/cleanup", json={"target": "uploads"})
+
+    assert refused.status_code == 409
+    assert body_with_error(refused)["code"] == "storage_in_use"
+    assert (env["artifacts"] / "uploads" / f"{upload_id}.mp4").is_file()
+
+
+def test_an_uploaded_video_is_kept_until_its_jobs_clips_are_queued(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, service = make_client(probe_video=lambda _path: True, auto_export_top=3)
+    upload_id = upload(client)
+    requests = service._default_export_requests  # pyright: ignore[reportPrivateUsage]
+    answers: list[Any] = []
+
+    def delete_first(job_id: str) -> Any:  # noqa: ANN401
+        # The job is done, and its automatic clips aren't queued yet.
+        assert client.get(f"{API}/jobs/{job_id}").json()["state"] == "done"
+        answers.append(client.post(f"{API}/storage/cleanup", json={"target": "uploads"}))
+        return requests(job_id)
+
+    monkeypatch.setattr(service, "_default_export_requests", delete_first)
+    created = client.post(f"{API}/jobs", json={"vod": "9000000001", "upload_id": upload_id})
+
+    assert [answer.status_code for answer in answers] == [409]
+    assert body_with_error(answers[0])["code"] == "storage_in_use"
+    (summary,) = client.post(
+        f"{API}/jobs/status", json={"job_ids": [created.json()["job_id"]]}
+    ).json()
+    assert [render["state"] for render in summary["exports"]] == ["done"] * 3
+    assert client.get(f"{API}/storage").json()["busy"] is False
+
+
+def test_an_upload_a_job_was_also_given_by_its_path_is_kept(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    client, _ = make_client(probe_video=lambda _path: True)
+    video = env["artifacts"] / "uploads" / f"{upload(client)}.mp4"
+    created = client.post(f"{API}/jobs", json={"vod": "9000000001", "video_path": str(video)})
+    assert created.status_code == 201, created.text
+
+    body = client.post(f"{API}/storage/cleanup", json={"target": "uploads"}).json()
+
+    assert (body["deleted_files"], body["freed_bytes"]) == (0, 0)
+    assert video.read_bytes() == b"my stream"
+
+
+def test_a_job_is_not_queued_for_an_upload_deleted_while_it_was_checked(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, service = make_client(probe_video=lambda _path: True)
+    upload_id = upload(client)
+
+    def deleted_right_after(path: Path, **_kwargs: object) -> tuple[bool, None]:
+        path.unlink()
+        return True, None
+
+    monkeypatch.setattr(service_mod, "validate_video_file", deleted_right_after)
+
+    created = client.post(f"{API}/jobs", json={"vod": "9000000001", "upload_id": upload_id})
+
+    assert created.status_code == 422
+    assert body_with_error(created)["code"] == "invalid_video_upload"
+    assert not service._jobs  # pyright: ignore[reportPrivateUsage]
+
+
+def test_an_upload_that_cant_be_removed_is_still_found_after_a_restart(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = make_client(probe_video=lambda _path: True)
+    upload_id = upload(client)
+    video = env["artifacts"] / "uploads" / f"{upload_id}.mp4"
+    original = Path.unlink
+
+    def deny(self: Path, missing_ok: bool = False) -> None:
+        if self == video:
+            raise PermissionError("open in a player")
+        original(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", deny)
+
+    body = client.post(f"{API}/storage/cleanup", json={"target": "uploads"}).json()
+
+    assert (body["deleted_files"], body["failed_files"]) == (0, 1)
+    restarted, _ = make_client(probe_video=lambda _path: True)
+    created = restarted.post(f"{API}/jobs", json={"vod": "9000000001", "upload_id": upload_id})
+    assert created.status_code == 201, created.text
+
+
+def test_a_finished_clip_waiting_to_be_copied_counts_as_busy(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, service = make_client()
+    client.put(f"{API}/settings", json={"output_folder": str(env["output"])})
+    job_id = done_job(client)["job_id"]
+    clip = client.get(f"{API}/jobs/{job_id}/result").json()["candidates"][0]
+    enqueue = service._enqueue  # pyright: ignore[reportPrivateUsage]
+    answers: list[Any] = []
+
+    def delete_first(work: Any, item: Any, run: Any) -> None:  # noqa: ANN401
+        # The render is done, and its copy isn't on the queue yet.
+        answers.append(client.post(f"{API}/storage/cleanup", json={"target": "renders"}))
+        enqueue(work, item, run)
+
+    monkeypatch.setattr(service, "_enqueue", delete_first)
+    body = {key: clip[key] for key in ("candidate_id", "start_s", "end_s")}
+    client.post(
+        f"{API}/exports",
+        json={"job_id": job_id, **body, "layout": "center_crop", "captions": False},
+    )
+
+    assert [answer.status_code for answer in answers] == [409]
+    assert body_with_error(answers[0])["code"] == "storage_in_use"
+    assert len(list(env["output"].iterdir())) == 1
+    assert client.get(f"{API}/storage").json()["busy"] is False
+
+
+DELETABLE_FILES = {
+    "source_media": ("data", "raw/video/111/segment-0-10.mp4"),
+    "uploads": ("artifacts", "uploads/upl_0123456789abcdef.json"),
+    "renders": ("artifacts", "exports/app.mp4"),
+    "working": ("data", "interim/transcripts/111/t.json"),
+}
+
+
+@pytest.mark.parametrize("target", DELETABLE_FILES)
+def test_a_group_reached_through_a_link_is_neither_counted_nor_deleted(
+    target: str,
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+) -> None:
+    base, name = DELETABLE_FILES[target]
+    top, rest = name.split("/", 1)
+    outside = write(tmp_path / "outside" / rest, 25)
+    env[base].mkdir(exist_ok=True)
+    link_folder(env[base] / top, tmp_path / "outside")
+    client, _ = make_client()
+
+    assert groups_of(client.get(f"{API}/storage").json())[target] == 0
+    body = client.post(f"{API}/storage/cleanup", json={"target": target}).json()
+
+    assert (body["freed_bytes"], body["deleted_files"]) == (0, 0)
+    assert outside.is_file()
+
+
+def link_folder(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        made = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, check=False
+        )
+        if made.returncode != 0:
+            pytest.skip(f"couldn't create a junction: {made.stderr!r}")
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("target", DELETABLE_FILES)
+def test_a_group_inside_the_output_folder_is_neither_counted_nor_deleted(
+    target: str,
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+) -> None:
+    base, name = DELETABLE_FILES[target]
+    kept = write(env[base] / name, 25)
+    client, _ = make_client()
+    assert groups_of(client.get(f"{API}/storage").json())[target] == 25
+    client.put(f"{API}/settings", json={"output_folder": str(tmp_path)})
+
+    assert groups_of(client.get(f"{API}/storage").json())[target] == 0
+    body = client.post(f"{API}/storage/cleanup", json={"target": target}).json()
+
+    assert (body["freed_bytes"], body["deleted_files"]) == (0, 0)
+    assert kept.is_file()
+
+
+def test_the_demo_server_shows_sizes_but_deletes_nothing(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    files = {
+        target: write(env[base] / name, 25) for target, (base, name) in DELETABLE_FILES.items()
+    }
+    client, _ = make_client(job_runner="mock")
+
+    body = client.get(f"{API}/storage").json()
+
+    assert {target: groups_of(body)[target] for target in files} == dict.fromkeys(files, 25)
+    assert not any(group["deletable"] for group in body["groups"])
+    requests = [{"target": target} for target in files]
+    for request in [*requests, {"target": "source_media", "video_id": "111"}]:
+        refused = client.post(f"{API}/storage/cleanup", json=request)
+        assert refused.status_code == 409
+        assert body_with_error(refused)["code"] == "storage_read_only"
+    assert all(path.is_file() for path in files.values())

@@ -188,3 +188,15 @@ def test_commands_trust_the_certificates_a_mac_trusts(monkeypatch: pytest.Monkey
 
     assert result.exit_code == 0
     assert trusted == [True]
+
+
+def test_starting_the_cli_loads_none_of_the_libraries_only_some_commands_need() -> None:
+    # In its own process: this one has loaded them for other tests.
+    heavy = ("polars", "numpy", "pyarrow", "sklearn", "lightgbm", "cv2", "fastapi", "yt_dlp")
+    code = (
+        f"import sys, autoclipper.cli\nprint([name for name in {heavy!r} if name in sys.modules])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=60
+    )
+    assert result.stdout.strip() == "[]"

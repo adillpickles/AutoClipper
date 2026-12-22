@@ -17,11 +17,31 @@ namespace AutoClipper.Launcher
         private const string HostTypeName = "AutoClipper.Launcher.AppWindowHost";
 
         private readonly Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form> _createWindow;
+        private readonly Action<string, Action<string>> _runEarly;
+        private readonly Action _stopEarly;
 
         private WindowHost(
-            Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form> createWindow)
+            Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form> createWindow,
+            Action<string, Action<string>> runEarly,
+            Action stopEarly)
         {
             _createWindow = createWindow;
+            _runEarly = runEarly;
+            _stopEarly = stopEarly;
+        }
+
+        /// <summary>
+        /// Start WebView2 before the window exists, on this STA thread, until
+        /// <see cref="StopEarly"/> or the window has its own view (then this returns).
+        /// </summary>
+        public void RunEarly(string userDataDir, Action<string> log)
+        {
+            _runEarly(userDataDir, log);
+        }
+
+        public void StopEarly()
+        {
+            _stopEarly();
         }
 
         /// <summary>
@@ -48,13 +68,18 @@ namespace AutoClipper.Launcher
                     (Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form>)Delegate.CreateDelegate(
                         typeof(Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form>),
                         host.GetMethod("CreateWindow", BindingFlags.Public | BindingFlags.Static));
+                Action<string, Action<string>> runEarly = (Action<string, Action<string>>)Delegate.CreateDelegate(
+                    typeof(Action<string, Action<string>>),
+                    host.GetMethod("RunEarly", BindingFlags.Public | BindingFlags.Static));
+                Action stopEarly = (Action)Delegate.CreateDelegate(
+                    typeof(Action), host.GetMethod("StopEarly", BindingFlags.Public | BindingFlags.Static));
                 runtimeVersion = version();
                 if (string.IsNullOrEmpty(runtimeVersion))
                 {
                     reason = "the WebView2 runtime isn't installed";
                     return null;
                 }
-                return new WindowHost(create);
+                return new WindowHost(create, runEarly, stopEarly);
             }
             catch (Exception ex)
             {

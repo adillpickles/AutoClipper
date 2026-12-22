@@ -1,7 +1,7 @@
 "use client";
 
 // "See it on a real stream" (#354): one finished analysis in three stages on one chart. Cut: the
-// stream as 10-second pieces. Score: each piece's saved rank score. Pick: the top 10 clips (the
+// stream as 10-second pieces. Score: each piece's saved rank score. Pick: the app's clips (the
 // saved score peaks spaced apart, and any moments viewers clipped). Zoomed to one stretch by default; "Whole stream"
 // shows all of it. Pointing (or the arrow keys, in score order) explains a piece or a clip.
 
@@ -27,7 +27,9 @@ import {
   piecesIn,
   markerRows,
   scoreWords,
+  shareScore,
   seriesPath,
+  shareHeight,
   xOf,
   type ClipPick,
   type DrawnMarker,
@@ -35,7 +37,6 @@ import {
   type Span,
   scoresAddUpSignals,
 } from "@/lib/how-it-works";
-import { MODEL_SIGNALS } from "@/lib/how-it-works-data";
 import {
   fixed,
   hasSignals,
@@ -45,6 +46,7 @@ import {
 } from "@/lib/how-it-works-math";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { ModelScore } from "./model-score";
 import { PointsBars } from "./points-bars";
 import { markerTone } from "./marker-tone";
 import { useElementWidth } from "./use-element-width";
@@ -99,7 +101,12 @@ function stageLine(stage: Stage, e: Explanation): string {
   if (stage === "cut") {
     return `Cut into ${e.pieceCount.toLocaleString("en-US")} ten-second pieces.`;
   }
-  if (stage === "score") return scoreLine(e);
+  if (stage === "score") {
+    const line = scoreLine(e);
+    return e.trace?.clip_points
+      ? `${line} Moments viewers clipped score higher.`
+      : line;
+  }
   if (e.picks.length === 0) return "Nothing stood out enough to make a clip.";
   const clipped = e.picks.filter((p) => p.fromViewers).length;
   const others = e.picks.length - clipped;
@@ -137,9 +144,9 @@ function scoreLine(e: Explanation): string {
     chat: ["chat", "chat jumps above", "chat speed"],
     voice: ["voice", "the voice gets louder than", "voice loudness"],
   }[e.scoredFrom];
-  if (e.trainedModel) {
+  if (e.model) {
     return e.scoredFrom === "chat_and_voice"
-      ? `A trained model scores each piece from ${MODEL_SIGNALS} chat and voice signals.`
+      ? `A trained model scores each piece from ${e.model.signals} chat and voice signals.`
       : `A trained model scores each piece from its ${what[0]}.`;
   }
   return e.pieces
@@ -191,8 +198,14 @@ export function StreamExample({
   );
 
   // The score axis: zero sits where the visible scores put it.
+  const scoreIsShare = e.model?.scoreIsShare ?? false;
   const scale = useMemo(() => {
     const scores = visiblePieces?.map((p) => p.score) ?? [];
+    if (scoreIsShare) {
+      const top = Math.max(1, ...scores);
+      const y = (s: number) => 100 - shareHeight(s, top) * (100 - TOP);
+      return { zeroY: 100, y };
+    }
     const max = Math.max(1, ...scores);
     const min = Math.min(0, ...scores);
     const zeroY = min < 0 ? TOP + (100 - TOP) * ZERO_AT : 100;
@@ -201,7 +214,7 @@ export function StreamExample({
         ? zeroY - (s / max) * (zeroY - TOP)
         : zeroY + (s / min) * (100 - zeroY);
     return { zeroY, y };
-  }, [visiblePieces]);
+  }, [visiblePieces, scoreIsShare]);
 
   // Number markers that would overlap stack into rows.
   const clampX = (raw: number) =>
@@ -351,6 +364,9 @@ export function StreamExample({
         readout = `${time} · score ${shown}, ${scoreWords(Number(shown), e.scoredFrom)}`;
       } else if (e.scoredFrom === "most_replayed") {
         readout = `${time} · score ${fixed(active.score, 2)} of 1`;
+      } else if (scoreIsShare) {
+        const math = pieceMath(e.trace, active.index, e.durationS);
+        readout = `${time} · score ${math ? shareScore(math).total : fixed(active.score, 3)}`;
       } else {
         readout = `${time} · score ${fixed(active.score, 2)}`;
       }
@@ -666,10 +682,24 @@ export function StreamExample({
           <PointsBars e={e} math={formula} />
           {formula.rule && (
             <p className="text-sm text-ink-secondary">
-              Lowered to {fixed(formula.final)}: {ruleWords(formula.rule.flags)}
+              Lowered to {fixed(formula.ruled)}: {ruleWords(formula.rule.flags)}
               .
             </p>
           )}
+          {formula.clips > 0 && (
+            <p className="text-sm text-ink-secondary">
+              Raised to {fixed(formula.final)}: viewers clipped it.
+            </p>
+          )}
+        </div>
+      )}
+
+      {formula && scoreIsShare && (
+        <div className="flex flex-col gap-2 rounded-card bg-surface-panel p-3">
+          <p className="text-2xs text-ink-tertiary tabular-nums">
+            {formatTime(formula.startS)}–{formatTime(formula.endS)}
+          </p>
+          <ModelScore e={e} math={formula} />
         </div>
       )}
 

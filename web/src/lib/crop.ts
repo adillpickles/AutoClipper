@@ -6,7 +6,12 @@
 // 0.5625). A *ratio* is `w / h` of a normalized rect; on a 16:9 source a 9:16 box has the ratio
 // (9 / 16) / (16 / 9) ≈ 0.316. `toRatio` and `pixelAspect` convert between them.
 
-import { MIN_RECT_SIZE, type Framing, type Rect } from "@/lib/api/types";
+import {
+  MIN_RECT_SIZE,
+  type CropPathPoint,
+  type Framing,
+  type Rect,
+} from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";
 
 /** A source frame's size in pixels. */
@@ -591,6 +596,26 @@ export function defaultMainCrop(
     return stackedGameplayCrop(source, facecamFraction, facecam);
   }
   return clampRect(fitAspectInside({ x: 0, y: 0, w: 1, h: 1 }, shape.ratio));
+}
+
+/**
+ * `box` where a clip's crop is at `timeS` (VOD seconds) along its `path` (§ 6.7 `crop_path`),
+ * moving as the renderer moves it (`FollowReframePlan` in `export/reframe.py`): at once, or eased
+ * in and out over `ease_s`.
+ */
+export function cropOnPath(
+  box: Rect,
+  path: readonly CropPathPoint[],
+  timeS: number,
+): Rect {
+  let middle = path[0]?.x ?? 0.5;
+  for (const [index, point] of path.entries()) {
+    if (index === 0 || timeS < point.at_s - 0.0005) continue;
+    const got =
+      point.ease_s > 0 ? clamp((timeS - point.at_s) / point.ease_s, 0, 1) : 1;
+    middle += (point.x - path[index - 1].x) * got * got * (3 - 2 * got);
+  }
+  return clampRect({ ...box, x: middle - box.w / 2 });
 }
 
 /**

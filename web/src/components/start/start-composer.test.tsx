@@ -142,10 +142,13 @@ describe("StartComposer", () => {
     expect(screen.queryByTestId("attached-file")).toBeNull();
     expect(screen.queryByRole("button", { name: "Track channel" })).toBeNull();
 
-    typeLink("@User_002");
+    typeLink("youtube.com/@User_002");
+    expect(
+      screen.getByText(/Tracks @user_002 on the Channels page/),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Track channel" }));
     expect(state.push).toHaveBeenLastCalledWith(
-      "/channels?channel=user_002&track=1",
+      "/channels?channel=%40user_002&track=1",
     );
   });
 

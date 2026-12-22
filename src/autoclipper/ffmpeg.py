@@ -30,7 +30,9 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal, Protocol
+from typing import ClassVar, Final, Literal, Protocol
+
+from autoclipper.processes import run_captured
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +80,7 @@ COMMAND_SUMMARY_CHARS = 1000
 # The ffprobe fields `probe` reads. Asking for only these (instead of -show_format and
 # -show_streams) keeps the output small and leaves out metadata tags, which can hold any text.
 _PROBE_ENTRIES = (
-    "format=format_name,duration"
+    "format=format_name,duration,start_time"
     ":stream=index,codec_type,codec_name,width,height,pix_fmt,sample_rate,channels"
     ":stream_disposition=attached_pic"
 )
@@ -100,6 +102,11 @@ _REFUSED_OVERWRITE = re.compile(
 # ANSI color codes ("\x1b[38;5;0m", "\x1b[0m") that FFmpeg puts around its messages when stderr
 # is a terminal or AV_LOG_FORCE_COLOR is set. They're removed before looking for the line above.
 _ANSI_COLOR = re.compile(rb"\x1b\[[0-9;]*m")
+
+# FFmpeg's exit code after Ctrl+C or another request to stop.
+_STOPPED_EXIT_CODE: Final = 255
+# What FFmpeg says when the machine, not the media file, was the problem.
+_RUN_PROBLEM = re.compile(r"permission denied|cannot allocate memory", re.IGNORECASE)
 
 
 # --- Commands ----------------------------------------------------------------------------------
@@ -249,6 +256,21 @@ class FFmpegExitError(FFmpegError):
     returncode: int
     stderr_tail: str
 
+    @property
+    def says_file_is_bad(self) -> bool:
+        """Whether the failure is a verdict on the media file, rather than on the run.
+
+        False when the process was killed or crashed (a signal on POSIX, an ``0xC000....``
+        status on Windows), was told to stop (FFmpeg then exits with 255), or couldn't open the
+        file or get memory: the file may be fine, so nothing should be deleted for it.
+        """
+        ended_early = (
+            self.returncode < 0
+            or self.returncode == _STOPPED_EXIT_CODE
+            or 0xC0000000 <= self.returncode <= 0xC000FFFF
+        )
+        return not ended_early and _RUN_PROBLEM.search(self.stderr_tail) is None
+
     def __init__(self, command: FFmpegCommand, returncode: int, stderr: bytes) -> None:
         self.command = command
         self.returncode = returncode
@@ -266,6 +288,18 @@ class FFmpegExitError(FFmpegError):
 
 class FFmpegOutputError(FFmpegError):
     """The process succeeded, but its output is missing something or can't be parsed."""
+
+
+def says_file_is_bad(exc: Exception) -> bool:
+    """Whether `exc`, from checking a media file, means the file itself is bad.
+
+    True when the program ran and couldn't make sense of the file. False when the check didn't
+    run to its end (the program is missing, couldn't start, took too long, crashed or was
+    stopped): that says nothing about the file, which must then be kept.
+    """
+    return isinstance(exc, FFmpegOutputError) or (
+        isinstance(exc, FFmpegExitError) and exc.says_file_is_bad
+    )
 
 
 def _refused_overwrite(stderr: bytes) -> bool:
@@ -370,7 +404,8 @@ def run_subprocess(command: FFmpegCommand, /, *, timeout_s: float) -> CommandRes
         command: The command. Its program is resolved with `find_program`, and that exact
             executable is started (on Windows, starting a bare name would search other
             directories first).
-        timeout_s: Seconds the process may run before it is killed.
+        timeout_s: Seconds the process may run before it is killed, with every process it
+            started (`autoclipper.processes`).
 
     Returns:
         The exit code and captured output, whatever the exit code.
@@ -384,13 +419,7 @@ def run_subprocess(command: FFmpegCommand, /, *, timeout_s: float) -> CommandRes
     executable = find_program(command.program)
     try:
         # An argument list and no shell: nothing in the arguments is interpreted.
-        completed = subprocess.run(
-            [os.fspath(executable), *command.args[1:]],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        completed = run_captured([os.fspath(executable), *command.args[1:]], timeout_s=timeout_s)
     except subprocess.TimeoutExpired as exc:
         raise FFmpegTimeoutError(command, timeout_s, exc.stderr or b"") from exc
     except FileNotFoundError as exc:
@@ -547,12 +576,15 @@ class MediaInfo:
             names, e.g. ``"mov,mp4,m4a,3gp,3g2,mj2"`` for MP4.
         duration_s: Duration of the whole file in seconds, as the container reports it.
         streams: Every stream in the file, in file order.
+        start_s: The file's first timestamp in seconds, 0 when it reports none. In an MP4 made of
+            fragments `duration_s` counts from 0, so it includes this.
     """
 
     path: Path
     format_name: str
     duration_s: float
     streams: tuple[Stream, ...]
+    start_s: float = 0.0
 
     @property
     def video_streams(self) -> tuple[VideoStream, ...]:
@@ -626,6 +658,9 @@ def _parse_probe_json(stdout: bytes, path: Path) -> MediaInfo:
             "remux the file into a container such as MP4, MKV or WAV"
         )
     duration_s = _get_float(container, "duration", "format")
+    start_s = 0.0
+    if _is_present(container.get("start_time")):
+        start_s = _get_float(container, "start_time", "format", minimum=-math.inf)
 
     raw_streams = root.get("streams")
     if not isinstance(raw_streams, list):
@@ -667,7 +702,11 @@ def _parse_probe_json(stdout: bytes, path: Path) -> MediaInfo:
             streams.append(OtherStream(index=index, codec_type=codec_type, codec_name=codec_name))
 
     return MediaInfo(
-        path=path, format_name=format_name, duration_s=duration_s, streams=tuple(streams)
+        path=path,
+        format_name=format_name,
+        duration_s=duration_s,
+        streams=tuple(streams),
+        start_s=start_s,
     )
 
 
@@ -720,7 +759,9 @@ def _get_int(container: dict[str, object], key: str, where: str, *, minimum: int
     return number
 
 
-def _get_float(container: dict[str, object], key: str, where: str) -> float:
+def _get_float(
+    container: dict[str, object], key: str, where: str, *, minimum: float = 0.0
+) -> float:
     value = _get_present(container, key, where)
     number: float | None = None
     if isinstance(value, int | float) and not isinstance(value, bool):
@@ -730,9 +771,9 @@ def _get_float(container: dict[str, object], key: str, where: str) -> float:
             number = float(value)
         except ValueError:
             number = None
-    if number is None or not math.isfinite(number) or number < 0:
+    if number is None or not math.isfinite(number) or number < minimum:
         raise _InvalidProbeOutput(
-            f"{where} {key!r} should be a number of seconds >= 0, got {_preview(value)}"
+            f"{where} {key!r} should be a number of seconds >= {minimum:g}, got {_preview(value)}"
         )
     return number
 

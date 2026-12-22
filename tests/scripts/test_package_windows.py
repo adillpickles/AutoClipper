@@ -778,6 +778,14 @@ public static class StubServer {
             Console.Error.WriteLine("stub forced exit");
             return 42;
         }
+        // The backend stops the first time only, like one whose file something else held.
+        string once = Environment.GetEnvironmentVariable("STUB_API_FAIL_ONCE_FILE");
+        if (!string.IsNullOrEmpty(once) && args.Length > 0 && args[0] == "serve"
+            && !File.Exists(once)) {
+            File.WriteAllText(once, "");
+            Console.Error.WriteLine("ImportError: held");
+            return 1;
+        }
         if (mode == "bind_conflict") {
             Console.Error.WriteLine("ERROR: [Errno 10048] error while attempting to bind");
             return 1;
@@ -1466,7 +1474,8 @@ def test_windows_launcher_never_repairs_through_a_junction_when_a_component_brea
     mine = outside / "python" / "mine.txt"
     mine.write_text("keep", encoding="utf-8")
     env = _launcher_env(tmp_path)
-    env.update(STUB_PY_FAIL="fastapi", STUB_PY_ERROR="ImportError: broken")
+    # A backend whose libraries don't load stops as soon as it starts.
+    env.update(STUB_MODE="exit", STUB_PY_FAIL="fastapi", STUB_PY_ERROR="ImportError: broken")
 
     log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
 
@@ -1483,12 +1492,51 @@ def test_windows_launcher_keeps_a_working_install_whose_file_was_held(tmp_path: 
     _, launcher_exe, _ = _prepare_stub_install(tmp_path)
     env = _launcher_env(tmp_path)
     env.update(STUB_PY_FAIL="fastapi", STUB_PY_ERROR=_HELD, STUB_PY_ONCE=str(tmp_path / "held"))
+    env["STUB_API_FAIL_ONCE_FILE"] = str(tmp_path / "held-backend")
 
     log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
 
+    assert (tmp_path / "held-backend").exists()
     assert (tmp_path / "held").exists()
     assert "repairing it" not in log_text
     assert "Servers ready" in log_text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_repairs_an_install_that_stopped_loading_and_opens(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    assert "Servers ready" in _launch_headless(launcher_exe, env, tmp_path / "data")
+    setup_calls = (tmp_path / "uv-args.txt").read_text(encoding="utf-8")
+    broken_cs = tmp_path / "Broken.cs"
+    broken_cs.write_text(
+        "public static class E { public static int Main() { return 1; } }", encoding="utf-8"
+    )
+    broken_exe = tmp_path / "broken.exe"
+    _compile(
+        find_csc(), ["/nologo", "/target:exe", f"/out:{broken_exe}", str(broken_cs)], broken_exe
+    )
+    for name in ("python.exe", "autoclipper.exe"):
+        (install_dir / ".venv" / "Scripts" / name).write_bytes(broken_exe.read_bytes())
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data-broken")
+
+    assert "The Python environment failed its check; repairing it." in log_text
+    assert "Servers ready" in log_text
+    assert (tmp_path / "uv-args.txt").read_text(encoding="utf-8") == setup_calls * 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_starts_a_working_install_without_checking_it_first(
+    tmp_path: Path,
+) -> None:
+    _, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    env = _launcher_env(tmp_path)
+    env.update(STUB_PY_FAIL="fastapi", STUB_PY_ERROR=_HELD, STUB_PY_ONCE=str(tmp_path / "checked"))
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert "Servers ready" in log_text
+    assert not (tmp_path / "checked").exists()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
@@ -2238,6 +2286,24 @@ namespace AutoClipper.Launcher {
             return string.IsNullOrEmpty(version) ? null : version;
         }
 
+        [DllImport("user32.dll")]
+        static extern IntPtr GetThreadDpiAwarenessContext();
+
+        public static void RunEarly(string userDataDir, Action<string> log) {
+            bool pmv2 = AreDpiAwarenessContextsEqual(
+                GetThreadDpiAwarenessContext(), new IntPtr(-4));
+            log("Stub early start pmv2=" + pmv2
+                + " sta=" + (System.Threading.Thread.CurrentThread.GetApartmentState()
+                    == System.Threading.ApartmentState.STA)
+                + " folder=" + System.IO.Directory.Exists(userDataDir)
+                + " data=" + userDataDir);
+            if (Environment.GetEnvironmentVariable("STUB_WINDOW_MODE") == "fail") {
+                throw new InvalidOperationException("stub early failure");
+            }
+        }
+
+        public static void StopEarly() { }
+
         public static Form CreateWindow(string url, string userDataDir, string placementPath,
             Icon icon, Func<bool> serverStopped, Action<string> log, Action<string> initFailed) {
             Form f = new QuietForm();
@@ -2417,6 +2483,12 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         assert Path(ready.group(5).strip()) == data_dir / "app-window" / "placement.txt"
         log_text = launcher_log.read_text(encoding="utf-8")
         assert "Using AutoClipper's own window (WebView2 runtime 1.2.3)." in log_text
+        # WebView2 starts next to the servers, as the window will: same folder, DPI and thread kind.
+        early = re.search(r"Stub early start (.+) data=(.+)", log_text)
+        assert early is not None
+        assert early.group(1) == "pmv2=True sta=True folder=True"
+        assert Path(early.group(2).strip()) == data_dir / "app-window"
+        assert log_text.index("Stub early start") < log_text.index("Servers ready")
         # The window's profile holds the session cookie: current user only, like edge-profile.
         assert _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
             data_dir / "app-window"

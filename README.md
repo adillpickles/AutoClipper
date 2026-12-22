@@ -30,37 +30,48 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 
 ## What AutoClipper does
 
-- Finds a stream's best moments from its chat and audio: 5 to 20 of them, by its length, or the number you choose (up to 20).
+- Finds a stream's best moments from its chat, its audio and the clips viewers already made: 5 to 20 of them, by its length, or the number you choose.
 - Cuts each one into a vertical 9:16 clip with burned-in captions.
 - Gives every pick a score and a one-line reason.
 - Lets you trim, crop and restyle a clip before you download it.
 - Joins the best moments into one 16:9 highlights video to watch.
-- Works on YouTube videos too: ranked by YouTube's "Most replayed" data, with a live replay's chat replay feeding the Chat grade, explanations and timeline.
+- Follows Twitch and YouTube channels: see their latest streams and videos and analyze one with a click.
+- Works on YouTube videos too, ranked by YouTube's "Most replayed" data when a video has it.
 
 ## How it works
 
-1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio. A YouTube video's details, "Most replayed" curve, live chat replay (when it has one) and video come from yt-dlp instead.
+1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio. For a YouTube video, yt-dlp gets the details, the "Most replayed" curve, the video and any live chat replay.
 2. **Windows.** Cut the stream into 10-second time windows.
-3. **Features.** Measure each window's signals: how fast chat moves, how much it laughs, and how loud the stream is.
-4. **Scoring.** Rate every window with a LightGBM model (machine learning), five copies trained on viewers' own clips with different seeds and averaged. It reads only chat and audio, so it works on a stream nobody has clipped. If the model can't be used, the app falls back to chat plus loudness, with rules that play down silence and the stream's first and last 3 minutes. The model isn't proven better than those rules: it found more of the biggest clips in validation, and the rules found more on the held-out streamer ([results](#evaluation-results)).
-5. **Top moments.** Pick the best ones, more for a longer stream. Moments viewers clipped join the shortlist, and clip edges move to nearby pauses.
+3. **Features.** Measure each window's signals: how many people chat, how much they laugh, and how loud the stream is.
+4. **Scoring.** A LightGBM ranking model (machine learning) rates every window. It learned from 36 streamers which moments viewers clipped and watched most, and reads only chat and audio, so it works on a stream nobody has clipped. Moments that viewers did clip then score higher. If the model can't run, the app uses chat plus loudness, with rules that play down silence, greetings and the stream's first and last 3 minutes ([results](#evaluation-results)).
+5. **Top moments.** Pick the highest peaks, at least a minute apart, and move each clip's edges to nearby pauses.
 6. **Clips.** FFmpeg cuts each moment and reframes it to 9:16. faster-whisper (speech-to-text) writes the captions.
 7. **Highlights.** On request, join the top moments into one 16:9 video with short fades.
 
+The app's **How it works** page shows how a real stream's clips were picked: [open it](https://tryautoclipper.vercel.app/how-it-works).
+
 ## Evaluation results
 
-On the held-out streamer, the chat + loudness fallback with ranking rules
-recovered more of the most-viewed moments than the released LightGBM model.
-The ranking-quality comparison (NDCG@10) was inconclusive. Earlier validation
-favored LightGBM on the primary metric. Viewer clips are an incomplete measure
-of highlights, and the pilot covered large channels.
-[Final test and reproduction command](experiments/exp-009-held-out-test/README.md)
+How many of a stream's 5 most-watched clips the app's top 10 found, on 30 streams from
+10 streamers no model had seen, scored once:
+
+| Ranking | Normal chat | Quiet chat (5% of chatters) |
+|---|---:|---:|
+| Random | 6% | 6% |
+| Chat + loudness + rules (the fallback) | 25% | 18% |
+| The model before (4 streamers) | 28% | 14% |
+| **The model now (36 streamers)** | **34%** | **26%** |
+
+The model beat the fallback on 6 of the 10 streamers and lost on 3. Ten streamers is a small
+test: the 95% range of its lead is −4 to +22 points. These numbers leave viewers' own clips out.
+Counting them added 14 to 16 points when the app had seen the early clips, and 3 points or less
+for clips it hadn't seen. [The full test](experiments/exp-012-better-ranking/README.md)
 
 ## What it looks like
 
 <table>
   <tr>
-    <td width="50%"><img src="site/assets/shot-start.webp" alt="The start page: a box for a Twitch VOD or channel link, output choices and recent streams."><br><sub><b>Start:</b> paste a VOD link</sub></td>
+    <td width="50%"><img src="site/assets/shot-start.webp" alt="The start page: a box for a stream, video or channel link, output choices and recent streams."><br><sub><b>Start:</b> paste a stream or video link</sub></td>
     <td width="50%"><img src="site/assets/shot-results.webp" alt="The top moments of a real stream as a grid of vertical clips, each with a score and a title."><br><sub><b>Results:</b> the top moments, ranked</sub></td>
   </tr>
   <tr>
@@ -68,8 +79,8 @@ of highlights, and the pilot covered large channels.
     <td width="50%"><img src="site/assets/shot-editor.webp" alt="The clip editor: a 9:16 split-facecam preview over a timeline with a filmstrip, waveform and chat lane."><br><sub><b>Editor:</b> layout, captions and trim</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="site/assets/shot-highlights.webp" alt="A finished 16:9 highlights video of the stream's top moments, with Download and Share."><br><sub><b>Highlights:</b> the best moments in one video</sub></td>
-    <td width="50%"><img src="docs/img/walkthrough.gif" alt="Someone opens a Twitch VOD, finds its moments, plays a captioned clip with its score and reasons, then trims it in the editor and exports it."><br><sub><b>See it run</b></sub></td>
+    <td width="50%"><img src="site/assets/shot-highlights.webp" alt="Choosing the moments for the highlights video: 13 ticked in play order, 9:29 together, with a Make highlights video button."><br><sub><b>Highlights:</b> the best moments in one video</sub></td>
+    <td width="50%"><img src="docs/img/walkthrough.gif" alt="Someone pastes a Twitch link, finds the stream's moments, plays a captioned clip with its score and reasons, then trims it in the editor and exports it."><br><sub><b>See it run</b> (waits cut)</sub></td>
   </tr>
 </table>
 
@@ -81,14 +92,16 @@ of highlights, and the pilot covered large channels.
 
 **Windows 10 or 11:** download [`AutoClipper-Setup.exe`](https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe) and run it. The [Windows guide](docs/user/windows-app.md) covers the "Windows protected your PC" prompt and adding your Twitch keys.
 
-**From source** (macOS, Linux or Windows). You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/). On Windows, double-click `scripts/demo.cmd`. Elsewhere, one command installs the rest, including FFmpeg, and opens the app:
+**From source** (macOS, Linux or Windows). You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/). One script installs the rest, including FFmpeg, and opens the app:
 
 ```bash
+git clone https://github.com/adillpickles/AutoClipper.git
+cd AutoClipper
 bash scripts/demo.sh                                        # macOS, Linux
-powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows, from a terminal
+powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows, or double-click scripts/demo.cmd
 ```
 
-To run the live demo, follow the [demo runbook](docs/demo.md).
+Twitch links need your own free [Twitch keys](docs/user/windows-app.md#add-your-twitch-keys); YouTube links work without them. To show the app to someone, follow the [demo runbook](docs/demo.md).
 
 Or step by step:
 
@@ -101,14 +114,14 @@ uv run autoclipper serve                 # backend on http://127.0.0.1:8000; kee
 cd web && npm ci && cp .env.example .env.local && npm run dev   # app on http://localhost:3000
 ```
 
-Without Twitch keys, YouTube links still work; `serve --jobs mock` runs the built-in sample jobs. The full guide is [setup](docs/development/setup.md).
+The full guide is [setup](docs/development/setup.md).
 
 ## Usage
 
 ```bash
 # Rank a VOD's moments → artifacts/analysis/<video_id>.json
 uv run autoclipper analyze https://www.twitch.tv/videos/2941757172
-uv run autoclipper analyze <vod link> --video vod.mp4 --range 10:00-2:30:00
+uv run autoclipper analyze <vod link> --video vod.mp4 --range 10:00-2:30:00   # your own file, part of the stream
 
 # Cut one captioned vertical clip (seconds from the VOD's start)
 uv run autoclipper export vod.mp4 --start 3720 --end 3755 --layout stacked --captions
@@ -141,7 +154,7 @@ docs/              product, architecture, data, ML and development docs
 
 - [Architecture](docs/architecture/overview.md) and [API contract](docs/architecture/api-contract.md)
 - [Data model](docs/architecture/data-model.md) and [labels](docs/data/labeling.md)
-- [Modeling plan](docs/ml/modeling-plan.md), [features](docs/ml/features.md) and [evaluation](docs/ml/evaluation.md)
+- [Modeling plan](docs/ml/modeling-plan.md), [features](docs/ml/features.md), [scores and grades](docs/ml/scores-and-grades.md) and [evaluation](docs/ml/evaluation.md)
 - [Experiments](experiments/README.md)
 - [Project status](docs/project/status.md)
 - [Data handling](docs/data/data-governance.md)

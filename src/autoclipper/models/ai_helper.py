@@ -1,9 +1,9 @@
 """The optional AI helper (#385): clip summaries and a small ranking nudge from the user's key.
 
 Off by default. The user turns it on in Settings with their own API key for a supported provider
-(`PROVIDERS`). Then, at the end of each analysis, `run_ai_helper` sends the top `MAX_HELPED`
-candidates' text to the provider's documented OpenAI-style ``/chat/completions`` endpoint, in
-at most `MAX_REQUESTS` requests, and gets back for each moment:
+(`PROVIDERS`). Then, at the end of each analysis, `run_ai_helper` sends the text of the clips the
+result shows (`helped_count`, at most `MAX_HELPED`) to the provider's documented OpenAI-style
+``/chat/completions`` endpoint, in at most `MAX_REQUESTS` requests, and gets back for each moment:
 
 - ``summary``: one plain sentence saying what happens, shown on the clip card
   (``Candidate.ai_summary``) in place of the deterministic ``reason``, which stays in the result;
@@ -46,6 +46,7 @@ from autoclipper.analysis import (
     Candidate,
     rank_key,
 )
+from autoclipper.clip_count import MAX_CLIP_COUNT
 from autoclipper.models.llm_http import describe_error, request_json
 
 log = logging.getLogger(__name__)
@@ -87,10 +88,10 @@ PROVIDERS: Final[Mapping[str, Provider]] = {
 }
 DEFAULT_PROVIDER: Final = "deepseek"
 
-MAX_HELPED: Final = 10
-"""How many top-ranked candidates the helper looks at; the results page leads with these."""
+MAX_HELPED: Final = MAX_CLIP_COUNT
+"""The most top-ranked candidates the helper looks at: as many clips as a result can show."""
 BATCH_SIZE: Final = 5
-MAX_REQUESTS: Final = 2
+MAX_REQUESTS: Final = 4
 """The most requests one analysis makes (`MAX_HELPED` / `BATCH_SIZE`)."""
 REQUEST_TIMEOUT_S: Final = 20.0
 TOTAL_TIMEOUT_S: Final = 35.0
@@ -191,6 +192,15 @@ class KeyTestResult:
 class _Help:
     summary: str | None
     nudge: float | None
+
+
+def helped_count(n_shown: int) -> int:
+    """How many top candidates to ask about when the result shows `n_shown` clips.
+
+    Whole requests with at least one moment to spare, so a clip that a nudge moves up into the
+    ones shown has its summary too; at most `MAX_HELPED`.
+    """
+    return min(MAX_HELPED, (n_shown // BATCH_SIZE + 1) * BATCH_SIZE)
 
 
 # --- Text sent -----------------------------------------------------------------------------------
@@ -500,8 +510,8 @@ def run_ai_helper(
 
     Args:
         candidates: Explained candidates, in rank order.
-        texts: The text for each of the first `MAX_HELPED` candidates (`MomentText`), in the
-            same order; fewer is fine.
+        texts: The text for each of the top candidates to ask about (`MomentText`, `helped_count`
+            of them), in the same order.
         config: From the user's saved settings.
         display_follows_rank: Whether ``display_score`` is the model's rating (see
             `apply_help`).
@@ -638,6 +648,7 @@ __all__ = [
     "check_key",
     "clean_chat_line",
     "clean_transcript",
+    "helped_count",
     "parse_reply",
     "run_ai_helper",
     "user_message",

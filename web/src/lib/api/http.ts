@@ -22,6 +22,7 @@ import type {
   Export,
   ArchiveStatus,
   Framing,
+  FramingParams,
   Health,
   HighlightsVideo,
   Job,
@@ -129,10 +130,19 @@ export function createHttpClient(
     return { status: response.status, data };
   }
 
+  // The health request in flight. A page asks up to three times as it opens, and right after a
+  // start each would hold one of the browser's few connections until the server has checked its
+  // captions. Nothing is kept once it's answered: the next call asks again.
+  let health: Promise<Health> | null = null;
+
   return {
-    async getHealth(): Promise<Health> {
-      const { data } = await request<Health>("/health");
-      return data;
+    getHealth(): Promise<Health> {
+      health ??= request<Health>("/health")
+        .then(({ data }) => data)
+        .finally(() => {
+          health = null;
+        });
+      return health;
     },
 
     async getPreflight(): Promise<PreflightReport> {
@@ -460,9 +470,16 @@ export function createHttpClient(
       return data;
     },
 
-    async getFraming(jobId: string, candidateId: string): Promise<Framing> {
+    async getFraming(
+      jobId: string,
+      candidateId: string,
+      params?: FramingParams,
+    ): Promise<Framing> {
+      const qs = params
+        ? `?start_s=${params.start_s}&end_s=${params.end_s}`
+        : "";
       const { data } = await request<Framing>(
-        `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/framing`,
+        `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/framing${qs}`,
       );
       return data;
     },

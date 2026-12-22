@@ -5,14 +5,17 @@ transport, a fake TwitchDownloaderCLI and a fake downloader), and the synthetic 
 covers the post-ingest stages end to end on real (generated) data.
 """
 
+import contextlib
 import json
 import logging
 import math
 import os
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import polars as pl
@@ -34,7 +37,9 @@ from autoclipper.config import TwitchCredentials
 from autoclipper.features.activity import mark_missing_chat
 from autoclipper.features.audio import AUDIO_FEATURE_VERSION
 from autoclipper.features.chat import Lexicon, load_lexicon
+from autoclipper.features.reactions import reaction_feature_version
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
+from autoclipper.ingest import vod as vod_module
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
 from autoclipper.ingest.chat import PINNED_TOOL_VERSION, CommandResult
 from autoclipper.ingest.chat_coverage import ChatCoverage
@@ -495,6 +500,102 @@ def test_missing_chat_warns_and_degrades_the_scorer(
     assert result.activity is not None
     assert result.activity.chat is None  # missing, not zeros
     assert result.activity.loudness is not None
+
+
+def test_a_full_drive_while_saving_the_details_is_insufficient_disk_space(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(vod_module, "_write_vod", full)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(chat_binary),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert caught.value.code == "insufficient_disk_space"
+    assert caught.value.message.startswith("Not enough disk space to save this video's details.")
+
+
+@contextlib.contextmanager
+def held_open(path: Path) -> Iterator[Callable[[], None]]:
+    """`path` open in "another program" that lets nobody else read it; yields its close."""
+    assert sys.platform == "win32"
+    import _winapi
+
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+    closed = False
+
+    def let_go() -> None:
+        nonlocal closed
+        if not closed:
+            closed = True
+            _winapi.CloseHandle(handle)
+
+    try:
+        yield let_go
+    finally:
+        let_go()
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
+@pytest.mark.parametrize("brief", [True, False], ids=["for-a-moment", "all-along"])
+def test_a_chat_file_another_program_has_open_does_not_stop_the_analysis(
+    tmp_path: Path,
+    chat_binary: Path,
+    audio_source: Path,
+    lexicon: Lexicon,
+    monkeypatch: pytest.MonkeyPatch,
+    brief: bool,
+) -> None:
+    data = tmp_path / "data"
+
+    def analyze() -> AnalysisResult:
+        return analyze_vod(
+            VIDEO_ID,
+            data_dir=data,
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(chat_binary, downloader=FakeDownloader(audio_source)),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    first = analyze()
+    with held_open(chat_path(data, VIDEO_ID)) as let_go:
+        real_read = Path.read_bytes
+        refusals: list[Path] = []
+
+        def read(self: Path) -> bytes:
+            try:
+                return real_read(self)
+            except PermissionError:
+                refusals.append(self)
+                if brief:  # let go as soon as a read was refused, so nothing depends on timing
+                    let_go()
+                raise
+
+        monkeypatch.setattr(Path, "read_bytes", read)
+        locked = analyze()
+
+    assert refusals
+    if brief:
+        assert locked.n_chat_messages == first.n_chat_messages
+        assert "chat_missing" not in warning_codes(locked)
+        return
+    (warning,) = [w for w in locked.warnings if w.code == "chat_missing"]
+    assert warning.reason == "download_failed"
+    assert locked.n_chat_messages is None
+    assert locked.candidates
+    # The chat isn't lost: the next analysis reads the same file.
+    assert read_catalog(data)[("chat", VIDEO_ID)].status == "ok"
+    assert analyze().n_chat_messages == first.n_chat_messages
 
 
 def test_missing_audio_warns_and_degrades_the_scorer(
@@ -1752,6 +1853,7 @@ def test_analyze_saves_the_numbers_each_window_score_is_made_from(
                 )
             assert (chat_z or 0.0) + (loud_z or 0.0) == pytest.approx(ws.base_scores[i], abs=1e-9)
         adjusted = {a.window_index: a for a in ws.rule_adjustments or ()}
+        clipped = ws.clip_points or (0.0,) * n
         for i in range(n):
             base = ws.base_scores[i]
             if i in adjusted:
@@ -1759,11 +1861,12 @@ def test_analyze_saves_the_numbers_each_window_score_is_made_from(
                 assert a.flags
                 assert 0 <= a.factor < 1
                 expected = ws.rules_median + a.factor * (base - ws.rules_median)
-                assert ws.scores[i] == pytest.approx(expected, abs=1e-9)
             else:
-                assert ws.scores[i] == base
+                expected = base
+            assert ws.scores[i] == pytest.approx(expected + clipped[i], abs=1e-9)
         if range_start_s is None:
             assert any("stream_start" in a.flags for a in adjusted.values())
+            assert any(clipped)
         # The saved result round-trips through the contract's model.
         again = type(result).model_validate_json(result.model_dump_json())
         assert again.window_scores == ws
@@ -1820,6 +1923,8 @@ def test_the_default_ranking_down_weights_a_silent_stream_start_and_says_so(
     vods = pl.read_parquet(root / "processed" / "vods.parquet")
     video_id = str(vods["video_id"][0])
     _adapt_clip_snapshot(root, video_id)
+    # No viewer clips, so the rules are the only thing that can change a score.
+    _set_clips(root, video_id, _clips_of(root, video_id).clear())
     _silence_wav_start(normalized_audio_path(root, video_id), 120.0)
 
     def run(name: str, **kwargs: object) -> AnalysisResult:
@@ -1973,6 +2078,30 @@ def test_the_cli_exits_1_for_a_vod_that_is_not_a_past_broadcast(
 
     assert result.exit_code == ExitCode.USER_ERROR
     assert "vod_unsupported" in result.output
+
+
+def test_details_that_could_not_be_saved_are_not_called_unfetched(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def in_use(data_dir: Path, vod: object) -> None:
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr("autoclipper.ingest.vod._write_vod", in_use)
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(
+                chat_binary, downloader=FakeDownloader(None, AssertionError("must not download"))
+            ),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert excinfo.value.code == "upstream_unavailable"
+    assert excinfo.value.message.startswith("the video's details couldn't be saved")
 
 
 def test_the_cli_exits_2_when_the_metadata_keeps_failing(
@@ -2277,11 +2406,17 @@ def test_the_audio_downloads_fraction_is_the_audio_stages_measured_share(
         on_stage_fraction=lambda stage, fraction: events.append((stage, fraction)),
     )
 
+    # What the download reports while the chat still downloads is held back, so the stage can
+    # begin at any of its fractions.
     reported = [event for event in events if event[1] is not None]
-    assert reported == [
-        ("downloading_audio", round(fraction * AUDIO_DOWNLOAD_SHARE, 4))
-        for fraction in (0.25, 0.5, 1.0)
-    ]
+    assert reported
+    assert (
+        reported
+        == [
+            ("downloading_audio", round(fraction * AUDIO_DOWNLOAD_SHARE, 4))
+            for fraction in (0.25, 0.5, 1.0)
+        ][-len(reported) :]
+    )
     # Reported inside the audio stage: after it begins and before the features.
     begins = [stage for stage, fraction in events if fraction is None]
     first = events.index(reported[0])
@@ -2611,6 +2746,80 @@ def test_the_default_ranking_uses_the_app_model_and_its_rating(
     assert saved == result
 
 
+def _clips_of(root: Path, video_id: str) -> pl.DataFrame:
+    path = next((root / "processed" / "clips").glob(f"{video_id}-*.parquet"))
+    return pl.read_parquet(path)
+
+
+def _set_clips(root: Path, video_id: str, clips: pl.DataFrame) -> None:
+    """Replace the VOD's clip snapshot rows, keeping its manifest."""
+    path = next((root / "processed" / "clips").glob(f"{video_id}-*.parquet"))
+    clips.write_parquet(path)
+
+
+def _crowd(clips: pl.DataFrame, end_s: float, people: int = 40) -> pl.DataFrame:
+    """`people` clips by different viewers of the 20 s that end at `end_s`, watched a lot."""
+    row = clips.filter(pl.col("vod_offset_s").is_not_null()).head(1)
+    return pl.concat(
+        row.with_columns(
+            clip_id=pl.lit(f"crowd-{i}"),
+            creator_hash=pl.lit(f"person-{i}"),
+            vod_offset_s=pl.lit(end_s).cast(row.schema["vod_offset_s"]),
+            duration_s=pl.lit(20.0).cast(row.schema["duration_s"]),
+            view_count=pl.lit(500).cast(row.schema["view_count"]),
+        )
+        for i in range(people)
+    )
+
+
+@pytest.mark.parametrize("with_model", [False, True])
+def test_the_default_ranking_raises_what_viewers_clipped_and_shows_by_how_much(
+    tmp_path: Path, lexicon: Lexicon, with_model: bool
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    clips = _clips_of(root, video_id)
+    scorer = {"app_model": lambda: _app_model()} if with_model else {}
+
+    _set_clips(root, video_id, clips.clear())
+    plain = _analyze_synthetic(root, video_id, tmp_path / "plain", lexicon, **scorer)
+    assert plain.n_viewer_clips_total == 0
+    assert plain.window_scores is not None
+    assert plain.window_scores.clip_points is None
+    assert "clip_points" not in result_path(tmp_path / "plain", video_id).read_text("utf-8")
+
+    # An ordinary stretch: 20 s around the median score of the stream without clips.
+    scores = plain.window_scores.scores
+    inner = sorted(range(1, len(scores) - 2), key=lambda i: scores[i])
+    quiet = inner[len(inner) // 2]
+    _set_clips(root, video_id, _crowd(clips, 10.0 * (quiet + 2)))
+    result = _analyze_synthetic(root, video_id, tmp_path / "clipped", lexicon, **scorer)
+
+    ws = result.window_scores
+    assert ws is not None
+    assert ws.clip_points is not None
+    assert ws.base_scores is not None
+    assert [i for i, p in enumerate(ws.clip_points) if p > 0] == [quiet, quiet + 1]
+    for i, points in enumerate(ws.clip_points):
+        assert ws.scores[i] == pytest.approx(scores[i] + points, abs=1e-9)
+    moment = next(
+        c for c in result.candidates if c.start_s < 10.0 * (quiet + 2) and c.end_s > 10.0 * quiet
+    )
+    assert moment.n_viewer_clips == 40
+    assert moment.grades is not None
+    assert moment.grades.viewer_clips is not None
+    assert "clipped it" in (moment.reason or "")
+    # A moment nobody clipped still ranks.
+    assert any(c.n_viewer_clips == 0 for c in result.candidates)
+
+
+def test_scorers_chosen_by_name_ignore_viewer_clips(tmp_path: Path, lexicon: Lexicon) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    result = _analyze_synthetic(root, video_id, tmp_path / "out", lexicon, baseline="chat_loudness")
+    assert result.n_viewer_clips_total
+    assert result.window_scores is not None
+    assert result.window_scores.clip_points is None
+
+
 def test_an_app_model_whose_bundle_wants_the_rules_gets_them(
     tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2717,6 +2926,85 @@ def test_the_default_ranking_falls_back_to_chat_loudness_with_one_warning(
     assert len(fallback) == 1
     assert f"reason={reason}" in fallback[0]
     assert "using=chat_loudness" in fallback[0]
+
+
+class _LaughModel(Scorer):
+    """A stand-in trained model that reads who laughs in chat."""
+
+    name = "test_laugh"
+    kind = "trained_model"
+    required_features = ("react_laugh_pct", "audio_rms_max_z")
+
+    def score(self, features: pl.DataFrame) -> pl.DataFrame:
+        self._require(features)
+        return features.select(
+            "window_id",
+            score=pl.sum_horizontal(pl.col(self.required_features).fill_null(0.0)).cast(pl.Float64),
+        )
+
+
+def test_a_model_that_reads_chat_reactions_gets_them(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    computed: list[int] = []
+    real = analyze_module.compute_reaction_features
+    monkeypatch.setattr(
+        analyze_module,
+        "compute_reaction_features",
+        lambda *a, **k: computed.append(1) or real(*a, **k),  # pyright: ignore[reportArgumentType]
+    )
+
+    _analyze_synthetic(root, video_id, tmp_path / "plain", lexicon, app_model=lambda: _app_model())
+    assert not computed  # a model without them doesn't pay for them
+
+    versions = {
+        "chat": lexicon.feature_version,
+        "audio": "audio-v1",
+        "reactions": reaction_feature_version(lexicon),
+    }
+    result = _analyze_synthetic(
+        root,
+        video_id,
+        tmp_path / "react",
+        lexicon,
+        app_model=lambda: _app_model(scorer=_LaughModel(), feature_versions=versions),
+    )
+    assert computed == [1]
+    assert result.scorer.name == "test_model"
+    assert result.candidates
+
+    # The same model chosen by folder gets them too.
+    monkeypatch.setattr(analyze_module, "load_scorer", lambda _directory: _LaughModel())
+    named = _analyze_synthetic(
+        root, video_id, tmp_path / "named", lexicon, model_dir=tmp_path / "run"
+    )
+    assert computed == [1, 1]
+    assert named.scorer.name == "test_laugh"
+    assert named.candidates
+
+
+def test_reactions_computed_another_way_than_the_models_fall_back(
+    tmp_path: Path, lexicon: Lexicon, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    versions = {"chat": lexicon.feature_version, "audio": "audio-v1", "reactions": "reactions-v0"}
+    with caplog.at_level(logging.WARNING, logger="autoclipper.analyze"):
+        result = _analyze_synthetic(
+            root,
+            video_id,
+            tmp_path / "out",
+            lexicon,
+            app_model=lambda: _app_model(scorer=_LaughModel(), feature_versions=versions),
+        )
+    assert result.scorer.name == "chat_loudness"
+    assert any("reason=feature_mismatch" in r.getMessage() for r in caplog.records)
+
+
+def test_a_model_that_reads_reactions_needs_the_chat() -> None:
+    from autoclipper.analyze import _needed_steps  # pyright: ignore[reportPrivateUsage]
+
+    assert _needed_steps(_LaughModel()) == ("audio", "chat")
 
 
 def test_named_scorers_never_consult_the_app_model(tmp_path: Path, lexicon: Lexicon) -> None:
@@ -2977,6 +3265,40 @@ def test_ai_helper_text_gathering_failure_keeps_the_analysis(
     assert all(c.ai_summary is None and c.ai_nudge is None for c in result.candidates)
 
 
+def test_the_ai_helper_is_asked_about_the_clips_the_result_shows(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.models.ai_helper import PROVIDERS, AiHelperConfig
+
+    root, video_id = _synthetic_vod(tmp_path)
+    config = AiHelperConfig(
+        provider=PROVIDERS["deepseek"],
+        api_key=SecretStr("sk-test-0123456789abcdef"),
+        max_requests=0,
+    )
+    shown: list[int] = []
+    asked: list[int] = []
+    run = analyze_module.run_ai_helper
+
+    def two_of_them(n_shown: int) -> int:
+        shown.append(n_shown)
+        return 2
+
+    def record(candidates: Any, texts: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        asked.append(len(texts))
+        return run(candidates, texts, *args, **kwargs)
+
+    monkeypatch.setattr(analyze_module, "helped_count", two_of_them)
+    monkeypatch.setattr(analyze_module, "run_ai_helper", record)
+
+    result = _analyze_synthetic(
+        root, video_id, tmp_path / "out", lexicon, ai_helper=config, clip_count=20
+    )
+
+    assert len(result.candidates) > 2
+    assert (shown, asked) == ([20], [2])
+
+
 def test_moment_texts_without_audio_has_no_transcript(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -3228,8 +3550,9 @@ def test_window_walkthrough_is_left_unchanged_without_matching_windows_or_signal
     )
     ranked = pl.DataFrame({"window_id": ["w0", "w1"], "start_s": [20.0, 10.0]})
 
-    assert walkthrough(trace, ranked.head(1), ranked, None, None, None) is trace
-    assert walkthrough(trace, ranked, ranked, None, None, None) is trace
+    assert walkthrough(trace, ranked.head(1), ranked, ranked, None, None, None) is trace
+    scored = ranked.with_columns(score=pl.lit(1.0))
+    assert walkthrough(trace, scored, scored, scored, None, None, None) is trace
 
 
 def test_an_app_model_skips_families_it_does_not_declare(tmp_path: Path, lexicon: Lexicon) -> None:

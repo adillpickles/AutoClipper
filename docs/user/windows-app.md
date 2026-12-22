@@ -28,7 +28,7 @@ The first time AutoClipper opens, a short welcome screen walks you through setup
 1. **What it does:** paste a stream link, it finds the best moments, you get ready-to-post clips.
 2. **Tools:** one click downloads the free tools AutoClipper uses to cut clips and read chat, with a progress bar for each.
 3. **Twitch keys** (optional, see below): paste them and AutoClipper checks them with Twitch.
-4. **Where things are:** Home for a link, Channels for a streamer's latest streams, Library for your clips.
+4. **Where things are:** Home for a link, Channels for the latest from the Twitch and YouTube channels you add (paste a link, or type a Twitch name or a YouTube @handle), Library for your clips.
 
 You can skip any step or close the screen. To see it again, open **Settings > Help > Show the welcome screen again**.
 

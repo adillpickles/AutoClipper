@@ -30,6 +30,10 @@ median of the streamer's faces in it. When the faces move farther apart than one
 hold (the streamer walks across the room), the part is split where the face leaves the crop
 centered on the faces so far, each piece with its own fixed focus. A piece shorter than
 `MIN_PART_S` joins its neighbours, and a split that would pass `MAX_PARTS` isn't made.
+
+**People talking** (`following`). When no part shows a facecam and the clip is of people talking
+(`autoclipper.export.speaker`), one crop follows them instead and the clip is one
+``full_camera`` part. The parts above are kept as the layout's `FollowLayout.base`.
 """
 
 from collections.abc import Sequence
@@ -53,7 +57,9 @@ from autoclipper.export.reframe import (
     OUTPUT_HEIGHT,
     OUTPUT_WIDTH,
     CenterCrop,
+    CropMove,
     FixedRegion,
+    FollowLayout,
     Layout,
     LayoutPart,
     StackedLayout,
@@ -122,6 +128,7 @@ class ClipFraming:
         facecam_source: Where it came from (``detected``, ``estimated``, ``preset``), or None.
         remembered: ``vod`` or ``channel`` when the facecam is the one remembered from the
             VOD's other clips or the channel's other VODs, confirmed in this clip; else None.
+        follow: The layout that follows the people in the clip (`following`), or None.
     """
 
     parts: tuple[FramedPart, ...]
@@ -129,6 +136,7 @@ class ClipFraming:
     facecam: StackedLayout | None = None
     facecam_source: FacecamSource | None = None
     remembered: Literal["vod", "channel"] | None = None
+    follow: FollowLayout | None = None
 
     @property
     def per_part(self) -> bool:
@@ -156,6 +164,8 @@ class ClipFraming:
         with the facecam throughout says nothing, wherever the facecam came from.
         """
         kinds = set(self.kinds)
+        if self.follow is not None:
+            return "The camera fills the screen in this clip, so it follows the people in it."
         if kinds == {"facecam"}:
             return None
         if self.per_part and "facecam" in kinds:
@@ -180,6 +190,8 @@ class ClipFraming:
 
     def layout(self, interval: Interval) -> Layout:
         """The layout that renders this framing over `interval` (a `TimedLayout` for parts)."""
+        if self.follow is not None:
+            return self.follow
         if len(self.parts) == 1:
             return self.parts[0].layout
         return TimedLayout(
@@ -190,6 +202,28 @@ class ClipFraming:
                 for part in self.parts
             )
         )
+
+
+def following(framing: ClipFraming, interval: Interval, moves: tuple[CropMove, ...]) -> ClipFraming:
+    """`framing`, of a clip no part of which shows a facecam, with its crop following `moves`."""
+    base = framing.layout(interval)
+    assert isinstance(base, CenterCrop | TimedLayout)
+    return ClipFraming(
+        parts=(FramedPart(interval.start_s, interval.end_s, "full_camera", CenterCrop()),),
+        detection=framing.detection,
+        follow=FollowLayout(moves, base),
+    )
+
+
+def still_moves(base: CenterCrop | TimedLayout) -> tuple[CropMove, ...]:
+    """Where the crop of a clip framed without following is, as moves (`FollowLayout.base`)."""
+    if isinstance(base, CenterCrop):
+        return (CropMove(0.0, 0.5 if base.focus is None else base.focus),)
+    return tuple(
+        CropMove(part.start_s, 0.5 if part.layout.focus is None else part.layout.focus)
+        for part in base.parts
+        if isinstance(part.layout, CenterCrop)
+    )
 
 
 @dataclass
@@ -543,6 +577,8 @@ def plan_parts(
 
 def describe(framing: ClipFraming) -> str:
     """The parts as ``kind start-end`` text, for the log."""
+    if framing.follow is not None:
+        return f"following the people in it, {len(framing.follow.moves) - 1} moves"
     return ", ".join(
         f"{part.kind} {part.start_s:.1f}-{part.end_s:.1f}"
         + ("" if part.focus is None else f" focus={part.focus:.2f}")

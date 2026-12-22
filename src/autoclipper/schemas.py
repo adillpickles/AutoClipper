@@ -9,6 +9,7 @@ empty optional value.
 import math
 import re
 from typing import Annotated, Final, Literal, Self
+from urllib.parse import unquote
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -104,6 +105,7 @@ __all__ = [
     "is_youtube_video_id",
     "parse_channel",
     "parse_vod",
+    "parse_youtube_channel",
 ]
 
 # The API's version as `/health` reports it (§ 9.5, § 10): 1.2 adds the UI overhaul's
@@ -181,8 +183,8 @@ _YOUTUBE_SHORTS: Final = re.compile(
 YOUTUBE_VIDEO_ID: Final = re.compile(r"yt-[A-Za-z0-9_-]{11}")
 """A YouTube video's ``video_id`` (`YOUTUBE_PREFIX` and the YouTube ID)."""
 
-# api-contract.md § 9.7: channel URL or bare login (optional leading @).
-_CHANNEL_LOGIN_PATTERN: Final = re.compile(r"^@?([A-Za-z0-9][A-Za-z0-9_]{0,24})$")
+# api-contract.md § 9.7: channel URL or bare login. An `@handle` is a YouTube channel.
+_CHANNEL_LOGIN_PATTERN: Final = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_]{0,24})$")
 _CHANNEL_URL_PATTERN: Final = re.compile(
     r"^(?:https?://)?(?:www\.|m\.)?twitch\.tv/([A-Za-z0-9][A-Za-z0-9_]{0,24})"
     r"(?:/(?:videos|home|about|schedule|clips))?/?(?:[?#].*)?$",
@@ -212,6 +214,16 @@ _TWITCH_RESERVED_PATHS: Final = frozenset(
         "wallet",
     }
 )
+
+YOUTUBE_CHANNEL_PREFIX: Final = "yt:"
+"""What starts a YouTube channel's key, before its channel ID: Twitch logins and IDs never
+contain `:` (§ 3.7, § 9.7)."""
+_YOUTUBE_CHANNEL_URL: Final = re.compile(
+    r"^(?:https?://)?(?:(?:www|m)\.)?youtube\.com/([^?#]+)", re.IGNORECASE
+)
+_YOUTUBE_CHANNEL_ID: Final = re.compile(r"UC[A-Za-z0-9_-]{22}")
+# Handles and custom names aren't only ASCII, so this leaves out what can't be in one.
+_YOUTUBE_CHANNEL_NAME: Final = re.compile(r"[^\s\x00-\x1f\x7f\ufffd/\\?#@%&:;,<>\"'`]{1,100}")
 
 
 def parse_vod(text: str) -> str | None:
@@ -265,6 +277,7 @@ def parse_channel(text: str) -> str | None:
     """The normalized lowercase channel login from a Twitch channel URL or bare login (§ 9.7).
 
     Rejects VOD links, clip links, non-Twitch URLs, bare numeric IDs, and reserved Twitch routes.
+    A YouTube channel, a bare ``@handle`` included, is `parse_youtube_channel`'s.
     """
     trimmed = text.strip()
     if not trimmed:
@@ -285,6 +298,38 @@ def parse_channel(text: str) -> str | None:
         if not login.isascii() or login.isdigit() or lowered in _TWITCH_RESERVED_PATHS:
             return None
         return lowered
+    return None
+
+
+def parse_youtube_channel(text: str) -> str | None:
+    """The page of the YouTube channel `text` names (§ 9.7), or None if it doesn't name one.
+
+    ``@handle`` (in lower case), ``channel/UC…``, ``c/<name>`` or ``user/<name>``: the path after
+    ``youtube.com/``, with percent-encoding undone. `text` is a link to the channel or one of its
+    tabs, a bare ``@handle``, or the channel's ``yt:UC…`` key. A name without ``@`` or a link is a
+    Twitch login (`parse_channel`), and ``@`` before a reserved Twitch route stays refused.
+    """
+    trimmed = text.strip()
+    if trimmed.startswith(YOUTUBE_CHANNEL_PREFIX):
+        channel_id = trimmed.removeprefix(YOUTUBE_CHANNEL_PREFIX)
+        return f"channel/{channel_id}" if _YOUTUBE_CHANNEL_ID.fullmatch(channel_id) else None
+    if trimmed.startswith("@"):
+        handle = trimmed[1:]
+        if handle.lower() in _TWITCH_RESERVED_PATHS or not _YOUTUBE_CHANNEL_NAME.fullmatch(handle):
+            return None
+        return f"@{handle.lower()}"
+    match = _YOUTUBE_CHANNEL_URL.match(trimmed)
+    if match is None:
+        return None
+    first, _, rest = match.group(1).partition("/")
+    first, name = unquote(first), unquote(rest.partition("/")[0])
+    if first.startswith("@"):
+        return f"@{first[1:].lower()}" if _YOUTUBE_CHANNEL_NAME.fullmatch(first[1:]) else None
+    kind = first.lower()
+    if kind == "channel":
+        return f"channel/{name}" if _YOUTUBE_CHANNEL_ID.fullmatch(name) else None
+    if kind in ("c", "user"):
+        return f"{kind}/{name}" if _YOUTUBE_CHANNEL_NAME.fullmatch(name) else None
     return None
 
 
@@ -889,8 +934,9 @@ class PreflightReport(_Response):
 
 
 class ChannelInfo(_Response):
-    """A resolved Twitch channel (§ 9.7)."""
+    """A resolved Twitch or YouTube channel (§ 9.7)."""
 
+    platform: Literal["twitch", "youtube"] = "twitch"
     broadcaster_id: str
     login: str
     display_name: str
@@ -898,11 +944,15 @@ class ChannelInfo(_Response):
 
 
 class ChannelVod(_Response):
-    """One recent archive VOD of a channel (§ 9.7)."""
+    """One recent VOD of a Twitch channel, or one video of a YouTube channel (§ 9.7)."""
 
     video_id: str
     title: str
-    created_at: UtcDatetime
+    # YouTube's lists only say "3 weeks ago": then the date is an estimate, or null without one.
+    created_at: UtcDatetime | None
+    created_at_estimated: bool = False
+    # Whether it was a live stream; always true on Twitch.
+    was_live: bool = True
     duration_s: FiniteFloat
     thumbnail_url: str | None
     url: str
@@ -952,8 +1002,10 @@ class UpdateSettingsRequest(_Request):
     output_folder: Annotated[str, Field(max_length=4096)] | None
 
 
-type StorageGroupId = Literal["source_media", "renders", "working", "kept", "output_folder"]
-type StorageTarget = Literal["source_media", "renders", "working"]
+type StorageGroupId = Literal[
+    "source_media", "uploads", "renders", "working", "kept", "output_folder"
+]
+type StorageTarget = Literal["source_media", "uploads", "renders", "working"]
 
 
 class StorageGroup(_Response):
@@ -1133,6 +1185,18 @@ class FrameRegion(_Response):
         return cls(x=left, y=top, w=max(0.0, right - left), h=max(0.0, bottom - top))
 
 
+class CropPathPoint(_Response):
+    """One move of a clip's 9:16 crop (§ 6.7 ``crop_path``).
+
+    The crop's middle starts moving to ``x`` (0-1 of the frame's width) at ``at_s`` (VOD
+    seconds) and is there ``ease_s`` later, 0 being at once.
+    """
+
+    at_s: float
+    x: float = Field(ge=0, le=1)
+    ease_s: float = Field(ge=0)
+
+
 class Framing(_Response):
     """``GET /jobs/{job_id}/candidates/{candidate_id}/framing``: the source frame (§ 6.7).
 
@@ -1158,6 +1222,9 @@ class Framing(_Response):
     # VOD seconds and whether the facecam is the remembered one. Null when not framed that way.
     parts: tuple[FramedPart, ...] | None = None
     facecam_remembered: Literal["vod", "channel"] | None = None
+    # Where the 9:16 crop of a ``stacked`` export is over the clip, for a clip of people talking
+    # to a camera (no facecam): the first point is the clip's start. Null for any other clip.
+    crop_path: tuple[CropPathPoint, ...] | None = None
 
 
 class Filmstrip(_Response):

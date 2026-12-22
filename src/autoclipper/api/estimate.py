@@ -33,10 +33,19 @@ While the job runs, `JobEstimate` refines that plan (#262, #287):
   bound by its message count and the audio by the connection. So the stages ahead keep their
   planned length until they run. (Before #287 the clips' and chat's speed scaled the audio's
   plan, which made a busy chat add many minutes to a fast audio download.)
+- A Twitch VOD's audio downloads while its chat does (`autoclipper.ingest.vod`). So until the
+  audio stage begins, only the part of its plan that would outlast the chat counts.
 - A stage without a measurement counts down to its planned end, but a stage still running is
   assumed to need at least `MIN_LEFT_SHARE` of its planned length more, plus `OVERRUN_FACTOR`
   of any time it has run past it, so an overrunning stage makes the estimate grow without
   jumping. A projection from a measurement past its end is treated the same way.
+- A download whose reports stop has stalled (the connection is down), and time that passes then
+  is no progress: the estimate stands where it was, bar and time left, until the next report.
+  Reports are expected about every `REPORT_STEP` of the stage, so `STALL_STEPS` times that
+  without one (at least `STALL_MIN_S`) is a stall. A stall longer than the time left, and than
+  `UNKNOWN_SLACK_S`, leaves the time left unknown. Once the measured part is over there is
+  nothing to report, so nothing stalls. A YouTube video's audio is checked and converted before
+  its picture downloads; that reports nothing either, so its planned time isn't a stall.
 - Past `UNKNOWN_FACTOR` times its planned length (and at least `UNKNOWN_SLACK_S` over it), the
   estimate says it doesn't know: ``eta_s`` is None, and ``overall_fraction`` holds its last
   value. An absent estimate is better than a confident wrong one.
@@ -61,6 +70,7 @@ from autoclipper.analyze import (
 from autoclipper.api.mock import JOB_STAGES
 from autoclipper.ingest.catalog import CatalogEntry
 from autoclipper.ingest.vod import LOCAL_FILE_TOOL
+from autoclipper.ingest.youtube import AUDIO_SHARE as YOUTUBE_AUDIO_SHARE
 from autoclipper.schemas import is_youtube_video_id
 
 
@@ -135,10 +145,21 @@ UNKNOWN_FACTOR: Final = 2.0
 UNKNOWN_SLACK_S: Final = 60.0
 """... once it is also at least this many seconds over it (short stages vary a lot)."""
 
+REPORT_STEP: Final = 0.01
+"""The share of a stage that passes, at most, between two reports of a running download: the
+chat tool counts in whole percents, and the others report more often."""
+
+STALL_STEPS: Final = 3.0
+STALL_MIN_S: Final = 5.0
+"""A download has stalled after this many `REPORT_STEP` at its measured speed without a report,
+and at least this many seconds."""
+
 MAX_RUNNING_FRACTION: Final = 0.99
 """The highest overall fraction a running job reports; 1 means done."""
 
 _STAGE_NAMES: Final = tuple(name for name, _ in JOB_STAGES)
+_CHAT: Final = _STAGE_NAMES.index("downloading_chat")
+_AUDIO: Final = _STAGE_NAMES.index("downloading_audio")
 _STEP_STAGES: Final = {
     "vod_meta": "resolving_vod",
     "clips": "fetching_clips",
@@ -223,6 +244,13 @@ class _Measured:
     last: float
 
 
+def _per_unit_s(measured: _Measured, planned_s: float) -> float:
+    """Seconds the whole stage takes at the measured speed, blended with its plan."""
+    moved = max(measured.last - measured.first, 0.0)
+    measured_s = max(measured.last_at - measured.first_at, 0.0)
+    return (measured_s + PRIOR_WEIGHT * planned_s) / (moved + PRIOR_WEIGHT)
+
+
 @dataclass(slots=True)
 class JobEstimate:
     """One running job's stages as they begin, and its estimate from them.
@@ -295,10 +323,16 @@ class JobEstimate:
             return None, None
         expected = self._expected()
         current = max(self._began)
+        stalled_s = self._stalled_s(expected[current], now)
+        now -= stalled_s  # a stalled download holds the estimate where it was
         stage_left = self._stage_left(expected[current], now - self._began[current], now)
-        if stage_left is None:
+        if stage_left is None or stalled_s > max(stage_left, UNKNOWN_SLACK_S):
             fraction = self._last_fraction
             return (None if fraction is None else round(fraction, 3)), None
+        if self._audio_overlaps_chat() and current <= _CHAT:
+            chat_left = stage_left if current == _CHAT else expected[_CHAT]
+            audio_ran = now - self._began[_CHAT] if current == _CHAT else 0.0
+            expected[_AUDIO] = max(expected[_AUDIO] - audio_ran - chat_left, 0.0)
         left = stage_left + sum(expected[current + 1 :])
         elapsed = max(now - self.started, 0.0)
         total = elapsed + left
@@ -307,18 +341,44 @@ class JobEstimate:
             self._last_fraction = fraction
         return round(self._last_fraction, 3), float(round(left))
 
+    def _audio_overlaps_chat(self) -> bool:
+        """Whether the audio downloads while the chat does.
+
+        A nearly full drive still makes them run one by one; that shows once the audio's stage
+        begins.
+        """
+        return not (
+            self.local_audio
+            or self.youtube
+            or "downloading_chat" in self.cached
+            or "downloading_audio" in self.cached
+        )
+
+    def _measured_share(self) -> float:
+        """The part of the current stage its reported fraction measures (`MEASURED_SHARES`)."""
+        if self.youtube and self.current_stage == "downloading_audio":
+            return YOUTUBE_DOWNLOAD_SHARE
+        return MEASURED_SHARES.get(self.current_stage, 1.0)
+
+    def _stalled_s(self, planned_s: float, now: float) -> float:
+        """How long the current stage's download has been without a report it should have made."""
+        measured = self._measured
+        if measured is None or self._measured_share() - measured.last <= REPORT_STEP:
+            return 0.0
+        due_s = max(STALL_STEPS * REPORT_STEP * _per_unit_s(measured, planned_s), STALL_MIN_S)
+        audio_end = YOUTUBE_AUDIO_SHARE * YOUTUBE_DOWNLOAD_SHARE
+        if self.youtube and self.vod_s and abs(measured.last - audio_end) < REPORT_STEP / 10:
+            due_s += AUDIO_CHECK_PER_HOUR_S * self.vod_s / 3600.0
+        return max(now - measured.last_at - due_s, 0.0)
+
     def _stage_left(self, planned_s: float, in_stage_s: float, now: float) -> float | None:
         """Seconds left of the current stage, planned `planned_s`, running for `in_stage_s`."""
         measured = self._measured
         if measured is None:
             return time_left_s(planned_s, max(in_stage_s, 0.0))
-        moved = max(measured.last - measured.first, 0.0)
-        measured_s = max(measured.last_at - measured.first_at, 0.0)
-        per_unit_s = (measured_s + PRIOR_WEIGHT * planned_s) / (moved + PRIOR_WEIGHT)
-        share = MEASURED_SHARES.get(self.current_stage, 1.0)
-        if self.youtube and self.current_stage == "downloading_audio":
-            share = YOUTUBE_DOWNLOAD_SHARE
+        share = self._measured_share()
         # The measured part at the measured speed, the rest of the stage at the planned one.
+        per_unit_s = _per_unit_s(measured, planned_s)
         projected_s = max(share - measured.last, 0.0) * per_unit_s + (1.0 - share) * planned_s
         # Counted down from the last report, with the same floor and limit as a plan.
         return time_left_s(projected_s, max(now - measured.last_at, 0.0))
