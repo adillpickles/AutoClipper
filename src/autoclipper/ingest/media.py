@@ -18,6 +18,9 @@ VODs and audio-only formats are downloaded for features: no cookies or login are
 there is no fallback to formats with video. Video segments (#46) do ask for a video format (up
 to 1080p) and a time range, again without cookies or login.
 
+A Twitch VOD's audio comes as thousands of fragments; `TWITCH_CONCURRENT_FRAGMENTS` download at
+once and join in order, so the file is the same as one at a time (`autoclipper.ingest.hls`).
+
 yt-dlp only downloads: its own FFmpeg use (remuxing, fix-ups, FFmpeg as HLS downloader) is turned
 off, so every FFmpeg and FFprobe run goes through `autoclipper.ffmpeg`, with a timeout.
 
@@ -75,7 +78,7 @@ from autoclipper.ffmpeg import (
     run_command,
     run_subprocess,
 )
-from autoclipper.fsutil import replace_with_retry
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.chat import (
     RETRY_WITHIN_S as CHAT_RETRY_WITHIN_S,
 )
@@ -106,6 +109,11 @@ YOUTUBE_AUDIO_FORMAT_SELECTOR: Final = "bestaudio[ext=m4a]/bestaudio"
 # fragments, so retry each one with capped exponential backoff (conventions §6).
 NETWORK_RETRIES: Final = 10
 MAX_RETRY_SLEEP_S: Final = 30.0
+
+# How many of a Twitch VOD's fragments download at once. On pieces of a VOD nobody had fetched
+# lately, 1, 4, 8 and 16 at once got 5, 20, 33 and 46 fragments a second: 8 saves about 95 % of
+# the time 16 would, with half the connections to Twitch.
+TWITCH_CONCURRENT_FRAGMENTS: Final = 8
 
 # A finished download that plays for longer or shorter than the duration the source reports
 # (Twitch: whole seconds from the VOD's metadata), by more than the larger of these, is treated
@@ -178,6 +186,12 @@ NORMALIZE_TIMEOUT_S: Final = 3600.0
 
 # yt-dlp's file name (without extension) while a download is incomplete.
 _STAGING_SUFFIX: Final = ".download"
+
+# The keys in a ``.ytdl`` checkpoint's ``extra_state`` that say how many bytes of the ``.part``
+# file it covers and which fragment that was written for (`autoclipper.ingest.hls`). An earlier
+# version of the app moves the checkpoint's own fragment on but keeps these as they were.
+PART_BYTES: Final = "part_bytes"
+PART_FRAGMENT: Final = "part_fragment"
 
 # A download's progress is passed on at most this often, or when it has moved this much (#287);
 # yt-dlp calls its hooks for every chunk of every fragment.
@@ -705,7 +719,7 @@ class ProgressThrottle:
     A fraction is passed on when it has risen by `step` since the last one passed on, or
     `interval_s` has gone by; 1.0 always is. Fractions that don't rise are dropped. An exception
     `report` raises is logged once and turns reporting off: progress is a nicety, and it must
-    never fail the download it describes.
+    never fail the download it describes. Threads may share it: reports go out one at a time.
     """
 
     def __init__(
@@ -722,9 +736,14 @@ class ProgressThrottle:
         self._clock = clock
         self._last: float | None = None
         self._last_at = 0.0
+        self._lock = threading.Lock()
 
     def __call__(self, fraction: float) -> None:
         """Pass `fraction` on if it's due."""
+        with self._lock:
+            self._pass_on(fraction)
+
+    def _pass_on(self, fraction: float) -> None:
         if self._report is None or not math.isfinite(fraction):
             return
         fraction = min(max(fraction, 0.0), 1.0)
@@ -804,6 +823,8 @@ def ytdlp_options(request: DownloadRequest) -> dict[str, object]:
         "nopart": False,
         "retries": NETWORK_RETRIES,
         "fragment_retries": NETWORK_RETRIES,
+        # Made safe to stop and resume by `autoclipper.ingest.hls`.
+        "concurrent_fragment_downloads": 1 if youtube else TWITCH_CONCURRENT_FRAGMENTS,
         # Fail instead of silently leaving a gap in the audio when a fragment can't be fetched.
         "skip_unavailable_fragments": False,
         "retry_sleep_functions": {
@@ -946,8 +967,10 @@ class YtDlpDownloader:
 
 
 def _extract(request: DownloadRequest, options: dict[str, object]) -> object:
-    import yt_dlp  # Deferred: importing yt-dlp takes about a second.
+    # Deferred: importing yt-dlp takes about a second.
     from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+
+    from autoclipper.ingest.hls import HlsYoutubeDL
 
     # yt-dlp's HLS downloader checks whether FFmpeg is installed by running `ffmpeg -bsfs` and
     # `ffprobe -bsfs` (no timeout). That check ignores the `ffmpeg_location` option (a "Fixme" in
@@ -958,7 +981,7 @@ def _extract(request: DownloadRequest, options: dict[str, object]) -> object:
     # The ignore: Pyright's bundled yt-dlp stubs (typeshed, 2026.3.17) type params as a
     # TypedDict that disagrees with yt-dlp's docs and source (e.g. `retry_sleep_functions`
     # keys 'http'/'extractor', float delays; a logger needing stdout/stderr methods).
-    with yt_dlp.YoutubeDL(options) as ydl:  # pyright: ignore[reportArgumentType]
+    with HlsYoutubeDL(options) as ydl:  # pyright: ignore[reportArgumentType]
         return ydl.extract_info(request.url, download=True)
 
 
@@ -971,29 +994,56 @@ def _discard_unresumable_partials(directory: Path, stem: str) -> None:
     (``_prepare_frag_download`` in yt_dlp/downloader/fragment.py). Deleting the partial files
     makes it start clean. A plain HTTP download (which has no ``.ytdl``) then restarts instead
     of resuming; Twitch VODs are HLS.
+
+    A ``.part`` file longer than its checkpoint covers (`PART_BYTES`: the app closed before
+    writing the next one) is cut back to it, and a shorter one starts again.
+
+    Fragments that were still downloading (``<name>.part-Frag<n>.part``) are always fetched
+    again. One may hold every byte and only lack its final name; yt-dlp would ask for the rest
+    of it, and the server's "416 Range Not Satisfiable" would fail this run and every later one.
     """
     if not directory.is_dir():
         return
+    # Names first, files second: another download's files come and go in the same folder.
+    names = [path.name for path in directory.iterdir()]
     part_name = re.compile(rf"{re.escape(stem)}\.{_EXTENSION.pattern}\.part")
-    for part in directory.iterdir():
-        if not part_name.fullmatch(part.name) or part.stat().st_size == 0:
+    fragment_name = re.compile(rf"{part_name.pattern}-Frag\d+\.part")
+    for unfinished in [directory / name for name in names if fragment_name.fullmatch(name)]:
+        retry_windows_lock(lambda path=unfinished: path.unlink(missing_ok=True))
+    for part in [directory / name for name in names if part_name.fullmatch(name)]:
+        size = part.stat().st_size
+        if size == 0:
             continue
-        if not _readable_checkpoint(part.with_suffix(".ytdl")):
+        covered = _checkpoint_bytes(part.with_suffix(".ytdl"), size)
+        if covered is None or covered > size:
             log.warning("restarting download: partial file has no usable .ytdl path=%s", part)
             _delete_staging_files(directory, stem)
             return
+        if covered < size:
+            os.truncate(part, covered)
 
 
-def _readable_checkpoint(path: Path) -> bool:
+def _checkpoint_bytes(path: Path, part_size: int) -> int | None:
+    """How much of a ``.part`` file of `part_size` its checkpoint covers; None if unreadable.
+
+    All of it when the checkpoint doesn't say, or says it for another fragment (yt-dlp's own,
+    from an earlier version).
+    """
     try:
         data: object = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return None
     # The shape yt-dlp writes: {"downloader": {"current_fragment": {"index": <int>}, ...}}.
     downloader = data.get("downloader") if isinstance(data, dict) else None
     fragment = downloader.get("current_fragment") if isinstance(downloader, dict) else None
     index = fragment.get("index") if isinstance(fragment, dict) else None
-    return isinstance(index, int) and not isinstance(index, bool) and index >= 0
+    if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+        return None
+    state = downloader.get("extra_state") if isinstance(downloader, dict) else None
+    if not isinstance(state, dict) or state.get(PART_FRAGMENT) != index:
+        return part_size
+    covered = state.get(PART_BYTES)
+    return covered if isinstance(covered, int) else part_size
 
 
 def _delete_staging_files(directory: Path, stem: str) -> None:

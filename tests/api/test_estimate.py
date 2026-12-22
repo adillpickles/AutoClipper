@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, CHAT_DOWNLOAD_SHARE
+from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, CHAT_DOWNLOAD_SHARE, YOUTUBE_DOWNLOAD_SHARE
 from autoclipper.api import mock
 from autoclipper.api.estimate import (
     LOCAL_AUDIO_COST,
@@ -284,6 +284,18 @@ def test_a_fraction_that_drops_starts_the_measurement_again() -> None:
     assert eta == round(0.9 * planned + rest)
 
 
+def test_a_youtube_video_leaves_only_its_joining_after_the_downloads() -> None:
+    estimate = JobEstimate(started=0.0, vod_s=HOUR, cached=frozenset(STAGES[:3]), youtube=True)
+    estimate.stage_began("downloading_audio", 0.0)
+    estimate.stage_progress("downloading_audio", 0.0, 0.0)
+    estimate.stage_progress("downloading_audio", YOUTUBE_DOWNLOAD_SHARE, 200.0)
+
+    _, eta = estimate.estimate(200.0)
+
+    joining = (1.0 - YOUTUBE_DOWNLOAD_SHARE) * YOUTUBE_DOWNLOAD_COST.seconds(1.0)
+    assert eta == round(joining + seconds(STAGES[4:]))
+
+
 def test_the_chat_download_is_measured_up_to_its_share_of_the_stage() -> None:
     """#333: the chat stage's fraction measures the comment download; the commenter lookup and
     writing after it keep their planned length."""
@@ -461,17 +473,16 @@ def test_a_chat_download_that_fails_at_once_takes_its_planned_time_with_it() -> 
 def test_a_ranged_run_whose_chat_fails_is_estimated_within_a_third_once_the_chat_ends() -> None:
     """Recorded stage timings (synthetic numbers shaped like a review run): a 30-minute range
     of a 5.4-hour VOD. Resolving 5 s, clips 5 s, the chat failing after 28 s, the whole VOD's
-    audio in 292 s (download, then the check and conversion) and the rest 7 s: 337 s in all.
+    audio in 112 s (download, then the check and conversion) and the rest 7 s: 157 s in all.
 
     The first estimate still holds the chat's plan, since nothing tells it the chat will fail.
-    From the moment the chat ends it must be within 30 % of the time really left (the plan of
-    95 s per VOD-hour for the audio said 506 s with 297 s left), and it stays there through the
-    audio stage as the measured download speed takes over."""
+    From the moment the chat ends it must be within 30 % of the time really left, and it stays
+    there through the audio stage as the measured download speed takes over."""
     vod_hours = 5.4
     estimate = JobEstimate(
         started=0.0, vod_s=vod_hours * HOUR, range_start_s=3600.0, range_end_s=5400.0
     )
-    download_s, convert_s, rest_s = 240.0, 52.0, 7.0
+    download_s, convert_s, rest_s = 60.0, 52.0, 7.0
     estimate.stage_began("fetching_clips", 5.0)
     estimate.stage_began("downloading_chat", 10.0)
     chat_end = 38.0

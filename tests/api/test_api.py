@@ -4199,10 +4199,10 @@ def test_a_pipeline_job_estimates_its_progress_once_the_vod_length_is_known(
         (11.0, "downloading_chat"),
         (100.0, None),  # chat takes longer than expected
         (150.0, "downloading_audio"),
-        (240.0, None),
-        (300.0, "computing_features"),
-        (302.0, "ranking"),
-        (303.0, None),
+        (165.0, None),
+        (180.0, "computing_features"),
+        (182.0, "ranking"),
+        (183.0, None),
     ]
     analysis = ScriptedAnalysis(FakeMonotonic(), script)
     client = scripted_pipeline_client(make_client, tmp_path, monkeypatch, analysis)

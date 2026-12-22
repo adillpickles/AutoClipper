@@ -924,7 +924,7 @@ class ReportingYtDlp(FakeYtDlp):
 def test_a_named_baseline_skips_the_heatmap_and_reports_picture_progress(
     tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE
+    from autoclipper.analyze import YOUTUBE_DOWNLOAD_SHARE
     from autoclipper.ingest.youtube import AUDIO_SHARE
 
     def not_read(_data_dir: Path, _video_id: str) -> object:
@@ -951,7 +951,7 @@ def test_a_named_baseline_skips_the_heatmap_and_reports_picture_progress(
         (
             "downloading_audio",
             round(
-                (AUDIO_SHARE + fraction * (1.0 - AUDIO_SHARE)) * AUDIO_DOWNLOAD_SHARE,
+                (AUDIO_SHARE + fraction * (1.0 - AUDIO_SHARE)) * YOUTUBE_DOWNLOAD_SHARE,
                 4,
             ),
         )

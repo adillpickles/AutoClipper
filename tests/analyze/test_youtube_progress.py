@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, analyze_vod
+from autoclipper.analyze import YOUTUBE_DOWNLOAD_SHARE, analyze_vod
 from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ffmpeg import ffmpeg_command, run_command
 from autoclipper.ingest.media import DownloadedMedia, DownloadRequest
@@ -94,4 +94,4 @@ def test_the_download_stage_rises_and_ends_where_the_estimate_expects(
     assert download == sorted(download)
     # ... that ends with the downloads where the estimate's measured share ends: past it, the
     # estimate would count the last of the picture as already downloaded.
-    assert download[-1] == pytest.approx(AUDIO_DOWNLOAD_SHARE, abs=1e-3)
+    assert download[-1] == pytest.approx(YOUTUBE_DOWNLOAD_SHARE, abs=1e-3)

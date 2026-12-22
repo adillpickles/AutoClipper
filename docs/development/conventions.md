@@ -17,7 +17,7 @@ src/autoclipper/
 ├── logging.py            # logging setup
 ├── ffmpeg.py             # FFmpeg/FFprobe runner and media probe; every FFmpeg call goes through it
 ├── fsutil.py             # file steps that wait out a brief Windows lock (#246)
-├── ingest/               # twitch_api.py, chat.py, media.py, catalog.py
+├── ingest/               # twitch_api.py, chat.py, media.py, hls.py, catalog.py
 ├── labels/               # moments.py, windows.py, splits.py
 ├── features/             # chat.py, audio.py, video.py, registry.py
 ├── models/               # base.py (interface), baselines.py, logreg.py, gbm.py, candidates.py
