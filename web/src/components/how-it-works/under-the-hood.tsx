@@ -156,6 +156,7 @@ function rankedWith(e: Explanation): string {
     voice: "loudness alone",
     random: "random scores",
     most_replayed: "YouTube’s Most replayed data",
+    no_signals: "viewer clips alone (no chat or audio)",
   }[e.scoredFrom];
 }
 
@@ -343,6 +344,7 @@ export function UnderTheHood({
   const trained = explanation?.trainedModel ?? false;
   // A YouTube video ranked by how often viewers replayed each part (#376): no chat or loudness sum.
   const replayed = explanation?.scoredFrom === "most_replayed";
+  const noSignals = explanation?.scoredFrom === "no_signals";
   // The walk needs a sum-of-signals scorer (the fallback's kind) and its saved numbers.
   const walk =
     explanation && scoresAddUpSignals(explanation) && hasSignals(math)
@@ -383,7 +385,15 @@ export function UnderTheHood({
             score = how often viewers replayed that part of the video
           </p>
         )}
-        {!trained && !walk && !replayed && (
+        {noSignals && (
+          <p
+            className="rounded-large bg-surface-panel p-4 text-sm text-ink-primary sm:p-5"
+            data-testid="score-formula"
+          >
+            No signal scores: viewer clips were listed in stream order.
+          </p>
+        )}
+        {!trained && !walk && !replayed && !noSignals && (
           <div className="flex flex-col gap-2 rounded-large bg-surface-panel p-4 sm:p-5">
             <p
               className="font-mono text-label text-ink-primary"

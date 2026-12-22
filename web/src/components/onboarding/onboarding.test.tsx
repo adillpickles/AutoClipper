@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PREFLIGHT_CHANGED_EVENT } from "@/components/shell/use-preflight-setup";
 import { ApiRequestError } from "@/lib/api/errors";
 import type {
   Health,
@@ -176,6 +177,31 @@ describe("OnboardingLayer", () => {
     act(() => openOnboarding());
     expect(screen.getByTestId("onboarding").dataset.step).toBe("welcome");
   });
+
+  it("resets to step 1 when reopened twice in the same millisecond and notifies setup on close", async () => {
+    window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "done");
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    const changed = vi.fn();
+    window.addEventListener(PREFLIGHT_CHANGED_EVENT, changed);
+    try {
+      render(<OnboardingLayer />);
+      await act(async () => {});
+
+      act(() => openOnboarding());
+      fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+      expect(screen.getByTestId("onboarding").dataset.step).toBe("tools");
+
+      // Trigger reopen again in the exact same millisecond.
+      act(() => openOnboarding());
+      expect(screen.getByTestId("onboarding").dataset.step).toBe("welcome");
+
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+      window.removeEventListener(PREFLIGHT_CHANGED_EVENT, changed);
+    }
+  });
 });
 
 describe("Onboarding steps", () => {
@@ -320,5 +346,113 @@ describe("Onboarding steps", () => {
     await waitFor(() =>
       expect(screen.getByTestId("onboarding").dataset.step).toBe("first-clips"),
     );
+  });
+
+  it("moves focus to the new step heading when advancing and going back", async () => {
+    render(<Onboarding onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+    const toolsHeading = await screen.findByRole("heading", {
+      name: "Get the free tools",
+    });
+    expect(document.activeElement).toBe(toolsHeading);
+
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    const twitchHeading = screen.getByRole("heading", {
+      name: "Connect Twitch",
+    });
+    expect(document.activeElement).toBe(twitchHeading);
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    const clipsHeading = screen.getByRole("heading", {
+      name: "Make your first clips",
+    });
+    expect(document.activeElement).toBe(clipsHeading);
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { name: "Connect Twitch" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { name: "Get the free tools" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { name: "Welcome to AutoClipper" }),
+    );
+  });
+
+  it("shows a YouTube runtime row when deno is missing and hides it when deno is ready", async () => {
+    state.getPreflight.mockResolvedValue(
+      report(
+        check("ffmpeg", "ok"),
+        check("twitch_downloader", "ok"),
+        check("deno", "warn"),
+      ),
+    );
+    const first = render(<Onboarding onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Get the free tools" }),
+    ).toBeTruthy();
+    expect(screen.getByText("YouTube links")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download tools" })).toBeTruthy();
+    first.unmount();
+
+    state.getPreflight.mockResolvedValue(
+      report(
+        check("ffmpeg", "ok"),
+        check("twitch_downloader", "ok"),
+        check("deno", "ok"),
+      ),
+    );
+    render(<Onboarding onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Your tools are ready" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("YouTube links")).toBeNull();
+  });
+
+  it("shows the fix note when a configured tool path is broken", async () => {
+    state.getPreflight.mockResolvedValue(
+      report(
+        {
+          ...check("ffmpeg", "fail"),
+          source: "config",
+          fix: "Update AUTOCLIPPER_FFMPEG_PATH in .env.",
+        },
+        check("twitch_downloader", "ok"),
+      ),
+    );
+    render(<Onboarding onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+
+    expect(
+      await screen.findByText("Update AUTOCLIPPER_FFMPEG_PATH in .env."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download tools" })).toBeNull();
+  });
+
+  it("shows an error and Try again when tool download fails to start", async () => {
+    state.startToolSetup.mockRejectedValue(
+      new ApiRequestError(500, {
+        code: "internal_error",
+        message: "Couldn't reach GitHub.",
+        details: null,
+      }),
+    );
+    render(<Onboarding onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Get started" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Download tools" }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't reach GitHub.",
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 });

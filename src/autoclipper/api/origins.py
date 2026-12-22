@@ -16,15 +16,16 @@ _JSON_TYPE: Final = "application/json; charset=utf-8"
 
 
 class OriginCheck:
-    """An allowlist of browser origins; empty allows every origin."""
+    """An allowlist of browser origins; an empty allowlist rejects every present Origin."""
 
     def __init__(self, allowed_origins: Sequence[str]) -> None:
-        self._allowed = frozenset(_normalize(o) for o in allowed_origins if o)
+        allowed = (_normalize(o) for o in allowed_origins)
+        self._allowed = frozenset(origin for origin in allowed if origin)
 
     def allows(self, request: Request) -> bool:
         """Whether `request` has no ``Origin`` header or an allowed one."""
         origin = request.headers.get("origin")
-        return origin is None or not self._allowed or _normalize(origin) in self._allowed
+        return origin is None or _normalize(origin) in self._allowed
 
 
 def _normalize(origin: str) -> str:

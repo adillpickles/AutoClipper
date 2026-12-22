@@ -80,7 +80,9 @@ function WarningsButton({ notes }: { notes: readonly ResultsNote[] }) {
         {notes.map((note) => (
           <li key={note.key} className="flex items-start gap-2">
             <WarningIcon className="mt-0.5 size-3.5 shrink-0 text-status-warning" />
-            <span className="text-pretty">{sentence(note.message)}</span>
+            <span className="min-w-0 text-pretty break-words">
+              {sentence(note.message)}
+            </span>
           </li>
         ))}
       </ul>
@@ -101,18 +103,27 @@ export function ResultsToolbar({
     ? { kind: "none" }
     : { kind: "ready", durationS: highlightsReadyS },
   onOpenHighlights,
+  rankedBy,
+  withChat = false,
   rankedByModel = false,
   ratingFollowsRank = false,
 }: {
   jobId: string;
   view: ResultsView;
   onViewChange: (view: ResultsView) => void;
-  /** Clips on screen (the top 10, or fewer). 0 hides the view toggle. */
+  /** Clips on screen (the job's clip count, or fewer). 0 hides the view toggle. */
   shown: number;
   ready: number;
   /** Clips still on their way (queued or rendering): "Rendering" shows while there are any. */
   rendering: number;
   notes: readonly ResultsNote[];
+  /**
+   * What ranked a YouTube video's clips: `most_replayed`, or without that data `chat_loudness`
+   * (a live replay with chat) or `loudness`.
+   */
+  rankedBy?: "most_replayed" | "chat_loudness" | "loudness";
+  /** The YouTube video came with live chat, which counts in the moments' scores. */
+  withChat?: boolean;
   /** The trained model ranked the result (`scorer.kind` `trained_model`, #47). */
   rankedByModel?: boolean;
   /**
@@ -181,14 +192,28 @@ export function ResultsToolbar({
                   Best first, from #1.
                 </span>
                 <span>
-                  {rankedByModel
-                    ? "A model trained on the moments viewers clip rates every moment from how chat and audio moved, so it works on a stream nobody has clipped yet."
-                    : "The rank comes from how much chat and audio spiked, with greetings, goodbyes and silent stretches weighed down, so it works on a stream nobody has clipped yet."}
+                  {rankedBy === "most_replayed"
+                    ? "The rank comes from YouTube's Most replayed data: the parts viewers went back to the most come first."
+                    : rankedBy === "chat_loudness"
+                      ? "YouTube has no Most replayed data for this video, so the moments where chat and audio spiked most come first."
+                      : rankedBy === "loudness"
+                        ? "YouTube has no Most replayed data for this video, so its loudest moments come first."
+                        : rankedByModel
+                          ? "A model trained on the moments viewers clip rates every moment from how chat and audio moved, so it works on a stream nobody has clipped yet."
+                          : "The rank comes from how much chat and audio spiked, with greetings, goodbyes and silent stretches weighed down, so it works on a stream nobody has clipped yet."}
                 </span>
                 <span>
-                  {ratingFollowsRank
-                    ? "The ring is the model's overall rating (0–100): 100 is this stream's strongest moment, so it follows the rank. The letters describe the chat, audio and viewer clips signals on their own."
-                    : "The ring is the moment's score (0–100): how strongly chat, audio and viewer clips stood out. Viewer clips count in the score but not the rank, so a lower clip can score higher."}
+                  {rankedBy === "most_replayed"
+                    ? withChat
+                      ? "The ring is the moment's score (0–100): how much it was replayed, how busy chat was and how loud it got."
+                      : "The ring is the moment's score (0–100): how much it was replayed and how loud it got."
+                    : rankedBy === "chat_loudness"
+                      ? "The ring is the moment's score (0–100): how strongly chat and audio stood out."
+                      : rankedBy === "loudness"
+                        ? "The ring is the moment's score (0–100): how loud it got."
+                        : ratingFollowsRank
+                          ? "The ring is the model's overall rating (0–100): 100 is this stream's strongest moment, so it follows the rank. The letters describe the chat, audio and viewer clips signals on their own."
+                          : "The ring is the moment's score (0–100): how strongly chat, audio and viewer clips stood out. Viewer clips count in the score but not the rank, so a lower clip can score higher."}
                 </span>
               </span>
             </InfoTip>

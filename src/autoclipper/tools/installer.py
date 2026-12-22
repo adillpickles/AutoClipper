@@ -28,6 +28,7 @@ from typing import Final, Literal
 
 import httpx
 
+from autoclipper.disk_space import check_free_space
 from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.tools.discovery import managed_bin_dir
 from autoclipper.tools.manifest import (
@@ -47,6 +48,7 @@ MANIFEST_FILENAME: Final = "manifest.json"
 MANIFEST_SCHEMA_VERSION: Final = "1"
 _DOWNLOAD_CHUNK_BYTES: Final = 256 * 1024  # 256 KiB
 _MAX_ARCHIVE_BYTES: Final = 512 * 1024 * 1024  # 512 MiB upper bound on any single download
+_DEFAULT_ARTIFACT_BYTES_ESTIMATE: Final = 200 * 1024 * 1024  # archive with no known size
 _HTTP_TIMEOUT: Final = httpx.Timeout(connect=30.0, read=60.0, write=30.0, pool=30.0)
 
 type InstallStage = Literal[
@@ -124,6 +126,22 @@ class ToolInstallOutcome:
 def manifest_path(tools_dir: Path) -> Path:
     """Return the path to the managed tools manifest file inside ``tools_dir``."""
     return tools_dir / MANIFEST_FILENAME
+
+
+def install_space_estimate(spec: ToolSpec) -> int:
+    """Estimated bytes `spec` needs while installing: each archive and its extracted copies."""
+    archives = sum(
+        artifact.size_bytes if artifact.size_bytes is not None else _DEFAULT_ARTIFACT_BYTES_ESTIMATE
+        for artifact in spec.artifacts
+    )
+    return 2 * archives
+
+
+def _labels_phrase(labels: Sequence[str]) -> str:
+    """``a``, ``a and b`` or ``a, b and c``."""
+    if len(labels) <= 1:
+        return "".join(labels)
+    return f"{', '.join(labels[:-1])} and {labels[-1]}"
 
 
 def _sha256_file(path: Path) -> str:
@@ -534,6 +552,10 @@ def install_tool(
 
     Returns:
         A `ToolInstallOutcome` indicating whether the tool was installed or already up to date.
+
+    Raises:
+        InsufficientDiskSpaceError: The managed tools folder's drive hasn't room for the
+            archives and extracted binaries plus a safety margin; nothing is downloaded.
     """
     if on_progress is not None:
         on_progress(
@@ -578,6 +600,7 @@ def install_tool(
         raise ToolInstallError(
             f"Managed tools bin path {bin_dir} is not a directory. Remove the conflicting file."
         )
+    check_free_space(tools_dir, install_space_estimate(spec), what=f"install {spec.label}")
     tmp_root = tools_dir / ".tmp"
     try:
         bin_dir.mkdir(parents=True, exist_ok=True)
@@ -745,6 +768,16 @@ def install_tools(
 
     target_platform = detect_platform() if platform is None else platform
     specs = [get_tool_spec(tool, target_platform) for tool in unique_tools]
+    manifest = _load_manifest(tools_dir)
+    pending = [
+        spec for spec in specs if force or _is_already_installed(spec, tools_dir, manifest) is None
+    ]
+    if pending:
+        check_free_space(
+            tools_dir,
+            sum(install_space_estimate(spec) for spec in pending),
+            what=f"install {_labels_phrase([spec.label for spec in pending])}",
+        )
 
     outcomes: list[ToolInstallOutcome] = []
     for spec in specs:

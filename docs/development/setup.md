@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current Python and frontend setup. Tested on Windows 11 in PowerShell and Git Bash; CI runs Python on Ubuntu/Windows and frontend checks on Ubuntu. macOS is not yet tested. Background: [tooling](../decisions/0002-language-and-tooling.md). |
-| **Last updated** | 2026-12-07 |
+| **Last updated** | 2026-12-21 |
 
 ## Prerequisites
 
@@ -226,7 +226,7 @@ An untracked `.env` is convenient for local development. A shared worker or host
 - An empty value (`TWITCH_CLIENT_ID=`) means unset. The Twitch credentials and the chat hash salt are only needed by the commands that use them; those stop with an error naming the missing variable.
 - Relative paths in `AUTOCLIPPER_DATA_DIR` and `AUTOCLIPPER_ARTIFACTS_DIR`, and their defaults `./data` and `./artifacts`, are relative to the directory you run from. Use an absolute path to share one data folder between worktrees. `~` means your home directory.
 - **Windows paths:** write them without quotes, even with spaces (`AUTOCLIPPER_DATA_DIR=D:\AutoClipper Data`), or with forward slashes. A network share works either way: `\\server\share\data` unquoted, or `//server/share/data`. Inside quotes python-dotenv decodes backslash escapes: in double quotes `"C:\new"` would contain a newline, and in single or double quotes `\\server` becomes `\server`, a folder on the current drive. AutoClipper rejects both instead of using them, and on Windows rejects any path that starts with a slash or backslash but has no drive letter.
-- `AUTOCLIPPER_CORS_ORIGINS` lists the browser origins allowed to call `autoclipper serve` (comma-separated; default the local Next.js dev server on port 3000).
+- `AUTOCLIPPER_CORS_ORIGINS` lists the browser origins allowed to call `autoclipper serve` (comma-separated; default the local Next.js dev server on port 3000). An empty or whitespace value uses the default, and a value with no origins (such as `,`) is an invalid setting instead of allowing every origin.
 - `AUTOCLIPPER_DESKTOP_SESSION_TOKEN` enables authentication for `autoclipper serve` on loopback. The Windows launcher generates it and passes it through the backend process environment. Leave it blank in `.env` for normal development.
 - `AUTOCLIPPER_EXPORT_REGION` picks the part of the source frame vertical clips show, as `x,y,width,height` fractions of the frame (for example `0.25,0,0.5,1`), cropped to 9:16 around its center. Empty means a center crop.
 - `AUTOCLIPPER_EXPORT_FACECAM_REGION` sets the default facecam rectangle (`x,y,width,height` fractions of the frame) for `--layout stacked` (#68) and `--layout screenshare` (#260); a per-clip `--facecam-crop` wins over it. It takes precedence over facecam detection (#191); per-channel presets in `configs/channels.yaml` are the fallback when no facecam is detected. Detection uses `opencv-python-headless`, which has no wheel for Intel Macs on macOS 13 or older or for Windows on ARM (uv would have to build it from source there); if OpenCV is missing at run time detection is skipped (preset or center crop) instead of failing the export.
@@ -249,11 +249,22 @@ By default `autoclipper serve` jobs and a plain `autoclipper analyze <vod>` rank
 - `AUTOCLIPPER_MODEL_DOWNLOAD` (default `true`): `false` never downloads, so only a cached or `AUTOCLIPPER_MODEL_DIR` bundle is used (the tests set this).
 - **Explicit choices are strict:** `analyze --scorer NAME` and `analyze --model RUN` use exactly that scorer, never the app's model and never a fallback; a run that can't load fails with its error.
 - **Check which ranked a result:** its `scorer` field reads `{"kind": "trained_model", "name": "lightgbm_5seed", "run_id": "lightgbm-v1"}` for the model and `{"kind": "heuristic", "name": "chat_loudness", ...}` after a fallback. `analyze` prints the name in its `analyzed ... scorer=` log line.
-- **Rebuilding the bundle** needs the frozen dataset v1 and a clean checkout: `uv run python scripts/build_app_model.py --data-dir <frozen data root>` writes `artifacts/app-model/lightgbm-v1.zip` and prints its SHA-256. The same commit and data give the same bytes; the bundle records its commit (`build.json`), so to reproduce the pinned `lightgbm-v1` check out that commit (`91d84df`). A new bundle means a new release tag and model ID and a new pinned checksum.
+- **Rebuilding the bundle** needs the frozen dataset v1 and a clean checkout: `uv run python scripts/build_app_model.py --data-dir <frozen data root>` writes `artifacts/app-model/lightgbm-v1.zip` and prints its SHA-256. The same commit and data give the same bytes; the bundle records its commit (`build.json`). The pinned `lightgbm-v1` was built at `91d84df`, a pre-squash commit that is not on `main`; the mainline commit that merged that work is `9eb8b1fe` (#383). Building there records `9eb8b1fe` instead, so the ZIP will not match the pinned checksum. A new bundle means a new release tag and model ID and a new pinned checksum.
 
 ### The AI helper
 
 The optional AI helper (#385) is **off by default** and needs no `.env` setting: turn it on in the app's **Settings → AI helper** with your own DeepSeek API key (from the DeepSeek platform's API keys page). **Test key** checks the key by listing DeepSeek's models, which costs nothing; **Save and turn on** saves it and switches the helper on for new analyses. Each analysis then sends the text of its top 10 clips (chat messages and any cached transcript, never audio or video) in at most 2 requests and waits at most 35 s; DeepSeek bills those requests to your account. The key is saved only in `ai-helper.json` next to the library database (`<artifacts dir>/` with `autoclipper serve`, the app's data folder in the downloaded app); delete that file, or press **Remove key**, to forget it. What exactly is sent: [data handling § 2](../data/data-governance.md#2-chat). If a call fails, the results show the usual reasons and say why.
+
+### Storage and cleanup
+
+The app's **Settings → Storage** shows disk use in plain groups and frees space safely ([API contract § 9.13](../architecture/api-contract.md#913-storage-and-cleanup)):
+
+- **Downloaded videos and audio** — `data/raw/audio`, `data/raw/video` and `data/interim/audio`; deletes all of them or one video at a time. Analysis results, processed tables, transcripts and uploads stay. Twitch clip exports and highlights videos download the segments they need again; a YouTube video's downloaded copy needs a re-analyze to download again before exporting. Cached previews keep playing.
+- **Rendered clips and highlights** — files under `artifacts/exports` and `artifacts/highlights`; copies in your set output folder are never deleted. The analyses stay, so clips and highlights can be rendered again.
+- **Working files and caches** — previews, filmstrips, transcripts, facecam memory/detections, caption caches, model caches and the mock sample; they rebuild or download when needed.
+- **Kept** — analysis results, uploads, the library database, profiles, settings, the AI helper key, CLI-trained models/reports/features and processed data are never deleted here; neither are your output folder, `.env` Twitch keys or installed tools.
+
+Cleanup refuses while a job, clip render, copy or media fetch is active (per-video cleanup only checks that video), never follows symlinks or junctions, never deletes folders themselves (only empty folders left under cleaned roots) and reports any files it couldn't remove.
 
 ## Twitch credentials
 
@@ -287,6 +298,41 @@ Code that pseudonymizes gets the salt with `get_settings().require_chat_hash_sal
 - `.gitattributes` enforces LF except Windows `.bat`, `.cmd` and `.ps1` scripts (CRLF). Match `.editorconfig`; do not reset/re-checkout unrelated work to fix a warning.
 - Long paths: `git config --global core.longpaths true` if you hit path-length errors.
 - Make sure `ffmpeg` and `TwitchDownloaderCLI` are on `PATH` in the shell your editor uses.
+
+## Disk space
+
+A development install is about **2 GB** before any VODs (measured Dec 2026): `.venv` ~0.95 GiB, `web/node_modules` ~0.5 GiB, `web/.next` ~0.55 GiB. `data/` and `artifacts/` have no cap: a normalized WAV is ~115 MiB per VOD-hour, uploads and YouTube downloads can be gigabytes, and every export stays until deleted. One working checkout held 22 GiB of `data/` and 5 GiB of `artifacts/`. Delete what you no longer need, or point `AUTOCLIPPER_DATA_DIR` / `AUTOCLIPPER_ARTIFACTS_DIR` at another folder or drive.
+
+Caches outside the checkout are shared by all your projects (sizes measured on one PC, Dec 2026):
+
+| Cache | Size seen | Safe to reclaim |
+|---|---:|---|
+| uv cache | ~5 GiB (AutoClipper's locked packages ~255 MiB) | mostly hardlinks into installed packages (including the Windows app's `runtime/uv-cache`), so deleting it frees almost nothing (~1 MiB measured) and only makes later installs download again; leave the app's `runtime/uv-cache` alone |
+| npm cache | ~8.6 GiB | `npm cache clean --force` (next `npm ci` downloads again) |
+| pytest temp (`%TEMP%\pytest-of-<user>`, `${TMPDIR:-/tmp}/pytest-of-<user>`) | ~1.3–1.9 GiB (mostly WAVs) | delete `pytest-*` folders older than a day when no tests are running |
+| Hugging Face models (`%USERPROFILE%\.cache\huggingface\hub`, `~/.cache/huggingface/hub`) | ~1.1 GiB | delete unused `models--Systran--faster-whisper-<model>` folders; the default `base` model (~141 MiB) downloads again when captions need it |
+| Playwright browsers (`%LOCALAPPDATA%\ms-playwright`, `~/Library/Caches/ms-playwright`) | ~743 MiB | remove if you don't run web e2e; reinstall with `npx playwright install chromium` in `web/` |
+
+**Windows (PowerShell):**
+
+```powershell
+npm cache clean --force
+Get-ChildItem "$env:TEMP\pytest-of-$env:USERNAME" -Directory -ErrorAction SilentlyContinue |
+  Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Recurse -Force
+Remove-Item -Recurse -ErrorAction SilentlyContinue "$env:USERPROFILE\.cache\huggingface\hub\models--Systran--faster-whisper-base.en"
+Remove-Item -Recurse -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\ms-playwright"
+```
+
+**macOS:**
+
+```bash
+npm cache clean --force
+find "${TMPDIR:-/tmp}/pytest-of-$(whoami)" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec rm -rf {} + 2>/dev/null
+rm -rf ~/.cache/huggingface/hub/models--Systran--faster-whisper-base.en
+rm -rf ~/Library/Caches/ms-playwright
+```
+
+Only delete Hugging Face model folders you don't use; `base` is the default model (`base.en` is an example of an unused one). Don't remove pytest temp folders while tests are running.
 
 ## AI agent setup
 

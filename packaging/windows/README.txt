@@ -19,9 +19,12 @@ AutoClipper needs a free Twitch app's keys to read streams:
    application (OAuth Redirect URL: http://localhost, Category: Analytics
    Tool, Client Type: Confidential).
 2. Copy its Client ID and a new Client Secret.
-3. Open %LOCALAPPDATA%\AutoClipper\.env in Notepad and paste them after
-   TWITCH_CLIENT_ID= and TWITCH_CLIENT_SECRET=.
-4. Save, then close and reopen AutoClipper.
+3. In AutoClipper, open Settings > Twitch keys, paste the Client ID and
+   Secret, and click Save and check. They are checked with Twitch and used
+   at once (the welcome screen offers the same step on first launch).
+
+Advanced: you can instead put them in %LOCALAPPDATA%\AutoClipper\.env after
+TWITCH_CLIENT_ID= and TWITCH_CLIENT_SECRET=, then restart AutoClipper.
 
 Keep the secret private.
 

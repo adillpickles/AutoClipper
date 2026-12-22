@@ -10,8 +10,8 @@ captioning, caption styles and caption options (colours and placement) as clip e
 #261, #305). The result is one H.264/AAC MP4, written atomically.
 
 `resolve_segments` applies § 7.1 to a saved `AnalysisResult`: the explicit segments, or the
-top `count` candidates' own bounds, ordered chronologically (stream order) or by rank. The
-API's highlights endpoints (#72) will resolve the same way.
+top `count` candidates' own bounds, ordered chronologically (stream order), by rank, or as
+given (`custom`). The API's highlights endpoints (#72) will resolve the same way.
 
 Every FFmpeg call goes through `autoclipper.ffmpeg`, and each segment is cut on the timeline
 analysis uses (`autoclipper.export.timeline`), like every export.
@@ -19,23 +19,32 @@ analysis uses (`autoclipper.export.timeline`), like every export.
 
 import contextlib
 import logging
+import math
 import os
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Literal
 
 from autoclipper.analysis import AnalysisResult
 from autoclipper.config import get_settings
+from autoclipper.disk_space import (
+    MARGIN_BYTES,
+    check_free_space,
+    free_bytes,
+    same_filesystem,
+)
 from autoclipper.export.captions import (
     DEFAULT_CAPTION_STYLE,
     CaptionOptions,
     CaptionStyle,
     Transcriber,
+    Word,
     ass_subtitles,
     caption_lines_for,
     caption_style_named,
+    group_words,
     subtitles_filter,
     transcriber_for,
 )
@@ -78,8 +87,9 @@ from autoclipper.ffmpeg import (
 
 log = logging.getLogger(__name__)
 
-type Order = Literal["chronological", "rank"]
-"""How the segments appear in the video (api-contract.md § 7.1)."""
+type Order = Literal["chronological", "rank", "custom"]
+"""How the segments appear in the video (api-contract.md § 7.1): stream order, best first, or
+as the explicit segments were given."""
 
 type Stage = Literal["obtaining_media", "transcribing", "rendering"]
 """The highlights pipeline's stages, as the API reports them (api-contract.md § 7.3)."""
@@ -100,9 +110,17 @@ MAX_TOTAL_DURATION_S: Final = 900.0
 FADE_S: Final = 0.5
 """The fade through black between segments: 0.25 s out, then 0.25 s in, adding no time."""
 
+DEFAULT_CAPTION_CENTER_Y: Final = round(HIGHLIGHTS_HEIGHT * 0.9)
+"""Where unplaced highlights captions sit: centred 90 % down the 1080 px frame, near the
+bottom, unlike the vertical clips' taller bottom margin. An explicit placement or
+``placement_y`` takes its place."""
+
 # Joining is a stream copy, so it needs far less time per output second than encoding.
 CONCAT_TIMEOUT_BASE_S: Final = 120.0
 CONCAT_TIMEOUT_PER_OUTPUT_S: Final = 2.0
+
+# Free-space estimate before rendering: 1920x1080 H.264/AAC at up to about 8 Mbit/s.
+HIGHLIGHTS_BYTES_PER_S_ESTIMATE: Final = 1_000_000
 
 
 class InvalidHighlightsBoundsError(ExportError, ValueError):
@@ -124,12 +142,16 @@ class Segment:
 
     When `source` is set, this segment is cut (and captioned) from that file instead of
     `HighlightsRequest.source`, with `start_s`/`end_s` in that file's timeline.
+
+    `caption_words` are the words to caption this segment with instead of transcribing,
+    timed from the segment's start (0 s = `start_s`); None transcribes.
     """
 
     candidate_id: str
     start_s: float
     end_s: float
     source: Path | None = None
+    caption_words: tuple[Word, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,28 +212,45 @@ class HighlightsResult:
 def resolve_segments(
     result: AnalysisResult,
     *,
-    count: int,
+    count: int | None,
     segments: Sequence[Segment] | None,
     order: Order,
 ) -> list[Segment]:
     """§ 7.1's segments: explicit ones, or the top candidates', then ordered.
 
     The explicit `segments` are validated against the result (each candidate must exist);
-    None means the top `count` candidates' own bounds.
+    None means the top `count` candidates' own bounds, or the result's resolved `clip_count`
+    (10 for results saved before it existed) when `count` is None. With `count` None, moments
+    that would take the video past 15 minutes are skipped (lowest ranked first) as in the
+    automatic highlights path.
 
     Ordering: `chronological` by ``start_s``, then ``end_s``, then the candidate's rank;
-    `rank` by the candidate's rank, then ``start_s``. Segments may overlap or repeat a
-    candidate; each is rendered as given.
+    `rank` by the candidate's rank, then ``start_s``; `custom` keeps the supplied order.
+    Segments may overlap or repeat a candidate; each is rendered as given.
 
     Raises:
         InvalidHighlightsBoundsError: `segments` is None and the result has no candidates.
         ValueError: An explicit segment's ``candidate_id`` isn't in the result.
     """
     if segments is None:
-        chosen = [
-            Segment(candidate.candidate_id, candidate.start_s, candidate.end_s)
-            for candidate in result.candidates[:count]
-        ]
+        limit = count if count is not None else (result.clip_count or 10)
+        top = result.candidates[:limit]
+        if count is None:
+            # The implicit default is capped like the automatic highlights path: skip moments
+            # that would take the video past 15 minutes, lowest ranked first.
+            chosen: list[Segment] = []
+            total_s = 0.0
+            for candidate in top:
+                duration_s = candidate.end_s - candidate.start_s
+                if total_s + duration_s > MAX_TOTAL_DURATION_S:
+                    continue
+                total_s += duration_s
+                chosen.append(Segment(candidate.candidate_id, candidate.start_s, candidate.end_s))
+        else:
+            chosen = [
+                Segment(candidate.candidate_id, candidate.start_s, candidate.end_s)
+                for candidate in top
+            ]
         if not chosen:
             raise InvalidHighlightsBoundsError(
                 "this analysis has no candidates to make a highlights video from",
@@ -230,7 +269,9 @@ def resolve_segments(
             if segment.candidate_id not in known:
                 raise ValueError(f"no candidate {segment.candidate_id} in the analysis result")
     ranks = {candidate.candidate_id: candidate.rank for candidate in result.candidates}
-    if order == "rank":
+    if order == "custom":
+        ordered = list(chosen)
+    elif order == "rank":
         # § 7.1: rank, then start_s. Python's sort is stable, so equal keys keep the
         # supplied order.
         ordered = sorted(chosen, key=lambda s: (ranks[s.candidate_id], s.start_s))
@@ -277,6 +318,16 @@ def resolve_segments(
     return ordered
 
 
+def _same_file(source: Path, output: Path) -> bool:
+    """Whether `source` and `output` are one file, even under another letter case."""
+    if source.exists() and output.exists():
+        try:
+            return os.path.samefile(source, output)  # noqa: PTH121 - task-specified identity check
+        except OSError:
+            pass
+    return os.path.normcase(os.path.realpath(source)) == os.path.normcase(os.path.realpath(output))
+
+
 def render_highlights(
     request: HighlightsRequest,
     *,
@@ -308,6 +359,8 @@ def render_highlights(
         InvalidHighlightsBoundsError: No segments, a segment longer than
             `MAX_SEGMENT_DURATION_S`, a total longer than `MAX_TOTAL_DURATION_S`, or a
             segment the media doesn't cover.
+        InsufficientDiskSpaceError: The drive holding `request.output` or the temporary
+            folder hasn't room for the pieces and the joined video.
         CaptioningError: Captions were asked for and failed (nothing is written).
         ExportError, FFmpegError: As raised by the per-segment encode or the join.
 
@@ -322,12 +375,21 @@ def render_highlights(
     for source in sources:
         if not source.is_file():
             raise FileNotFoundError(f"video file not found: {source}")
-        if output.resolve() == source.resolve():
+        if _same_file(source, output):
             # Overwriting the source with the highlights would destroy the VOD (the clip
             # exporter guards the same way, `UnsupportedSourceError`).
             raise UnsupportedSourceError(f"the output path is the source file: {output}")
     if output.exists() and not request.overwrite:
         raise FileExistsError(f"highlights output already exists (pass overwrite): {output}")
+    total_s = sum(segment.end_s - segment.start_s for segment in request.segments)
+    estimate = math.ceil(max(total_s, 0.0) * HIGHLIGHTS_BYTES_PER_S_ESTIMATE)
+    temp_dir = Path(tempfile.gettempdir())
+    if _same_free_pool(output.parent, temp_dir):
+        # Pieces and final share one drive's free space: both exist together during the join.
+        check_free_space(output.parent, 2 * estimate, what="render the highlights video")
+    else:
+        check_free_space(output.parent, estimate, what="render the highlights video")
+        check_free_space(temp_dir, estimate, what="render the highlights video")
 
     def report(stage: Stage) -> None:
         if on_stage is not None:
@@ -347,7 +409,9 @@ def render_highlights(
     report("obtaining_media")
     if request.captions:
         report("transcribing")
-        if transcriber is None:
+        if transcriber is None and any(
+            segment.caption_words is None for segment in request.segments
+        ):
             transcriber = transcriber_for(get_settings().whisper_model)
     with tempfile.TemporaryDirectory(prefix="autoclipper-highlights-") as work_name:
         work = Path(work_name)
@@ -399,6 +463,17 @@ def render_highlights(
 # --- Pieces -------------------------------------------------------------------------------------
 
 
+def _same_free_pool(output_dir: Path, temp_dir: Path) -> bool:
+    """Whether pieces and final draw from the same drive's free space (same device and reading)."""
+    if not same_filesystem(output_dir, temp_dir):
+        return False
+    output_free = free_bytes(output_dir)
+    temp_free = free_bytes(temp_dir)
+    if output_free is None or temp_free is None:
+        return False
+    return abs(output_free - temp_free) <= max(MARGIN_BYTES, 0.05 * max(output_free, temp_free))
+
+
 def _check_bounds(segments: Sequence[Segment]) -> None:
     """§ 7.1's bounds: at least one segment, each within the per-segment maximum."""
     if not segments:
@@ -439,15 +514,17 @@ def _check_bounds(segments: Sequence[Segment]) -> None:
 
 def _letterbox_plan(video: VideoStream) -> ReframePlan:
     """The whole source frame, scaled to fit a 1920x1080 frame and letterboxed with black."""
-    scale = min(HIGHLIGHTS_WIDTH / video.width, HIGHLIGHTS_HEIGHT / video.height)
-    width = min(HIGHLIGHTS_WIDTH, max(2, _even(round(video.width * scale))))
-    height = min(HIGHLIGHTS_HEIGHT, max(2, _even(round(video.height * scale))))
+    frame_width = _even(video.width)
+    frame_height = _even(video.height)
+    scale = min(HIGHLIGHTS_WIDTH / frame_width, HIGHLIGHTS_HEIGHT / frame_height)
+    width = min(HIGHLIGHTS_WIDTH, max(2, _even(round(frame_width * scale))))
+    height = min(HIGHLIGHTS_HEIGHT, max(2, _even(round(frame_height * scale))))
     return ReframePlan(
-        crop=PixelRect(0, 0, _even(video.width), _even(video.height)),
+        crop=PixelRect(0, 0, frame_width, frame_height),
         scaled_width=width,
         scaled_height=height,
-        pad_x=_even((HIGHLIGHTS_WIDTH - width) // 2),
-        pad_y=_even((HIGHLIGHTS_HEIGHT - height) // 2),
+        pad_x=_even_pad((HIGHLIGHTS_WIDTH - width) // 2),
+        pad_y=_even_pad((HIGHLIGHTS_HEIGHT - height) // 2),
         output_width=HIGHLIGHTS_WIDTH,
         output_height=HIGHLIGHTS_HEIGHT,
     )
@@ -586,26 +663,44 @@ def _render_segment(
         video_filters: list[str] = []
         audio_filters: list[str] = []
         if request.captions:
-            assert transcriber is not None
             # The captions read the source on the corrected timeline, like the cut itself,
             # so the words land where the segment's picture shows them. They are burned in
             # BEFORE the fades, so a caption that spans a join fades out with the picture
             # instead of staying bright over the black transition. A segment without audio
             # has no speech to caption, like the clip captioner.
-            lines = caption_lines_for(
-                source,
-                actual,
-                transcriber,
-                work_dir,
-                has_audio=audio is not None,
-                runner=runner,
-            )
+            if segment.caption_words is not None:
+                shift = actual.start_s - segment.start_s
+                words = (
+                    []
+                    if audio is None
+                    else [
+                        Word(w.text, w.start_s - shift, w.end_s - shift)
+                        for w in segment.caption_words
+                        if 0.0 <= w.start_s - shift < actual.duration_s
+                    ]
+                )
+                lines = [
+                    replace(line, end_s=min(line.end_s, actual.duration_s))
+                    for line in group_words(words)
+                ]
+                log.info("highlights captions reused segment=%d words=%d", index, len(words))
+            else:
+                assert transcriber is not None
+                lines = caption_lines_for(
+                    source,
+                    actual,
+                    transcriber,
+                    work_dir,
+                    has_audio=audio is not None,
+                    runner=runner,
+                )
             ass = work_dir / f"captions-{index:03d}.ass"
             ass.write_text(
                 ass_subtitles(
                     lines,
                     play_res=(HIGHLIGHTS_WIDTH, HIGHLIGHTS_HEIGHT),
                     style=request.caption_style,
+                    center_y=DEFAULT_CAPTION_CENTER_Y,
                     options=request.caption_options,
                 ),
                 encoding="utf-8",
@@ -773,7 +868,13 @@ def _even(value: int) -> int:
     return max(2, value - (value % 2))
 
 
+def _even_pad(value: int) -> int:
+    """The largest even pad offset at or below `value`, keeping zero for an exact fit."""
+    return max(0, value - (value % 2))
+
+
 __all__ = [
+    "DEFAULT_CAPTION_CENTER_Y",
     "FADE_S",
     "HIGHLIGHTS_HEIGHT",
     "HIGHLIGHTS_WIDTH",

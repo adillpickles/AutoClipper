@@ -68,6 +68,11 @@ namespace AutoClipper.Launcher
         private bool _fullScreen;
         private bool _maximizedBeforeFullScreen;
 
+        protected override bool ShowWithoutActivation
+        {
+            get { return LauncherLogic.Quiet || base.ShowWithoutActivation; }
+        }
+
         public AppWindow(
             string url,
             string userDataDir,
@@ -91,6 +96,12 @@ namespace AutoClipper.Launcher
                 Icon = icon;
             }
             KeyPreview = false;
+            if (LauncherLogic.Quiet)
+            {
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                Location = new Point(-32000, -32000);
+            }
             PlaceWindow();
 
             _webView = new WebView2();
@@ -387,6 +398,10 @@ namespace AutoClipper.Launcher
         /// </remarks>
         private void PlaceWindow()
         {
+            if (LauncherLogic.Quiet)
+            {
+                return;
+            }
             Win32.MonitorArea primary;
             Win32.MonitorArea[] monitors = Win32.Monitors(out primary);
             MinimumSize = AppWindowLogic.ScaleToScreen(AppWindowLogic.MinimumSize, primary.Dpi, primary.WorkArea);

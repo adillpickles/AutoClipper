@@ -104,17 +104,14 @@ test("opening the sample offers the tour, and each action step waits for the act
     ).toBe(true);
   }
 
-  // Each action gets a calm moment: the next card's frame shows at once, its text a moment later.
+  // Each action gets a calm moment: the card stays on the step just done with its pause fill,
+  // then moves on to Why.
   await results.openClip(2).click();
   await expect(page).toHaveURL(/[?&]clip=c004/);
-  await expect(sample.tour).toBeHidden();
-  await expect(sample.tourSkeleton).toHaveAttribute(
-    "data-walkthrough-step",
-    "why",
-  );
-  await expect(sample.tour).toBeVisible();
-  await expect(sample.tourSkeleton).toHaveCount(0);
+  await expect(sample.tourPause).toBeVisible();
+  await expect(sample.tourStep("open-first")).toBeVisible();
   await expect(sample.tourStep("why")).toBeVisible();
+  await expect(sample.tourPause).toHaveCount(0);
   await expect(sample.tour).toContainText(/rank order/i);
   await expect(results.clipDialog.first()).toContainText(/chat/i);
 
@@ -159,18 +156,11 @@ test("opening the sample offers the tour, and each action step waits for the act
   await expect
     .poll(() => tourVideo.evaluate((el: HTMLVideoElement) => el.currentTime))
     .toBeGreaterThan(startedAt + 0.2);
-  // While the clip plays, the player stays lit (the page around it dims); the next card's frame
-  // waits where it will show, with nothing to read or press yet.
-  await expect(sample.tour).toBeHidden();
+  // While the clip plays, the player stays lit (the page around it dims) and the Play it card
+  // stays up with its pause fill; no next card shows until the fill is full.
+  await expect(sample.tourStep("play")).toBeVisible();
+  await expect(sample.tourPause).toBeVisible();
   await expect(sample.tourSpotlight).toHaveCount(1);
-  await expect(sample.tourSkeleton).toHaveAttribute(
-    "data-walkthrough-step",
-    "open-editor",
-  );
-  // Measured once its short rise-in is over.
-  await page.waitForTimeout(500);
-  await expect(sample.tourSkeleton).toHaveCount(1);
-  const frame = await sample.tourSkeleton.boundingBox();
   const player = await results.clipDialog
     .first()
     .locator('[data-tour="clip-player"]')
@@ -190,11 +180,7 @@ test("opening the sample offers the tour, and each action step waits for the act
   expect(watched).toBeGreaterThan(1_900);
   expect(watched).toBeLessThan(3_600);
   await expect(sample.tourStep("open-editor")).toBeVisible();
-  // The text came into the frame where it waited: the card didn't move.
-  const shownCard = await sample.tour.boundingBox();
-  expect(Math.abs(shownCard!.x - frame!.x)).toBeLessThan(2);
-  expect(Math.abs(shownCard!.y - frame!.y)).toBeLessThan(2);
-  expect(Math.abs(shownCard!.height - frame!.height)).toBeLessThan(2);
+  await expect(sample.tourPause).toHaveCount(0);
   await expect(sample.tourNext).toBeDisabled();
 
   // The editor opens from its own button.
@@ -429,11 +415,11 @@ test("List and Timeline views, Back from Why, and reload suspension on Library w
   await row.getByRole("button", { name: /^open clip 2$/i }).click();
   await expect(sample.tourStep("why")).toBeVisible();
   // The tour opened the clip in place (no history entry); closing it takes the tour back to its
-  // first step.
+  // first step. By keyboard: on a phone the tour card sits over the pop-up's Close button.
   await results.clipDialog
     .first()
     .getByRole("button", { name: /^close$/i })
-    .click();
+    .press("Enter");
   await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
   await expect(sample.tourStep("open-first")).toBeVisible();
 

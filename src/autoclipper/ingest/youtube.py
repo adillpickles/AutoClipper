@@ -19,7 +19,7 @@ yt-dlp; there is no Twitch API call, chat replay or viewer-clip snapshot for a Y
   into ``raw/video/<key>/full.mp4`` (`video_path_key`: YouTube IDs are case-sensitive). The
   server reads it like a video file the user gave (previews, exports, highlights), so no part
   of the video is downloaded again. The drive's free space is checked before the download and
-  before the join (`NotEnoughSpaceError`).
+  before the join (`InsufficientDiskSpaceError`).
 - **Paths**: every file named after a YouTube video uses its `video_path_key`, never the raw
   ID, so two IDs that differ only in case never share a file on Windows or macOS.
 
@@ -37,7 +37,6 @@ import json
 import logging
 import math
 import re
-import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -46,11 +45,19 @@ from typing import Final, Literal
 
 import polars as pl
 
+from autoclipper.disk_space import (
+    MARGIN_BYTES,
+    InsufficientDiskSpaceError,
+    check_free_space,
+    free_bytes,
+)
 from autoclipper.export.seek import covered_span, probe_media_and_times, probe_stream_ends
 from autoclipper.ffmpeg import (
     FFmpegError,
     FFmpegExitError,
+    FFmpegNotFoundError,
     FFmpegOutputError,
+    FFmpegTimeoutError,
     Runner,
     ffmpeg_command,
     run_command,
@@ -96,13 +103,6 @@ VIDEO_BYTES_PER_S_ESTIMATE: Final = 600_000
 """Bytes per second of video assumed before the picture is downloaded (about 4.8 Mbit/s, YouTube's
 1080p H.264 at 30 fps), to check the drive has room for it and for the joined copy."""
 
-FREE_SPACE_MARGIN_BYTES: Final = 256 * 1024 * 1024
-"""Room left on the drive after the download and the join, for everything else."""
-
-NO_SPACE_PREFIX: Final = "no space: "
-"""Starts the catalog error of a video step stopped by a full drive: analyze reports the rest of
-the error, which says how much room it needs, as ``upstream_unavailable`` (try again later)."""
-
 CURVE_RECHECK_AFTER: Final = timedelta(hours=1)
 """How long a saved "no Most replayed curve" answer is trusted: YouTube adds the curve once a
 video has enough views, so an analysis after this asks again (the media is kept)."""
@@ -118,10 +118,17 @@ _UNSUPPORTED_LIVE: Final = frozenset({"is_live", "is_upcoming", "post_live"})
 # yt-dlp's wording (2026.11.23, yt_dlp/extractor/youtube/_video.py) for a video it can't get.
 _UNAVAILABLE: Final = re.compile(
     r"video unavailable|private video|video is private|has been removed|"
-    r"no longer available|does not exist|not available in your country|"
+    r"no longer available|does not exist|available in your country|"
+    r"not available from your location|recording is not available|"
     r"members[- ]only|join this channel|sign in to confirm your age|age[- ]restricted|"
     r"inappropriate for some users",
     re.IGNORECASE,
+)
+# YouTube's "Video unavailable" heading over a temporary refusal: a session asking for too many
+# videos (yt-dlp adds the rate-limit advice) or a captcha. Checked before `_UNAVAILABLE`, so the
+# video isn't recorded as gone for good.
+_TEMPORARY: Final = re.compile(
+    r"isn.t available, try again later|rate-limited|captcha", re.IGNORECASE
 )
 # A premiere or a scheduled stream that hasn't started: not analyzable yet, but it will be.
 _UPCOMING: Final = re.compile(
@@ -268,6 +275,13 @@ def _lookup_error(exc: BaseException) -> YouTubeLookupError:
             "failed",
             "YouTube asked to confirm this isn't a bot, so the video couldn't be read. Try "
             "again later.",
+            detail=text,
+        )
+    if _TEMPORARY.search(text):
+        return YouTubeLookupError(
+            "failed",
+            "YouTube is limiting requests from this computer for now (up to an hour), so the "
+            "video couldn't be read. Try again later.",
             detail=text,
         )
     if _UPCOMING.search(text):
@@ -571,51 +585,8 @@ def youtube_video_path(data_dir: Path, video_id: str) -> Path:
     return raw_video_dir(data_dir) / video_path_key(video_id) / "full.mp4"
 
 
-class NotEnoughSpaceError(Exception):
-    """The drive holding the data folder hasn't room for the video and its joined copy.
-
-    Attributes:
-        needed_bytes: About how much room the download and join need, or None when the drive
-            filled up while they ran.
-        free_bytes: Free bytes on the drive.
-        message: A plain sentence for the user with the sizes, no path.
-    """
-
-    def __init__(self, needed_bytes: int | None, free_bytes: int) -> None:
-        self.needed_bytes = needed_bytes
-        self.free_bytes = free_bytes
-        if needed_bytes is None:
-            self.message = (
-                "There isn't enough free disk space to download this video: the drive filled up "
-                f"while it downloaded and has {_gigabytes(free_bytes)} free. Free some space and "
-                "try again."
-            )
-        else:
-            self.message = (
-                f"There isn't enough free disk space to download this video: it needs about "
-                f"{_gigabytes(needed_bytes)} and the drive has {_gigabytes(free_bytes)} free. "
-                "Free some space and try again."
-            )
-        super().__init__(self.message)
-
-
-def _gigabytes(n: int) -> str:
-    return f"{max(n, 0) / 1024**3:.1f} GB"
-
-
-def free_bytes(directory: Path) -> int:
-    """Free bytes on the drive holding `directory` (or its nearest existing parent)."""
-    for candidate in (directory, *directory.parents):
-        if candidate.exists():
-            return shutil.disk_usage(candidate).free
-    return shutil.disk_usage(Path.cwd()).free
-
-
 def _require_space(directory: Path, needed_bytes: int) -> None:
-    free = free_bytes(directory)
-    needed = needed_bytes + FREE_SPACE_MARGIN_BYTES
-    if free < needed:
-        raise NotEnoughSpaceError(needed, free)
+    check_free_space(directory, needed_bytes, what="download this video")
 
 
 # ENOSPC, and Windows' ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
@@ -694,6 +665,8 @@ def _picture_problem(path: Path, expected_s: float | None, runner: Runner | None
     """Why a downloaded picture can't be joined (unreadable, no video, cut short), or None."""
     try:
         video_s, _ = _covered_s(path, runner)
+    except (FFmpegNotFoundError, FFmpegTimeoutError):
+        raise  # the check didn't run, so it says nothing about the file: keep it
     except (FFmpegError, OSError) as exc:
         return f"the downloaded picture can't be read: {exc}"
     return _short_problem("the downloaded picture", video_s, expected_s)
@@ -711,6 +684,8 @@ def _joined_problems(
     """What's wrong with a joined file's picture side and with its audio side (None: fine)."""
     try:
         video_s, audio_s = _covered_s(path, runner)
+    except (FFmpegNotFoundError, FFmpegTimeoutError):
+        raise
     except (FFmpegError, OSError) as exc:
         return f"the joined file can't be read: {exc}", None
     return (
@@ -756,8 +731,8 @@ def download_youtube_video(
             on YouTube's servers is a network error, tried again, not a missing video).
         DownloadIntegrityError: The picture or the joined file is unreadable, lacks a stream or
             is short; the bad file is deleted.
-        NotEnoughSpaceError: The drive hasn't room for the download and its joined copy (an
-            estimate from the length for a picture still to download, the real sizes before
+        InsufficientDiskSpaceError: The drive hasn't room for the download and its joined copy
+            (an estimate from the length for a picture still to download, the real sizes before
             joining), or it filled up while they ran.
         FFmpegError: FFmpeg couldn't run.
     """
@@ -806,7 +781,15 @@ def download_youtube_video(
             media = download(request)
         except Exception as exc:  # every downloader failure becomes a typed error
             if _disk_full(exc):
-                raise NotEnoughSpaceError(None, free_bytes(directory)) from exc
+                estimate = (
+                    0 if duration_s is None else 2 * int(duration_s * VIDEO_BYTES_PER_S_ESTIMATE)
+                )
+                free = free_bytes(directory)
+                raise InsufficientDiskSpaceError(
+                    what="download this video",
+                    needed_bytes=estimate + MARGIN_BYTES,
+                    free_bytes=0 if free is None else free,
+                ) from exc
             raise classify_download_error(exc, video_id, media_gone_is_unavailable=False) from exc
         problem = _picture_problem(media.path, expected, runner)
         if problem is not None:
@@ -816,7 +799,8 @@ def download_youtube_video(
 
     partial = directory / "full.part.mp4"
     # The real sizes: the picture is here, only the joined copy is still to write.
-    _require_space(directory, staged.stat().st_size + audio_file.stat().st_size)
+    join_bytes = staged.stat().st_size + audio_file.stat().st_size
+    _require_space(directory, join_bytes)
     timeout_s = MERGE_TIMEOUT_BASE_S + MERGE_TIMEOUT_PER_S * (expected or 3600.0)
     try:
         run_command(
@@ -838,7 +822,12 @@ def download_youtube_video(
     except (FFmpegExitError, FFmpegOutputError, OSError) as exc:
         partial.unlink(missing_ok=True)
         if _disk_full(exc):  # the picture is fine: kept for the next try
-            raise NotEnoughSpaceError(None, free_bytes(directory)) from exc
+            free = free_bytes(directory)
+            raise InsufficientDiskSpaceError(
+                what="download this video",
+                needed_bytes=join_bytes + MARGIN_BYTES,
+                free_bytes=0 if free is None else free,
+            ) from exc
         if isinstance(exc, OSError):
             raise
         _evict(directory, stem)  # FFmpeg can't join this picture: download it again
@@ -856,18 +845,15 @@ def download_youtube_video(
 __all__ = [
     "AUDIO_SHARE",
     "CURVE_RECHECK_AFTER",
-    "NO_SPACE_PREFIX",
     "UNSUPPORTED_PREFIX",
     "VIDEO_FORMAT_SELECTOR",
     "HeatmapPoint",
     "InfoFetcher",
-    "NotEnoughSpaceError",
     "YouTubeLookupError",
     "YouTubeVideo",
     "curve_recheck_due",
     "download_youtube_video",
     "fetch_youtube_video",
-    "free_bytes",
     "heatmap_covers",
     "heatmap_window_scores",
     "parse_heatmap",

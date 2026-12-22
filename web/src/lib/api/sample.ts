@@ -10,8 +10,9 @@
 import type { ApiClient } from "@/lib/api/client";
 import { ApiRequestError } from "@/lib/api/errors";
 import {
+  channelFilter,
+  channelKeyer,
   jobChannels,
-  matchesChannel,
   MAX_JOBS_PER_CHANNEL,
 } from "@/lib/api/job-channels";
 import type {
@@ -31,6 +32,8 @@ import type {
   ListJobChannelsParams,
   ListJobsParams,
   ProfileSettings,
+  StorageCleanupResult,
+  StorageUsage,
   VodInfo,
 } from "@/lib/api/types";
 import { CAPTION_STYLES } from "@/lib/api/types";
@@ -113,16 +116,19 @@ export function setSampleRendersUnchanged(on: boolean): void {
  */
 function normalizeSampleResult(result: AnalysisResult): AnalysisResult {
   const ordered = [...result.candidates].sort((a, b) => a.rank - b.rank);
-  if (ordered.every((candidate, index) => candidate.rank === index + 1)) {
+  const normalized = ordered.map((candidate, index) =>
+    candidate.rank === index + 1
+      ? candidate
+      : { ...candidate, rank: index + 1 },
+  );
+  if (
+    normalized.every(
+      (candidate, index) => candidate === result.candidates[index],
+    )
+  ) {
     return result;
   }
-  return {
-    ...result,
-    candidates: ordered.map((candidate, index) => ({
-      ...candidate,
-      rank: index + 1,
-    })),
-  };
+  return { ...result, candidates: normalized };
 }
 
 /** Choose the tour clip for `doc`: explicit curation, else first clip with speech, else first. */
@@ -210,6 +216,10 @@ function resolveSummary(summary: JobSummary, base: string): JobSummary {
     thumbnail_url: sampleUrl(base, summary.thumbnail_url),
     profile_image_url: sampleUrl(base, summary.profile_image_url ?? null),
     exports: summary.exports.map((render) => ({
+      ...render,
+      download_url: sampleUrl(base, render.download_url),
+    })),
+    highlights: (summary.highlights ?? []).map((render) => ({
       ...render,
       download_url: sampleUrl(base, render.download_url),
     })),
@@ -310,6 +320,7 @@ export function sliceTimeline(
   const start = Math.max(timeline.start_s, params?.start_s ?? timeline.start_s);
   const end = Math.min(timeline.end_s, params?.end_s ?? timeline.end_s);
   if (!(end > start) || timeline.step_s <= 0) return timeline;
+  if (start === timeline.start_s && end === timeline.end_s) return timeline;
   const from = Math.max(
     0,
     Math.round((start - timeline.start_s) / timeline.step_s),
@@ -318,7 +329,6 @@ export function sliceTimeline(
     from,
     Math.round((end - timeline.start_s) / timeline.step_s),
   );
-  if (from === 0 && to >= (timeline.waveform?.length ?? 0)) return timeline;
   return {
     ...timeline,
     start_s: timeline.start_s + from * timeline.step_s,
@@ -333,7 +343,19 @@ const PROFILES_KEY = "autoclipper.sample.profiles";
 function storedProfiles(): ProfileSettings {
   try {
     const raw = window.localStorage.getItem(PROFILES_KEY);
-    if (raw) return JSON.parse(raw) as ProfileSettings;
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const settings = parsed as Partial<ProfileSettings>;
+        if (
+          Array.isArray(settings.profiles) &&
+          settings.profiles.length > 0 &&
+          typeof settings.default_profile_id === "string"
+        ) {
+          return settings as ProfileSettings;
+        }
+      }
+    }
   } catch {
     // No storage (a private window) or a bad value: the built-ins.
   }
@@ -376,7 +398,15 @@ export function createSampleClient(
         },
       );
     }
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new ApiRequestError(503, {
+        code: "sample_unavailable",
+        message: "The sample analyses aren't available right now.",
+        details: null,
+      });
+    }
   };
 
   let indexData: Promise<SampleIndex> | null = null;
@@ -515,10 +545,12 @@ export function createSampleClient(
   ): Promise<JobSummary[]> {
     const query = params?.q?.trim().toLowerCase() ?? "";
     const channel = params?.channel?.trim() ?? "";
-    return (await summaries()).filter(
+    const all = await summaries();
+    const inChannel = channel === "" ? null : channelFilter(all, channel);
+    return all.filter(
       (s) =>
         (params?.state === undefined || s.state === params.state) &&
-        (channel === "" || matchesChannel(s, channel)) &&
+        (inChannel === null || inChannel(s)) &&
         (query === "" ||
           [
             s.title,
@@ -564,6 +596,12 @@ export function createSampleClient(
       return { output_folder: null, last_copy: null };
     },
     async updateSettings() {
+      return blocked("settings");
+    },
+    async getStorage(): Promise<StorageUsage> {
+      return blocked("settings");
+    },
+    async cleanupStorage(): Promise<StorageCleanupResult> {
       return blocked("settings");
     },
     async saveTwitchKeys() {
@@ -653,6 +691,7 @@ export function createSampleClient(
         jobChannels(
           rows,
           Math.min(MAX_JOBS_PER_CHANNEL, params?.jobs_per_channel ?? 0),
+          channelKeyer(await summaries()),
         ),
       );
     },

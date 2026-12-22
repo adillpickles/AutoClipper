@@ -6,6 +6,7 @@ import pytest
 
 from autoclipper.eval.bootstrap import bootstrap_mean
 from autoclipper.eval.metrics import (
+    TOP_K,
     Candidate,
     Moment,
     hit_rate_at_k,
@@ -73,6 +74,25 @@ def test_score_ties_rank_the_earlier_start_then_the_smaller_id_first() -> None:
     candidates = [c("b", 50.0, 60.0, 1.0), c("a", 50.0, 60.0, 1.0), c("z", 10.0, 20.0, 1.0)]
 
     assert [x.candidate_id for x in rank_candidates(candidates)] == ["z", "a", "b"]
+
+
+def test_metrics_default_k_is_10_independent_of_the_app_clip_count() -> None:
+    """Evaluation measures top-10 metrics even as the app's clip count changes (5-20)."""
+    from autoclipper.clip_count import AUTO_CLIP_COUNT_MAX, AUTO_CLIP_COUNT_MIN, auto_clip_count
+
+    assert TOP_K == 10
+    assert auto_clip_count(15 * 60.0) == AUTO_CLIP_COUNT_MIN == 5
+    assert auto_clip_count(10 * 3600.0) == AUTO_CLIP_COUNT_MAX == 20
+    # With 12 candidates (more than the old fixed 10), the default still scores the top 10.
+    moments = [m(f"v:m{i}", 1000.0 * i, 1000.0 * i + 30) for i in range(12)]
+    candidates = [c(f"miss{i}", 500.0 + 1000 * i, 520.0 + 1000 * i, 20.0 - i) for i in range(10)]
+    candidates += [
+        c("hit11", 10_000.0, 10_030.0, 9.0),
+        c("hit12", 11_000.0, 11_030.0, 8.0),
+    ]
+    assert hit_rate_at_k(candidates, moments) == 0.0
+    # The 11th-ranked hit only counts with an explicit k > 10.
+    assert hit_rate_at_k(candidates, moments, k=12) == pytest.approx(1 / 6)
 
 
 def test_hit_rate_uses_only_the_top_10_by_score() -> None:

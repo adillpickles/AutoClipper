@@ -237,6 +237,28 @@ function Cover({ info }: { info: VodInfo }) {
   );
 }
 
+/** An analysis of this VOD is waiting or running: open its progress instead of starting one. */
+function AnalyzingNow({ jobId }: { jobId: string }) {
+  return (
+    <div
+      data-testid="analyzing-now"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 border-l-2 border-accent py-1 pl-3"
+    >
+      <p className="flex items-center gap-1.5 text-sm font-medium text-ink-primary">
+        <ClockIcon className="size-4 text-ink-secondary" />
+        Already being analyzed
+      </p>
+      <ButtonLink
+        href={`/jobs/${encodeURIComponent(jobId)}/results`}
+        variant="secondary"
+        size="sm"
+      >
+        See progress
+      </ButtonLink>
+    </div>
+  );
+}
+
 /** "Analyzed before": open those results, or start a new analysis of the VOD. */
 function AnalyzedBefore({
   jobId,
@@ -631,6 +653,9 @@ export function SetupView() {
             </div>
 
             <div className="flex min-w-0 flex-col gap-6">
+              {info.active_job_id && (
+                <AnalyzingNow jobId={info.active_job_id} />
+              )}
               {info.existing_job_id && (
                 <AnalyzedBefore
                   jobId={info.existing_job_id}
@@ -713,6 +738,7 @@ export function SetupView() {
 
               <Customise
                 draft={current}
+                durationS={info.duration_s}
                 capabilities={capabilities}
                 onChange={setDraft}
               />

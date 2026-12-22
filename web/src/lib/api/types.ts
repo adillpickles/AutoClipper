@@ -109,6 +109,12 @@ export interface CaptionOptions {
    */
   highlight_color: string | null;
   placement: CaptionPlacement | null;
+  /**
+   * The vertical centre of the caption block as a share of the frame's height from the top
+   * (0–1); null (or absent, from an older server) keeps the style's own height. Used only when
+   * `placement` is null. Set by dragging the caption in the highlights dialog's preview.
+   */
+  placement_y?: number | null;
 }
 
 /** What a request may send: any field left out is null. */
@@ -145,6 +151,8 @@ export interface JobOptions {
   range_start_s: number | null;
   range_end_s: number | null;
   clip_length: ClipLength;
+  /** The requested clip count (§ 3.1); null is automatic. Missing on older servers. */
+  clip_count?: number | null;
   outputs: JobOutputs;
   layout: OpenLayout | null;
   caption_style: OpenCaptionStyle | null;
@@ -163,6 +171,8 @@ export interface CreateJobRequest {
   range_start_s?: number | null;
   range_end_s?: number | null;
   clip_length?: ClipLength;
+  /** The requested clip count (1-20); omitted or null is automatic. */
+  clip_count?: number | null;
   outputs?: Partial<JobOutputs>;
   /** What the automatic exports use (#259); null is the server's default. */
   layout?: Layout | null;
@@ -508,6 +518,8 @@ export interface AnalysisResult {
   vod: VodSummary;
   scorer: ScorerInfo;
   n_viewer_clips_total: number | null;
+  /** The resolved number of clips the analysis shows and renders (1-20); missing on older results. */
+  clip_count?: number;
   warnings: AnalysisWarning[];
   candidates: Candidate[];
   // Pipeline counts for the progress screen (#188); omitted when unknown.
@@ -649,11 +661,18 @@ export interface HighlightsSegment {
   end_s: number;
 }
 
+/**
+ * How a highlights video's segments are ordered (§ 7.1): stream order, best first, or
+ * `custom` — the order the `segments` are sent in.
+ */
+export type HighlightsOrder = "chronological" | "rank" | "custom";
+
 export interface CreateHighlightsRequest {
   job_id: string;
   segments?: HighlightsSegment[] | null;
-  count?: number;
-  order?: "chronological" | "rank";
+  /** Top candidates to include (1-20); omitted or null means the job's clip count (10 for older results). */
+  count?: number | null;
+  order?: HighlightsOrder;
   captions?: boolean;
   caption_style?: CaptionStyle | null;
   /** Caption colours and placement (#302); null is the style's own look. */
@@ -665,7 +684,7 @@ export interface HighlightsVideo {
   job_id: string;
   video_id: string;
   segments: HighlightsSegment[];
-  order: "chronological" | "rank";
+  order: HighlightsOrder;
   captions: boolean;
   state: State;
   progress: Progress | null;
@@ -717,6 +736,47 @@ export interface AppSettings {
 
 export interface UpdateSettingsRequest {
   output_folder: string | null;
+}
+
+/** Storage groups and cleanup (contract § 9.13). */
+export type StorageGroupId =
+  "source_media" | "renders" | "working" | "kept" | "output_folder";
+
+export interface StorageGroup {
+  id: StorageGroupId;
+  bytes: number;
+  deletable: boolean;
+}
+
+export interface StorageVod {
+  video_id: string;
+  title: string | null;
+  channel: string | null;
+  bytes: number;
+  in_use: boolean;
+}
+
+export interface StorageUsage {
+  groups: StorageGroup[];
+  vods: StorageVod[];
+  free_bytes: number | null;
+  busy: boolean;
+}
+
+export type StorageTarget = "source_media" | "renders" | "working";
+
+export interface StorageCleanupRequest {
+  target: StorageTarget;
+  video_id?: string | null;
+}
+
+export interface StorageCleanupResult {
+  target: StorageTarget;
+  video_id: string | null;
+  freed_bytes: number;
+  deleted_files: number;
+  failed_files: number;
+  usage: StorageUsage;
 }
 
 /** `PUT /settings/twitch` (§ 9.12): the Twitch app's keys to check and save. */

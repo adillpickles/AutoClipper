@@ -124,7 +124,7 @@ describe("SetupView", () => {
         .getAttribute("aria-expanded"),
     ).toBe("false");
     expect(screen.getByTestId("customise-summary").textContent).toBe(
-      "Split facecam, Classic captions, 20–45s clips",
+      "5 clips, 20–45s, Split facecam, Classic captions",
     );
   });
 
@@ -174,7 +174,7 @@ describe("SetupView", () => {
     );
     fireEvent.click(within(colours).getByRole("radio", { name: "Top" }));
     expect(screen.getByTestId("customise-summary").textContent).toMatch(
-      /^(Gameplay|Full frame), Karaoke captions, 60–90s clips$/,
+      /^5 clips, 60–90s, (Gameplay|Full frame), Karaoke captions$/,
     );
 
     fireEvent.click(findMoments());
@@ -186,6 +186,7 @@ describe("SetupView", () => {
       range_start_s: 10,
       range_end_s: 300,
       clip_length: "long",
+      clip_count: null,
       outputs: { clips: true, highlights: false },
       layout: "fit",
       caption_style: "karaoke",
@@ -194,9 +195,47 @@ describe("SetupView", () => {
         stroke_color: null,
         highlight_color: null,
         placement: "top",
+        placement_y: null,
       },
       captions: true,
     });
+  });
+
+  it("shows the automatic clip count and lets the user choose one", async () => {
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    const customise = openCustomise();
+    const input = within(customise).getByRole("spinbutton", {
+      name: "Number of clips",
+    }) as HTMLInputElement;
+    const auto = within(customise).getByRole("button", { name: "Auto" });
+    expect(input.value).toBe("5");
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(
+      within(customise).getByRole("button", { name: "More clips" }),
+    );
+    expect(input.value).toBe("6");
+    expect(auto.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("customise-summary").textContent).toContain(
+      "6 clips",
+    );
+
+    fireEvent.click(auto);
+    expect(input.value).toBe("5");
+    expect(auto.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.change(input, { target: { value: "12" } });
+    expect(input.value).toBe("12");
+    expect(screen.getByTestId("customise-summary").textContent).toContain(
+      "12 clips",
+    );
+    fireEvent.click(findMoments());
+    await waitFor(() => expect(state.push).toHaveBeenCalled());
+    const target = state.push.mock.calls[0][0] as string;
+    const jobId = /^\/jobs\/([^/]+)\/results$/.exec(target)?.[1] ?? "";
+    const job = await state.client!.getJob(jobId);
+    expect(job.options?.clip_count).toBe(12);
   });
 
   it("opens the results when the same analysis is already done, and offers them up front", async () => {
@@ -620,7 +659,7 @@ describe("SetupView", () => {
     const customise = openCustomise();
     fireEvent.click(within(customise).getByRole("radio", { name: "60–90s" }));
     expect(screen.getByTestId("customise-summary").textContent).toContain(
-      "60–90s clips",
+      "60–90s",
     );
 
     // Next hides the page behind the job's page, then shows it again on Back (#184).
@@ -647,7 +686,7 @@ describe("SetupView", () => {
         .getAttribute("aria-valuenow"),
     ).toBe("60");
     expect(screen.getByTestId("customise-summary").textContent).toContain(
-      "60–90s clips",
+      "60–90s",
     );
   });
 

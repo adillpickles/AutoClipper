@@ -517,17 +517,34 @@ def assemble_standalone_web(web_project_dir: Path, target_web_dir: Path) -> None
         shutil.rmtree(target_web_dir)
 
     # symlinks=False dereferences any Windows junction points so the bundle is fully relocatable.
-    shutil.copytree(standalone_dir, target_web_dir, symlinks=False)
+    # Source maps hold full sources and are only a debugging aid: leave them out of every tree.
+    ignore_source_maps = shutil.ignore_patterns("*.map")
+    shutil.copytree(
+        standalone_dir,
+        target_web_dir,
+        symlinks=False,
+        ignore=ignore_source_maps,
+    )
 
     static_src = web_project_dir / ".next" / "static"
     if static_src.is_dir():
         shutil.copytree(
-            static_src, target_web_dir / ".next" / "static", symlinks=False, dirs_exist_ok=True
+            static_src,
+            target_web_dir / ".next" / "static",
+            symlinks=False,
+            dirs_exist_ok=True,
+            ignore=ignore_source_maps,
         )
 
     public_src = web_project_dir / "public"
     if public_src.is_dir():
-        shutil.copytree(public_src, target_web_dir / "public", symlinks=False, dirs_exist_ok=True)
+        shutil.copytree(
+            public_src,
+            target_web_dir / "public",
+            symlinks=False,
+            dirs_exist_ok=True,
+            ignore=ignore_source_maps,
+        )
 
 
 def build_standalone_web(repo: Path, work_dir: Path, target_web_dir: Path) -> None:
@@ -859,9 +876,10 @@ def build_windows_installer(
         else:
             build_standalone_web(repo, work_dir, target_web_dir)
 
-        compile_launcher(repo, work_dir, staging_dir, csc_path=csc_path)
+        launcher = compile_launcher(repo, work_dir, staging_dir, csc_path=csc_path)
         webview2 = stage_webview2_sdk(staging_dir, cache_dir=effective_cache, nupkg=webview2_nupkg)
-        compile_window_host(repo, work_dir, staging_dir, webview2, csc_path=csc_path)
+        # The window shares LauncherLogic with the launcher that loads it.
+        compile_window_host(repo, work_dir, staging_dir, [*webview2, launcher], csc_path=csc_path)
         return compile_installer(
             repo,
             normalized,

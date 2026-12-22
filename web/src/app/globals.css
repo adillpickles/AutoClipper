@@ -301,7 +301,9 @@
   /* The guided tour's dim and card fading in after it stepped aside (calm, not sluggish). */
   --animate-tour-dim-in: scrim-in 450ms ease-out both;
   --animate-tour-card-in: rise-in 300ms var(--ease-out) both;
-  /* The tour card's text fading in over its skeleton once the moment after an action ends. */
+  /* The guided tour's calm pause fill at the bottom of the card after an action, and the next
+     card's text fading in once it fills. */
+  --animate-tour-pause: tour-pause 900ms linear both;
   --animate-tour-text-in: scrim-in 250ms ease-out both;
 
   /* The guided tour's ring while it waits for the visitor to act: a soft accent halo. */
@@ -312,6 +314,16 @@
     }
     50% {
       box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 0%, transparent);
+    }
+  }
+  /* The guided tour's calm pause after an action: the card's bottom bar fills left to right
+     (still under reduced motion). */
+  @keyframes tour-pause {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
     }
   }
   @keyframes rise-in {

@@ -237,6 +237,161 @@ describe("CaptionOptionsControl", () => {
     ).toMatch(/newer AutoClipper server/);
     expect(screen.queryByRole("radiogroup", { name: "Text" })).toBeNull();
   });
+
+  it("puts the highlights preview's default caption near the bottom", () => {
+    render(
+      <CaptionOptionsControl
+        style="classic"
+        value={null}
+        onChange={() => {}}
+        layout={null}
+      />,
+    );
+    const sample = screen
+      .getByTestId("caption-options-preview")
+      .querySelector("[data-caption-edge]") as HTMLElement;
+    expect(sample.getAttribute("data-caption-edge")).toBe("center");
+    expect(sample.style.top).toBe("90%");
+    expect(
+      screen.queryByRole("slider", { name: "Caption position" }),
+    ).toBeNull();
+  });
+
+  it("drags or arrows the caption to a height and clears it with a placement", () => {
+    function Draggable({
+      onChange,
+    }: {
+      onChange: (next: CaptionOptions | null) => void;
+    }) {
+      const [value, setValue] = useState<CaptionOptions | null>(null);
+      return (
+        <CaptionOptionsControl
+          style="classic"
+          value={value}
+          layout={null}
+          positionDraggable
+          onChange={(next) => {
+            setValue(next);
+            onChange(next);
+          }}
+        />
+      );
+    }
+    const onChange = vi.fn();
+    render(<Draggable onChange={onChange} />);
+    const preview = screen.getByRole("slider", { name: "Caption position" });
+    expect(preview.getAttribute("aria-valuenow")).toBe("90");
+    expect(preview.getAttribute("aria-valuetext")).toBe("90% from the top");
+    vi.spyOn(preview, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 100,
+      right: 200,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    fireEvent.pointerDown(preview, { button: 0, clientY: 90, pointerId: 1 });
+    fireEvent.pointerMove(preview, { clientY: 25, pointerId: 1 });
+    fireEvent.pointerUp(preview, { clientY: 25, pointerId: 1 });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      placement_y: 0.25,
+    });
+    expect(preview.getAttribute("aria-valuenow")).toBe("25");
+    const sample = preview.querySelector("[data-caption-edge]") as HTMLElement;
+    expect(sample.getAttribute("data-caption-edge")).toBe("center");
+    expect(sample.style.top).toBe("25%");
+    // None of the presets is checked; Default stays the group's Tab stop.
+    for (const name of ["Default", "Top", "Middle"]) {
+      expect(
+        screen.getByRole("radio", { name }).getAttribute("aria-checked"),
+      ).toBe("false");
+    }
+    expect(
+      (screen.getByRole("radio", { name: "Default" }) as HTMLButtonElement)
+        .tabIndex,
+    ).toBe(0);
+
+    // Arrow keys move 5% at a time; Home and End go to the ends.
+    preview.focus();
+    fireEvent.keyDown(preview, { key: "ArrowUp" });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      placement_y: 0.2,
+    });
+    fireEvent.keyDown(preview, { key: "Home" });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      placement_y: 0.05,
+    });
+    fireEvent.keyDown(preview, { key: "End" });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      placement_y: 0.95,
+    });
+
+    // A preset replaces the dragged height; Reset clears everything.
+    fireEvent.click(screen.getByRole("radio", { name: "Top" }));
+    expect(
+      screen.getByRole("radio", { name: "Top" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      placement: "top",
+    });
+    fireEvent.pointerDown(preview, { button: 0, clientY: 50, pointerId: 1 });
+    fireEvent.pointerMove(preview, { clientY: 50, pointerId: 1 });
+    fireEvent.pointerUp(preview, { clientY: 50, pointerId: 1 });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reset colours and placement" }),
+    );
+    expect(onChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("clamps API placement_y for display the way the renderer keeps the block in frame", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <CaptionOptionsControl
+        style="classic"
+        value={{ ...NONE, placement_y: 1.0 }}
+        layout={null}
+        positionDraggable
+        onChange={onChange}
+      />,
+    );
+    let preview = screen.getByRole("slider", { name: "Caption position" });
+    let sample = preview.querySelector("[data-caption-edge]") as HTMLElement;
+    // Classic's block (42 px + 9 px border either side at 1920) clamps its centre to 97.34 %.
+    expect(preview.getAttribute("aria-valuenow")).toBe("97");
+    expect(preview.getAttribute("aria-valuetext")).toBe("97% from the top");
+    expect(sample.style.top).toBe("97%");
+    expect(parseFloat(sample.style.top)).toBeLessThan(100);
+
+    rerender(
+      <CaptionOptionsControl
+        style="classic"
+        value={{ ...NONE, placement_y: 0.02 }}
+        layout={null}
+        positionDraggable
+        onChange={onChange}
+      />,
+    );
+    preview = screen.getByRole("slider", { name: "Caption position" });
+    sample = preview.querySelector("[data-caption-edge]") as HTMLElement;
+    expect(preview.getAttribute("aria-valuenow")).toBe("3");
+    expect(sample.style.top).toBe("3%");
+    // The first keyboard step starts from the shown position, not a clamped 5 %.
+    preview.focus();
+    fireEvent.keyDown(preview, { key: "ArrowDown" });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      placement_y: 0.08,
+    });
+  });
 });
 
 describe("captionOptionNotes", () => {
@@ -362,6 +517,23 @@ describe("caption samples", () => {
         ...unplaced,
       }),
     ).toEqual({ edge: "center", percent: 50 });
+    // A dragged height centres the block at that share; a placement still wins.
+    expect(
+      captionSamplePosition({
+        style: "minimal",
+        placement: null,
+        placementY: 0.25,
+        ...unplaced,
+      }),
+    ).toEqual({ edge: "center", percent: 25 });
+    expect(
+      captionSamplePosition({
+        style: "minimal",
+        placement: "top",
+        placementY: 0.25,
+        ...unplaced,
+      }),
+    ).toEqual({ edge: "top", percent: (300 / 1920) * 100 });
   });
 
   it("put every style somewhere different for each placement offered", () => {

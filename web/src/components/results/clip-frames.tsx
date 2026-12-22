@@ -220,6 +220,7 @@ export function ClipPlayer({
   onRetry,
   onRender,
   eager = false,
+  youtube = false,
   className = "",
 }: {
   candidate: Candidate;
@@ -228,6 +229,8 @@ export function ClipPlayer({
   onRender?: () => void;
   /** Start loading the clip now (the pop-up), not when it's played (the List's many rows). */
   eager?: boolean;
+  /** The clip is from a YouTube video, so its label says "video", not "stream". */
+  youtube?: boolean;
   className?: string;
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -249,7 +252,7 @@ export function ClipPlayer({
         <PosterVideo
           key={clip.url}
           src={clip.url}
-          label={`Clip ${candidate.rank}, ${span} in the stream`}
+          label={`Clip ${candidate.rank}, ${span} in the ${youtube ? "video" : "stream"}`}
           controls="on-play"
           eager={eager}
           onFailed={() => setFailedUrl(clip.url)}

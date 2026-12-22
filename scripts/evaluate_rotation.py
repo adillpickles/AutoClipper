@@ -82,6 +82,7 @@ from autoclipper.eval.metrics import (
     top_clip_moments,
 )
 from autoclipper.eval.metrics import Candidate as EvalCandidate
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.labels.splits import validate_version
 from autoclipper.models.base import Scorer, load_scorer, make_scorer
@@ -973,7 +974,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             path = Path(tmp.name)
         try:
             path.write_bytes(payload.encode("utf-8"))
-            path.replace(args.out)
+            replace_with_retry(path, args.out)
         finally:
             path.unlink(missing_ok=True)
     except (

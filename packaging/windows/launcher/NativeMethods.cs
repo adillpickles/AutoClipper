@@ -516,7 +516,8 @@ namespace AutoClipper.Launcher
                 {
                     return true;
                 }
-                if (GetWindow(hWnd, GW_OWNER) != IntPtr.Zero)
+                IntPtr owner = GetWindow(hWnd, GW_OWNER);
+                if (owner != IntPtr.Zero && (!LauncherLogic.Quiet || IsWindowVisible(owner)))
                 {
                     return true;
                 }
@@ -571,6 +572,10 @@ namespace AutoClipper.Launcher
             else
             {
                 ShowWindow(hWnd, SW_SHOW);
+            }
+            if (LauncherLogic.Quiet)
+            {
+                return true;
             }
             BringWindowToTop(hWnd);
             return SetForegroundWindow(hWnd);

@@ -5,7 +5,7 @@
 // the timeline with the trim handles, and Export with its progress, download and share.
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -18,7 +18,12 @@ import {
 
 import { MainContent } from "@/components/shell/main-content";
 import { ShareMenu } from "@/components/share-menu";
-import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
+import {
+  Button,
+  ButtonLink,
+  FOCUS_RING,
+  buttonClasses,
+} from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import {
   CheckCircleIcon,
@@ -70,6 +75,12 @@ import {
 } from "@/lib/automatic-outputs";
 import { buildClipFilename } from "@/lib/filenames";
 import {
+  highlightsEditHref,
+  highlightsReturnHref,
+  pickedClipsFromParam,
+} from "@/lib/highlights-edit";
+import {
+  clearHighlightsEditing,
   clearRememberedTrim,
   rememberExport,
   rememberTrim,
@@ -247,7 +258,21 @@ export function ClipEditor() {
     jobId: string;
     candidateId: string;
   }>();
-  const backHref = `/jobs/${encodeURIComponent(jobId)}/results?clip=${encodeURIComponent(candidateId)}`;
+  const searchParams = useSearchParams();
+  // Opened from the highlights dialog's pencil: the picked moments (in play order, duplicates
+  // and positions kept) switch inside this editor, and Back returns to the highlights picker.
+  const highlightsMode = searchParams.get("from") === "highlights";
+  const pickedIds = highlightsMode
+    ? pickedClipsFromParam(searchParams.get("clips"))
+    : [];
+  const backHref = highlightsMode
+    ? highlightsReturnHref(jobId)
+    : `/jobs/${encodeURIComponent(jobId)}/results?clip=${encodeURIComponent(candidateId)}`;
+  const backLabel = highlightsMode ? "Back to highlights" : "Back to results";
+  // The editor has arrived: the results page may reopen the highlights picker when next shown.
+  useEffect(() => {
+    if (highlightsMode) clearHighlightsEditing(jobId);
+  }, [highlightsMode, jobId]);
 
   const [loaded, setLoaded] = useState<LoadState>({ kind: "loading" });
   const [media, setMedia] = useState<CandidateMedia | null>(null);
@@ -309,6 +334,17 @@ export function ClipEditor() {
   const downloadRef = useRef<HTMLAnchorElement | null>(null);
   const focusDownloadRef = useRef(false);
   const pollRunRef = useRef(0);
+  // The export currently being polled, and one whose polling was cut off when the page was
+  // hidden. Showing the page again resumes following it, as `useHighlightsRender` does.
+  const activeExportRef = useRef<Export | null>(null);
+  const cutOffExportRef = useRef<Export | null>(null);
+  // A create request still waiting for POST /exports to answer, remembered when the page is
+  // hidden so showing it again sends the same request (§ 9.2) and follows the export it returns.
+  const pendingRequestRef = useRef<{
+    runId: number;
+    request: CreateExportRequest;
+  } | null>(null);
+  const cutOffRequestRef = useRef<CreateExportRequest | null>(null);
   // The export poll's pending waits, cancelled on unmount or when a newer run starts.
   const [exportPolls] = useState(createPollWaiter);
 
@@ -578,19 +614,152 @@ export function ClipEditor() {
     downloadRef.current?.focus();
   }, [render.kind]);
 
-  // Cancel any in-flight export polling on unmount.
+  /**
+   * Follow an export the server already returned until it's done or failed. `pollNow` skips
+   * the first wait, so resuming after the page was hidden asks the server at once.
+   */
+  const followExport = useCallback(
+    async (runId: number, started: Export, pollNow = false) => {
+      const client = getApiClient();
+      let current = started;
+      let failingSince: number | null = null;
+      let backoff = FIRST_BACKOFF_MS;
+      let immediate = pollNow;
+      while (pollRunRef.current === runId) {
+        if (current.state === "done" && current.download_url) {
+          activeExportRef.current = null;
+          focusDownloadRef.current =
+            exportButtonRef.current !== null &&
+            document.activeElement === exportButtonRef.current;
+          setRender({
+            kind: "done",
+            export: current,
+            url: client.resolveUrl(current.download_url),
+          });
+          return;
+        }
+        if (current.state === "failed") {
+          activeExportRef.current = null;
+          setRender({
+            kind: "failed",
+            message: current.error?.message ?? "The clip couldn't be rendered.",
+          });
+          return;
+        }
+        activeExportRef.current = current;
+        setRender({ kind: "active", export: current });
+        if (!immediate) {
+          // The sample's pretend render (#347) lasts a couple of seconds: poll it often enough
+          // for the bar to move.
+          await exportPolls.wait(isSampleMode() ? 400 : POLL_INTERVAL_MS);
+          if (pollRunRef.current !== runId) return;
+        }
+        immediate = false;
+
+        try {
+          current = await client.getExport(current.export_id);
+          failingSince = null;
+          backoff = FIRST_BACKOFF_MS;
+        } catch (error) {
+          if (pollRunRef.current !== runId) return;
+          if (error instanceof ApiRequestError) {
+            activeExportRef.current = null;
+            setRender({ kind: "failed", message: error.error.message });
+            return;
+          }
+          failingSince ??= Date.now();
+          if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
+            activeExportRef.current = null;
+            setRender({
+              kind: "failed",
+              message: SERVER_UNREACHABLE_MESSAGE,
+              unreachable: true,
+            });
+            return;
+          }
+          await exportPolls.wait(backoff, { backoff: true });
+          backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+        }
+      }
+    },
+    [exportPolls],
+  );
+
+  /**
+   * Send `request` to POST /exports and follow the export it returns. The request is kept while
+   * the call is in flight, so hiding before it answers can send it again on show (an identical
+   * request returns the same export, § 9.2).
+   */
+  const runExport = useCallback(
+    async (runId: number, request: CreateExportRequest) => {
+      const client = getApiClient();
+      pendingRequestRef.current = { runId, request };
+      try {
+        const { export: started } = await client.createExport(request);
+        if (pendingRequestRef.current?.runId === runId) {
+          pendingRequestRef.current = null;
+        }
+        if (pollRunRef.current !== runId) return;
+        rememberExport(request.job_id, request.candidate_id, started.export_id);
+        await followExport(runId, started);
+      } catch (error) {
+        if (pendingRequestRef.current?.runId === runId) {
+          pendingRequestRef.current = null;
+        }
+        if (pollRunRef.current !== runId) return;
+        activeExportRef.current = null;
+        // Sample mode (#347): the note explaining that exports render on your PC is open; the
+        // clip stays as it was, with no failure under the canvas.
+        if (isSampleBlocked(error)) return;
+        if (error instanceof ApiRequestError) {
+          setRender({ kind: "failed", message: error.error.message });
+        } else {
+          setRender({
+            kind: "failed",
+            message: SERVER_UNREACHABLE_MESSAGE,
+            unreachable: true,
+          });
+        }
+      }
+    },
+    [followExport],
+  );
+
+  // Hiding the page (leaving the editor while Next keeps it mounted) or unmounting stops any
+  // export polling. Remember an export still on its way when hidden; showing the page again
+  // picks it up, so one that finished meanwhile shows its download instead of staying stuck.
   useEffect(() => {
+    const cutOffExport = cutOffExportRef.current;
+    const cutOffRequest = cutOffRequestRef.current;
+    cutOffExportRef.current = null;
+    cutOffRequestRef.current = null;
+    if (cutOffExport !== null) {
+      const runId = ++pollRunRef.current;
+      exportPolls.cancelAll();
+      void followExport(runId, cutOffExport, true);
+    } else if (cutOffRequest !== null) {
+      const runId = ++pollRunRef.current;
+      exportPolls.cancelAll();
+      void runExport(runId, cutOffRequest);
+    }
     return () => {
+      if (activeExportRef.current !== null) {
+        cutOffExportRef.current = activeExportRef.current;
+      } else if (pendingRequestRef.current !== null) {
+        cutOffRequestRef.current = pendingRequestRef.current.request;
+      }
+      activeExportRef.current = null;
+      pendingRequestRef.current = null;
       pollRunRef.current += 1;
       exportPolls.cancelAll();
     };
-  }, [exportPolls]);
+  }, [exportPolls, followExport, runExport]);
 
   if (loaded.kind === "loading") {
     return (
       <>
         <EditorTopBar
-          back={{ href: backHref, label: "Back to results" }}
+          back={{ href: backHref, label: backLabel }}
           title={<EditorHeading />}
         />
         <MainContent className="flex flex-1 flex-col items-center px-4 py-6">
@@ -610,7 +779,7 @@ export function ClipEditor() {
     return (
       <>
         <EditorTopBar
-          back={{ href: backHref, label: "Back to results" }}
+          back={{ href: backHref, label: backLabel }}
           title={<EditorHeading />}
         />
         <MainContent className="flex flex-1 flex-col items-center justify-center px-4">
@@ -949,6 +1118,10 @@ export function ClipEditor() {
   function clearStaleRender() {
     // Invalidate any in-flight poll too so an earlier selection's export never publishes under
     // a newer one.
+    activeExportRef.current = null;
+    cutOffExportRef.current = null;
+    pendingRequestRef.current = null;
+    cutOffRequestRef.current = null;
     pollRunRef.current += 1;
     exportPolls.cancelAll();
     setRender((current) =>
@@ -1070,78 +1243,7 @@ export function ClipEditor() {
     // Left out when they're the style's own look, as the automatic export asks (§ 6.6a).
     if (captions && captionOptions) request.caption_options = captionOptions;
 
-    try {
-      const { export: started } = await client.createExport(request);
-      if (pollRunRef.current !== runId) return;
-      rememberExport(jobId, candidate.candidate_id, started.export_id);
-
-      let current = started;
-      let failingSince: number | null = null;
-      let backoff = FIRST_BACKOFF_MS;
-
-      while (pollRunRef.current === runId) {
-        if (current.state === "done" && current.download_url) {
-          focusDownloadRef.current =
-            exportButtonRef.current !== null &&
-            document.activeElement === exportButtonRef.current;
-          setRender({
-            kind: "done",
-            export: current,
-            url: client.resolveUrl(current.download_url),
-          });
-          return;
-        }
-        if (current.state === "failed") {
-          setRender({
-            kind: "failed",
-            message: current.error?.message ?? "The clip couldn't be rendered.",
-          });
-          return;
-        }
-        setRender({ kind: "active", export: current });
-        // The sample's pretend render (#347) lasts a couple of seconds: poll it often enough
-        // for the bar to move.
-        await exportPolls.wait(isSampleMode() ? 400 : POLL_INTERVAL_MS);
-        if (pollRunRef.current !== runId) return;
-
-        try {
-          current = await client.getExport(current.export_id);
-          failingSince = null;
-          backoff = FIRST_BACKOFF_MS;
-        } catch (error) {
-          if (pollRunRef.current !== runId) return;
-          if (error instanceof ApiRequestError) {
-            setRender({ kind: "failed", message: error.error.message });
-            return;
-          }
-          failingSince ??= Date.now();
-          if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
-            setRender({
-              kind: "failed",
-              message: SERVER_UNREACHABLE_MESSAGE,
-              unreachable: true,
-            });
-            return;
-          }
-          await exportPolls.wait(backoff, { backoff: true });
-          backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
-        }
-      }
-    } catch (error) {
-      if (pollRunRef.current !== runId) return;
-      // Sample mode (#347): the note explaining that exports render on your PC is open; the
-      // clip stays as it was, with no failure under the canvas.
-      if (isSampleBlocked(error)) return;
-      if (error instanceof ApiRequestError) {
-        setRender({ kind: "failed", message: error.error.message });
-      } else {
-        setRender({
-          kind: "failed",
-          message: SERVER_UNREACHABLE_MESSAGE,
-          unreachable: true,
-        });
-      }
-    }
+    await runExport(runId, request);
   }
 
   // --- Rendering -------------------------------------------------------------------------
@@ -1467,7 +1569,7 @@ export function ClipEditor() {
   return (
     <>
       <EditorTopBar
-        back={{ href: backHref, label: "Back to results" }}
+        back={{ href: backHref, label: backLabel }}
         title={title}
         actions={actions}
       />
@@ -1476,6 +1578,14 @@ export function ClipEditor() {
         // the timeline leave, so nothing hides under the phone's bottom bar.
         className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3.5rem)] max-sm:pb-14 lg:h-[calc(100dvh-4rem)]"
       >
+        {highlightsMode && pickedIds.length > 0 && (
+          <PickedClipsNav
+            jobId={jobId}
+            currentCandidateId={candidate.candidate_id}
+            pickedIds={pickedIds}
+            candidates={result.candidates}
+          />
+        )}
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <section
             aria-label="Clip preview"
@@ -1714,5 +1824,64 @@ export function ClipEditor() {
         />
       </MainContent>
     </>
+  );
+}
+
+/**
+ * The picked moments in play order while the editor was opened from the highlights dialog.
+ * Each is a link to this same editor on that moment (the list stays in its query, duplicates and
+ * positions kept); the current moment is marked `aria-current="page"`.
+ */
+function PickedClipsNav({
+  jobId,
+  currentCandidateId,
+  pickedIds,
+  candidates,
+}: {
+  jobId: string;
+  currentCandidateId: string;
+  pickedIds: readonly string[];
+  candidates: Candidate[];
+}) {
+  return (
+    <nav
+      aria-label="Picked clips"
+      className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-border-subtle px-3 py-1.5 sm:px-6"
+    >
+      <span className="shrink-0 text-xs font-medium text-ink-tertiary">
+        Picked clips
+      </span>
+      <ul role="list" className="flex items-center gap-1">
+        {pickedIds.map((id, index) => {
+          const candidate = candidates.find((item) => item.candidate_id === id);
+          const rank = candidate?.rank;
+          const title = candidate ? titleFor(candidate) : id;
+          const current = id === currentCandidateId;
+          return (
+            <li key={`${id}-${index}`}>
+              <Link
+                href={highlightsEditHref(jobId, id, pickedIds)}
+                aria-current={current ? "page" : undefined}
+                aria-label={
+                  rank !== undefined
+                    ? `Edit picked clip #${rank}: ${title}`
+                    : `Edit picked clip ${id}`
+                }
+                className={`inline-flex max-w-52 items-center gap-1 rounded-pill px-2 py-1 text-xs font-medium transition-colors ${
+                  current
+                    ? "bg-accent-soft text-ink-primary"
+                    : "text-ink-secondary hover:bg-surface-control hover:text-ink-primary"
+                } ${FOCUS_RING}`}
+              >
+                {rank !== undefined && (
+                  <span className="shrink-0 tabular-nums">#{rank}</span>
+                )}
+                <span className="truncate">{title}</span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
   );
 }

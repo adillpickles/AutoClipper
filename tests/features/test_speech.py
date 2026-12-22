@@ -1,6 +1,7 @@
 """Tests for shortlist Whisper speech features (docs/ml/features.md § Phase 2, #64)."""
 
 import json
+import logging
 import math
 import subprocess
 import sys
@@ -40,9 +41,11 @@ from autoclipper.features.chat import load_lexicon
 from autoclipper.features.speech import (
     FEATURE_COLUMNS,
     PEAK_LOUDNESS_DECAY_S,
+    SpeechKeywords,
     SpeechKeywordsError,
     attach_speech_features,
     compute_candidate_speech_features,
+    compute_peak_loudness_alignment,
     default_speech_keywords,
     extract_speech_features,
     load_speech_keywords,
@@ -809,3 +812,297 @@ def test_live_faster_whisper_tiny_speech_features(
     sf = extraction.by_candidate_id["c001"]
     assert 0.0 <= sf.speech_frac <= 1.0
     assert 0.0 <= sf.speech_peak_loudness_align <= 1.0
+
+
+# --- Coverage edge paths ---------------------------------------------------------------------
+
+
+def test_speech_available_uses_importlib_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def fake_find_spec(name: str) -> object:
+        calls.append(name)
+        return object() if name == "faster_whisper" else None
+
+    monkeypatch.setattr(speech.importlib.util, "find_spec", fake_find_spec)
+    assert speech.speech_available() is True
+    assert calls == ["faster_whisper"]
+
+    monkeypatch.setattr(speech.importlib.util, "find_spec", lambda _name: None)
+    assert speech.speech_available() is False
+
+
+def test_load_speech_keywords_handles_empty_words_and_bad_yaml_shapes(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("version: 1\nwords: []\n", encoding="utf-8")
+    kw = load_speech_keywords(empty)
+    assert kw.version == 1
+    assert kw.words == ()
+    assert kw.pattern is None
+    assert kw.feature_version == "speech-v1+keywords-v1"
+
+    not_mapping = tmp_path / "list.yaml"
+    not_mapping.write_text("- bro\n", encoding="utf-8")
+    with pytest.raises(SpeechKeywordsError, match="must be a YAML mapping"):
+        load_speech_keywords(not_mapping)
+
+    bad_yaml = tmp_path / "broken.yaml"
+    bad_yaml.write_text("version: [\n", encoding="utf-8")
+    with pytest.raises(SpeechKeywordsError, match="can't read"):
+        load_speech_keywords(bad_yaml)
+
+    bool_version = tmp_path / "bool_version.yaml"
+    bool_version.write_text("version: true\nwords: [bro]\n", encoding="utf-8")
+    with pytest.raises(SpeechKeywordsError, match="positive integer"):
+        load_speech_keywords(bool_version)
+
+    words_not_list = tmp_path / "words_not_list.yaml"
+    words_not_list.write_text("version: 1\nwords: bro\n", encoding="utf-8")
+    with pytest.raises(SpeechKeywordsError, match="list of non-empty strings"):
+        load_speech_keywords(words_not_list)
+
+    non_string_word = tmp_path / "non_string_word.yaml"
+    non_string_word.write_text("version: 1\nwords: [1]\n", encoding="utf-8")
+    with pytest.raises(SpeechKeywordsError, match="list of non-empty strings"):
+        load_speech_keywords(non_string_word)
+
+
+def test_peak_loudness_alignment_edge_inputs_and_short_samples() -> None:
+    words = [Word("hi", 0.0, 0.2)]
+    assert compute_peak_loudness_alignment(None, words, samples_start_s=0.0) == 0.0
+    assert (
+        compute_peak_loudness_alignment(np.array([], dtype=np.float32), words, samples_start_s=0.0)
+        == 0.0
+    )
+    assert (
+        compute_peak_loudness_alignment(
+            np.full(100, 0.5, dtype=np.float32), [], samples_start_s=0.0
+        )
+        == 0.0
+    )
+    assert (
+        compute_peak_loudness_alignment(
+            np.full(100, 0.5, dtype=np.float32),
+            words,
+            samples_start_s=0.0,
+            sample_rate_hz=0,
+        )
+        == 0.0
+    )
+
+    short_loud = np.full(100, 0.5, dtype=np.float32)
+    assert compute_peak_loudness_alignment(short_loud, words, samples_start_s=0.0) == pytest.approx(
+        1.0
+    )
+    assert (
+        compute_peak_loudness_alignment(np.zeros(100, dtype=np.float32), words, samples_start_s=0.0)
+        == 0.0
+    )
+    peak_time_s = 100 / (2.0 * SAMPLE_RATE_HZ)
+    assert compute_peak_loudness_alignment(
+        short_loud, [Word("later", 1.0, 1.5)], samples_start_s=0.0
+    ) == pytest.approx(math.exp(-(1.0 - peak_time_s) / PEAK_LOUDNESS_DECAY_S))
+
+
+def test_compute_candidate_speech_features_validates_span_and_no_keywords_pattern() -> None:
+    kw = default_speech_keywords()
+    for start_s, end_s in ((-1.0, 1.0), (5.0, 5.0), (float("nan"), 2.0)):
+        with pytest.raises(ValueError, match="candidate span must satisfy 0 <= start_s < end_s"):
+            compute_candidate_speech_features([], start_s=start_s, end_s=end_s, keywords=kw)
+
+    empty_kw = SpeechKeywords(version=1, words=(), pattern=None)
+    sf = compute_candidate_speech_features(
+        [Word("No way! what?", 1.0, 2.0)], start_s=0.0, end_s=4.0, keywords=empty_kw
+    )
+    assert sf.speech_keyword_rate == 0.0
+    assert sf.speech_word_rate == pytest.approx(1 / 4.0)
+    assert sf.speech_exclaim_density == pytest.approx(1.0)
+    assert sf.speech_question_density == pytest.approx(1.0)
+    assert sf.speech_frac == pytest.approx(1 / 4.0)
+    assert sf.speech_peak_loudness_align == 0.0
+
+
+def test_extract_speech_features_validates_arguments_and_empty_candidates(
+    tmp_path: Path,
+) -> None:
+    wav = write_wav(tmp_path / "vod.wav", np.zeros(SAMPLE_RATE_HZ, dtype=np.float32))
+    candidate = [make_candidate(1, 0.0, 1.0)]
+
+    for bad_top_n in (0, -1, True):
+        with pytest.raises(ValueError, match="top_n must be an integer >= 1"):
+            extract_speech_features(candidate, wav, video_id="9000000001", top_n=bad_top_n)
+    for bad_pad_s in (-0.1, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="pad_s must be finite and >= 0"):
+            extract_speech_features(candidate, wav, video_id="9000000001", pad_s=bad_pad_s)
+    with pytest.raises(ValueError, match="model_name must be non-empty"):
+        extract_speech_features(candidate, wav, video_id="9000000001", model_name="   ")
+
+    empty = extract_speech_features([], wav, video_id="9000000001", transcriber=FakeTranscriber())
+    assert empty.features.height == 0
+    assert empty.features.columns == [
+        "candidate_id",
+        "video_id",
+        "start_s",
+        "end_s",
+        *FEATURE_COLUMNS,
+        "feature_version",
+    ]
+    assert empty.by_candidate_id == {}
+    assert (
+        empty.transcribed_candidates,
+        empty.cached_candidates,
+        empty.empty_audio_candidates,
+    ) == (0, 0, 0)
+    assert empty.skipped_unavailable is False
+    assert empty.warning is None
+    assert empty.feature_version == "speech-v1+keywords-v1"
+
+
+def test_extract_speech_features_wav_open_errors_include_rf64_hint(tmp_path: Path) -> None:
+    candidate = [make_candidate(1, 0.0, 1.0)]
+    with pytest.raises(AudioFormatError, match="can't read WAV"):
+        extract_speech_features(
+            candidate,
+            tmp_path / "missing.wav",
+            video_id="9000000001",
+            transcriber=FakeTranscriber(),
+        )
+
+    not_wav = tmp_path / "bad.wav"
+    not_wav.write_bytes(b"this is not a wav file")
+    with pytest.raises(AudioFormatError, match="RF64 WAVs over 4 GiB") as excinfo:
+        extract_speech_features(
+            candidate, not_wav, video_id="9000000001", transcriber=FakeTranscriber()
+        )
+    assert str(not_wav) in str(excinfo.value)
+
+
+def test_extract_speech_features_truncated_wav_raises_ended_early(tmp_path: Path) -> None:
+    wav = write_wav(
+        tmp_path / "truncated.wav",
+        np.full(2 * SAMPLE_RATE_HZ, 0.2, dtype=np.float32),
+    )
+    wav.write_bytes(wav.read_bytes()[:-64])
+    with pytest.raises(AudioFormatError, match="ended early"):
+        extract_speech_features(
+            [make_candidate(1, 0.0, 2.0)],
+            wav,
+            video_id="9000000001",
+            transcriber=FakeTranscriber(),
+        )
+
+
+def test_extract_speech_features_captioning_error_skips_remaining_shortlist(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    wav = write_wav(tmp_path / "vod.wav", np.full(30 * SAMPLE_RATE_HZ, 0.2, dtype=np.float32))
+    calls: list[Path] = []
+
+    def fail(wav_slice: Path, /) -> list[Word]:
+        calls.append(wav_slice)
+        raise CaptioningError("whisper failed")
+
+    progress: list[tuple[int, int]] = []
+    with caplog.at_level(logging.WARNING, logger="autoclipper.features.speech"):
+        extraction = extract_speech_features(
+            [make_candidate(1, 2.0, 8.0), make_candidate(2, 12.0, 18.0)],
+            wav,
+            video_id="9000000001",
+            top_n=2,
+            transcriber=fail,
+            on_progress=lambda done, total: progress.append((done, total)),
+        )
+
+    assert len(calls) == 1
+    assert extraction.skipped_unavailable is True
+    assert extraction.warning == "speech features skipped: whisper failed"
+    assert extraction.transcribed_candidates == 0
+    assert extraction.cached_candidates == 0
+    assert extraction.by_candidate_id == {}
+    assert progress == [(1, 2), (2, 2)]
+    assert extraction.features["speech_word_rate"].to_list() == [None, None]
+    assert any(
+        "speech features skipped video_id=9000000001" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_extract_speech_features_missing_extra_skips_remaining_shortlist(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wav = write_wav(tmp_path / "vod.wav", np.zeros(30 * SAMPLE_RATE_HZ, dtype=np.float32))
+    monkeypatch.setattr(speech, "speech_available", lambda: False)
+    progress: list[tuple[int, int]] = []
+    extraction = extract_speech_features(
+        [make_candidate(1, 2.0, 8.0), make_candidate(2, 12.0, 18.0)],
+        wav,
+        video_id="9000000001",
+        top_n=2,
+        on_progress=lambda done, total: progress.append((done, total)),
+    )
+
+    assert extraction.skipped_unavailable is True
+    assert extraction.warning is not None
+    assert "uv sync --extra captions" in extraction.warning
+    assert extraction.by_candidate_id == {}
+    assert progress == [(1, 2), (2, 2)]
+    assert extraction.features["speech_frac"].to_list() == [None, None]
+
+
+def test_extract_speech_features_falls_back_to_candidate_span_when_padding_empty(
+    tmp_path: Path,
+) -> None:
+    wav = write_wav(tmp_path / "vod.wav", np.full(30 * SAMPLE_RATE_HZ, 0.2, dtype=np.float32))
+    fake = FakeTranscriber()
+    extraction = extract_speech_features(
+        [make_candidate(1, 10.0, 20.0)],
+        wav,
+        video_id="9000000001",
+        vod_duration_s=5.0,
+        pad_s=2.0,
+        transcriber=fake,
+    )
+
+    assert fake.durations_s == [pytest.approx(10.0)]
+    assert extraction.transcribed_candidates == 1
+    assert extraction.by_candidate_id["c001"].speech_word_rate > 0.0
+
+
+def test_extract_speech_features_empty_audio_candidate_reports_progress(tmp_path: Path) -> None:
+    wav = write_wav(tmp_path / "short.wav", np.zeros(5 * SAMPLE_RATE_HZ, dtype=np.float32))
+    progress: list[tuple[int, int]] = []
+    extraction = extract_speech_features(
+        [make_candidate(1, 10.0, 20.0)],
+        wav,
+        video_id="9000000001",
+        transcriber=FakeTranscriber(),
+        on_progress=lambda done, total: progress.append((done, total)),
+    )
+
+    assert extraction.empty_audio_candidates == 1
+    assert progress == [(1, 1)]
+    assert extraction.by_candidate_id["c001"].speech_word_rate == 0.0
+
+
+def test_attach_speech_features_empty_mapping_returns_original() -> None:
+    base_result = make_result([make_candidate(1, 10.0, 30.0)])
+    assert attach_speech_features(base_result, {}) is base_result
+
+
+def test_extract_speech_features_captioning_error_without_progress(tmp_path: Path) -> None:
+    wav = write_wav(tmp_path / "vod.wav", np.full(10 * SAMPLE_RATE_HZ, 0.2, dtype=np.float32))
+
+    def fail(_wav_slice: Path, /) -> list[Word]:
+        raise CaptioningError("no model")
+
+    extraction = extract_speech_features(
+        [make_candidate(1, 2.0, 8.0)],
+        wav,
+        video_id="9000000001",
+        transcriber=fail,
+    )
+
+    assert extraction.skipped_unavailable is True
+    assert extraction.warning == "speech features skipped: no model"
+    assert extraction.by_candidate_id == {}
+    assert extraction.features["speech_word_rate"].to_list() == [None]

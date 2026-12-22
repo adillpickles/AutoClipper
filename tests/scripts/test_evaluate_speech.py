@@ -534,6 +534,166 @@ def test_finished_vods_are_reused_and_changed_audio_or_shortlists_are_not(
         extract(sha256="1" * 64)
 
 
+def test_a_vod_stopped_while_saving_is_not_reused_for_its_old_inputs(
+    dataset: Path, shortlists: pl.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = config()
+    opened = evaluate_speech.Dataset(cfg, dataset)
+    video_id = opened.allowed[0]
+    rows = shortlists.filter(pl.col("video_id") == video_id)
+    wav = tmp_path / f"{video_id}.wav"
+    shutil.copy(dataset / "interim/audio" / f"{video_id}.wav", wav)
+    pinned = opened.audio_sha256()[video_id]
+    work = tmp_path / "work"
+    out = work / "speech" / f"{video_id}.parquet"
+
+    def extract(frame: pl.DataFrame) -> dict[str, int]:
+        return evaluate_speech.speech_for_vod(
+            video_id, frame, 600.0, wav, pinned, cfg.speech, work, words_by_content
+        )
+
+    extract(rows)
+    shifted = rows.with_columns(start_s=pl.col("start_s") + 1.0, end_s=pl.col("end_s") + 1.0)
+    real_write = pl.DataFrame.write_parquet
+
+    def stopped_after_features(frame: pl.DataFrame, file: Path, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        real_write(frame, file, *args, **kwargs)
+        if Path(file) == out:
+            raise OSError("stopped before the record was written")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(pl.DataFrame, "write_parquet", stopped_after_features)
+        with pytest.raises(OSError, match="stopped"):
+            extract(shifted)
+
+    # The shifted intervals' features are on disk, but nothing marks them finished for the
+    # original intervals: going back to those computes them again instead of reusing them.
+    assert not out.with_suffix(".json").exists()
+    real_extract = evaluate_speech.extract_speech_features
+    extractions: list[object] = []
+
+    def counting(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        extractions.append(args)
+        return real_extract(*args, **kwargs)
+
+    monkeypatch.setattr(evaluate_speech, "extract_speech_features", counting)
+    extract(rows)
+    assert extractions
+    saved = pl.read_parquet(out)
+    assert saved.select(KEYS).sort(KEYS).equals(rows.select(KEYS).sort(KEYS))
+    assert json.loads(out.with_suffix(".json").read_text("utf-8"))["inputs_sha256"] == (
+        evaluate_speech._vod_inputs_sha256(rows, cfg.speech, pinned)  # pyright: ignore[reportPrivateUsage]
+    )
+
+
+@pytest.fixture
+def transcribed(
+    dataset: Path, shortlists: pl.DataFrame, tmp_path: Path
+) -> tuple[evaluate_speech.Dataset, Path, pl.DataFrame]:
+    """A work dir with the module's shortlists and their speech features (no shortlist record)."""
+    test, owner = streamers_of(dataset)
+    audio = tmp_path / "audio"
+    audio.mkdir()
+    for video_id, streamer in owner.items():
+        if streamer not in test:
+            shutil.copy(dataset / "interim/audio" / f"{video_id}.wav", audio)
+    cfg = config()
+    opened = evaluate_speech.Dataset(cfg, dataset)
+    work = tmp_path / "work"
+    work.mkdir()
+    shortlists.write_parquet(work / "shortlists.parquet")
+    speech = evaluate_speech.transcribe(
+        cfg, opened, shortlists, audio, work, transcriber=words_by_content
+    )
+    speech.write_parquet(work / "speech_features.parquet")
+    return opened, work, speech
+
+
+def test_the_evaluate_stage_refuses_speech_features_of_other_shortlists_or_settings(
+    shortlists: pl.DataFrame, transcribed: tuple[evaluate_speech.Dataset, Path, pl.DataFrame]
+) -> None:
+    opened, work, speech = transcribed
+    cfg = config()
+    evaluate_speech.check_speech_inputs(cfg, opened, shortlists, speech, work)
+
+    stale = "run the transcribe stage again"
+    # The shortlists stage was run again with other candidates: same IDs, other intervals.
+    moved = shortlists.with_columns(end_s=pl.col("end_s") + 1.0)
+    with pytest.raises(ValueError, match=stale):
+        evaluate_speech.check_speech_inputs(cfg, opened, moved, speech, work)
+    # Other speech settings than the features were computed with.
+    raw = yaml.safe_load(CONFIG.read_bytes())
+    padded = config(speech={**raw["speech"], "keywords": cfg.speech.keywords, "pad_s": 9.0})
+    with pytest.raises(ValueError, match=stale):
+        evaluate_speech.check_speech_inputs(padded, opened, shortlists, speech, work)
+    # A table that misses candidates.
+    with pytest.raises(ValueError, match=stale):
+        evaluate_speech.check_speech_inputs(cfg, opened, shortlists, speech.slice(1), work)
+    # A VOD whose record is gone.
+    (work / "speech" / f"{speech['video_id'][0]}.json").unlink()
+    with pytest.raises(ValueError, match=stale):
+        evaluate_speech.check_speech_inputs(cfg, opened, shortlists, speech, work)
+
+
+def test_later_stages_refuse_shortlists_built_with_other_settings(
+    dataset: Path, transcribed: tuple[evaluate_speech.Dataset, Path, pl.DataFrame]
+) -> None:
+    opened, work, _ = transcribed
+    cfg = config()
+    record = work / "shortlists.json"
+    # The bootstrap seed and the evaluation's rows don't change the shortlists; the base
+    # scorer's settings do.
+    mine = evaluate_speech.shortlist_inputs_sha256(cfg, opened)
+    assert evaluate_speech.shortlist_inputs_sha256(config(seed=7), opened) == mine
+    assert evaluate_speech.shortlist_inputs_sha256(config(training_seeds=[0, 2]), opened) != mine
+
+    record.write_text(json.dumps({"inputs_sha256": "0" * 64}), encoding="utf-8")
+    for stage in ("transcribe", "evaluate"):
+        with pytest.raises(ValueError, match="run the shortlists stage again"):
+            evaluate_speech.run(cfg, dataset, work, audio_dir=work, stages=(stage,))
+    # The transcribe stage stopped before it touched the finished table.
+    assert (work / "speech_features.parquet").is_file()
+
+
+def test_a_shortlist_setting_change_stops_the_later_stages(
+    dataset: Path, transcribed: tuple[evaluate_speech.Dataset, Path, pl.DataFrame]
+) -> None:
+    opened, work, _ = transcribed
+    cfg = config()
+    # The record the shortlists stage leaves when the fixture's shortlists were built.
+    (work / "shortlists.json").write_text(
+        json.dumps({"inputs_sha256": evaluate_speech.shortlist_inputs_sha256(cfg, opened)}),
+        encoding="utf-8",
+    )
+    changed = config(training_seeds=[0, 2])
+    for stage in ("transcribe", "evaluate"):
+        with pytest.raises(ValueError, match="run the shortlists stage again"):
+            evaluate_speech.run(changed, dataset, work, audio_dir=work, stages=(stage,))
+
+
+def test_the_shortlist_hash_names_only_real_config_fields(dataset: Path) -> None:
+    fields = evaluate_speech.SpeechConfig.model_fields
+    assert set(evaluate_speech.SHORTLIST_SETTINGS) <= set(fields)
+
+    cfg = config()
+    opened = evaluate_speech.Dataset(cfg, dataset)
+    mine = evaluate_speech.shortlist_inputs_sha256(cfg, opened)
+    candidates = yaml.safe_load(CONFIG.read_bytes())["candidate_params"]
+    changes: dict[str, object] = {
+        "dataset_version": "v2",
+        "fold": 1,
+        "training_seeds": (0, 2),
+        "feature_families": ["chat"],
+        "exclude_features": ["chat_burst"],
+        "candidate_params": {**candidates, "min_gap_s": 11},
+        "base": {"model": "lightgbm", "params": {}},
+    }
+    assert set(changes) == evaluate_speech.SHORTLIST_SETTINGS
+    for name, value in changes.items():
+        changed = config(**{name: value})
+        assert evaluate_speech.shortlist_inputs_sha256(changed, opened) != mine, name
+
+
 def test_the_stages_need_their_inputs(dataset: Path, tmp_path: Path) -> None:
     cfg = config()
     with pytest.raises(ValueError, match="run the shortlists stage first"):

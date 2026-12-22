@@ -175,8 +175,23 @@ class RememberedFacecam:
 
     @property
     def fingerprint(self) -> str:
-        """What a detection that used this memory depends on, for its cache key."""
-        return f"{self.scope}:{self.kind}:" + ",".join(f"{v:.3f}" for v in self.region)
+        """What a detection that used this memory depends on, for its cache key.
+
+        Rounded, and without the weight and the sightings behind the box: every clip of a VOD
+        adds a sighting, and one that leaves the facecam where it was must not make every other
+        clip's detection run again.
+        """
+        face = None if self.face is None else [round(v, 2) for v in self.face]
+        return json.dumps(
+            [
+                self.scope,
+                self.kind,
+                [round(v, 3) for v in self.region],
+                face,
+                [round(v, 1) for v in self.appearance],
+            ],
+            separators=(",", ":"),
+        )
 
 
 def _region(value: object) -> Region:
@@ -446,8 +461,9 @@ class FacecamMemory:
     def _write(self, path: Path, data: dict[str, object]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f".{path.stem}.{uuid.uuid4().hex}.tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
         try:
+            # Inside the `try`: a write that fails part-way (a full disk) leaves no file behind.
+            tmp.write_text(json.dumps(data), encoding="utf-8")
             for attempt in range(_REPLACE_ATTEMPTS):
                 try:
                     tmp.replace(path)
@@ -457,7 +473,8 @@ class FacecamMemory:
                         raise
                     time.sleep(0.02 * (attempt + 1))
         finally:
-            tmp.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # the write's own error is the one to report
+                tmp.unlink(missing_ok=True)
 
     @contextmanager
     def _locked(self, path: Path) -> Iterator[None]:

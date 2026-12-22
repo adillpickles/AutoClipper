@@ -51,7 +51,8 @@ export function AiHelperSection({
         ...(apiKey === undefined ? {} : { api_key: apiKey }),
       });
       setSettings(saved);
-      setKey("");
+      // A key that wasn't sent (turning it off) stays in the field to be saved or tested.
+      if (apiKey !== undefined) setKey("");
       setNotice({
         ok: true,
         text: !saved.key_saved
@@ -111,8 +112,10 @@ export function AiHelperSection({
           className="ml-auto"
           checked={settings.enabled}
           disabled={off || (!settings.key_saved && !typedKey)}
+          // Turning it off never sends the typed key: off must work even when that key is
+          // malformed (the server would refuse the whole change) and mustn't replace the saved one.
           onCheckedChange={(enabled) =>
-            void save(enabled, typedKey || undefined)
+            void save(enabled, enabled ? typedKey || undefined : undefined)
           }
           aria-labelledby={`${id}-title`}
           aria-describedby={`${id}-about`}

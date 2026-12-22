@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildSampleTourSteps, WATCH_MS } from "./sample-tour";
+import { buildSampleTourSteps, jobIdOf, WATCH_MS } from "./sample-tour";
 import { SampleTourBanner, SampleWelcome } from "./sample-welcome";
 
 afterEach(cleanup);
@@ -54,5 +54,12 @@ describe("the sample tour's watch pause", () => {
     );
     expect(play?.restAfter?.ms).toBe(2000);
     expect(play?.restAfter?.keepSpotlight).toBe(true);
+  });
+});
+
+describe("jobIdOf", () => {
+  it("decodes valid IDs and ignores malformed percent-encoding", () => {
+    expect(jobIdOf("/jobs/job%201/results")).toBe("job 1");
+    expect(jobIdOf("/jobs/%E0%A4%A/results")).toBeNull();
   });
 });

@@ -22,6 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from autoclipper.clip_count import MAX_CLIP_COUNT
+
 SCHEMA_VERSION: Final = "1.1"
 MAX_CANDIDATES: Final = 200
 
@@ -490,6 +492,12 @@ class AnalysisResult(_Model):
     scorer: ScorerInfo
     n_viewer_clips_total: int | None = Field(ge=0)
     warnings: tuple[AnalysisWarning, ...] = ()
+    # The resolved number of clips this analysis returns for display and automatic renders:
+    # the requested count, or the automatic count for the analyzed length (1-20). Omitted on
+    # results saved before it existed.
+    clip_count: int | None = Field(
+        default=None, ge=1, le=MAX_CLIP_COUNT, exclude_if=lambda v: v is None
+    )
     candidates: tuple[Candidate, ...] = Field(max_length=MAX_CANDIDATES)
     # Pipeline counts the progress screen shows (#188). Omitted when unknown (no chat, nothing
     # scored, or a file saved before they existed), so older files load unchanged.

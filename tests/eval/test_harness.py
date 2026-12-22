@@ -1,5 +1,6 @@
 """Tests for the evaluation harness, report files and the evaluate command."""
 
+import inspect
 import json
 import math
 import subprocess
@@ -85,6 +86,14 @@ def inputs() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
         ]
     )
     return candidates, moments, clips_frame({"x1": ("a", 10), "x2": ("a", 50), "y1": ("b", 3)})
+
+
+def test_evaluate_defaults_to_k_10_independent_of_the_app_clip_count() -> None:
+    from autoclipper.eval.metrics import TOP_K
+
+    assert TOP_K == 10
+    assert inspect.signature(evaluate).parameters["k"].default == 10
+    assert inspect.signature(evaluate_mean).parameters["k"].default == 10
 
 
 def test_evaluate_scores_each_vod_and_averages_over_vods(

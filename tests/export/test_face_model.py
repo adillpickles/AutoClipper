@@ -213,3 +213,174 @@ def test_callers_dont_wait_on_a_download_in_progress(tmp_path: Path) -> None:
 
     assert meanwhile is haar_face_detector  # answered at once, without the network
     assert first == [haar_face_detector]
+
+
+def test_a_cache_directory_that_cant_be_read_raises_a_face_model_error(tmp_path: Path) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")
+
+    with pytest.raises(FaceModelError, match="can't read the face model cache"):
+        ensure_yunet_model(blocked, expected_sha256=WEIGHTS_SHA, client=Server().client())
+
+
+def test_a_default_http_client_is_closed_after_the_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[httpx.Client] = []
+    real_client = httpx.Client
+
+    def factory(**kwargs: object) -> httpx.Client:
+        assert kwargs["follow_redirects"] is True
+        assert kwargs["timeout"] == face_model.DOWNLOAD_TIMEOUT_S
+        client = real_client(
+            follow_redirects=True,
+            timeout=face_model.DOWNLOAD_TIMEOUT_S,
+            transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=WEIGHTS)),
+        )
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(face_model.httpx, "Client", factory)
+
+    path = ensure_yunet_model(tmp_path, expected_sha256=WEIGHTS_SHA)
+
+    assert path.read_bytes() == WEIGHTS
+    assert len(created) == 1
+    assert created[0].is_closed
+
+
+class _FakeYuNet:
+    def __init__(self, faces: object) -> None:
+        self.faces = faces
+        self.sizes: list[tuple[int, int]] = []
+        self.images: list[np.ndarray] = []
+
+    def setInputSize(self, size: tuple[int, int]) -> None:
+        self.sizes.append(size)
+
+    def detect(self, image: np.ndarray) -> tuple[int, object]:
+        self.images.append(image)
+        return 0 if self.faces is None else 1, self.faces
+
+
+def _fake_yunet(monkeypatch: pytest.MonkeyPatch, faces: object) -> list[_FakeYuNet]:
+    import cv2
+
+    created: list[_FakeYuNet] = []
+
+    class Factory:
+        @staticmethod
+        def create(*_args: object) -> _FakeYuNet:
+            instance = _FakeYuNet(faces)
+            created.append(instance)
+            return instance
+
+    monkeypatch.setattr(cv2, "FaceDetectorYN", Factory)
+    return created
+
+
+def test_yunet_boxes_are_rounded_clipped_and_small_boxes_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(face_model, "_YUNET_INSTANCES", {})
+    faces = np.array(
+        [
+            [10, 20, 30, 40, 0.9],
+            [-5, -5, 20, 20, 0.8],
+            [100, 100, 2, 2, 0.7],
+            [700, 400, 50, 50, 0.9],
+        ],
+        dtype=np.float32,
+    )
+    created = _fake_yunet(monkeypatch, faces)
+    model = tmp_path / YUNET_MODEL_FILENAME
+    detector = YuNetFaceDetector(model)
+
+    boxes = detector(np.full((360, 640), 90, dtype=np.uint8))
+
+    assert boxes == [(10, 20, 30, 40), (0, 0, 15, 15)]
+    assert len(created) == 1
+    # The thread's detector is reused, with its input size set for each frame.
+    assert created[0].sizes == [(320, 180), (640, 360)]
+    assert created[0].images[0].shape == (360, 640, 3)
+
+    assert detector(np.full((360, 640, 3), 90, dtype=np.uint8)) == boxes
+    assert len(created) == 1
+    assert created[0].sizes[-1] == (640, 360)
+
+
+def test_yunet_with_no_faces_returns_an_empty_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(face_model, "_YUNET_INSTANCES", {})
+    _fake_yunet(monkeypatch, None)
+
+    detector = YuNetFaceDetector(tmp_path / YUNET_MODEL_FILENAME)
+
+    assert detector(np.zeros((180, 320, 3), dtype=np.uint8)) == []
+
+
+def test_settings_failures_fall_back_to_haar_without_downloading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+    from pathlib import Path as RealPath
+
+    import autoclipper.config as config
+
+    def broken() -> object:
+        raise RuntimeError("bad .env")
+
+    monkeypatch.setattr(config, "get_settings", broken)
+    calls: list[tuple[object, object]] = []
+
+    def fake_ensure(
+        cache_dir: Path,
+        *,
+        download: bool,
+        client: httpx.Client | None = None,
+        **_kwargs: object,
+    ) -> Path:
+        calls.append((cache_dir, download))
+        raise FaceModelError("no model")
+
+    monkeypatch.setattr(face_model, "ensure_yunet_model", fake_ensure)
+
+    with caplog.at_level(logging.WARNING, logger="autoclipper.export.face_model"):
+        first = default_face_detector()
+        reset_default_face_detector()
+        second = default_face_detector(artifacts_dir=tmp_path)
+
+    assert first is haar_face_detector
+    assert second is haar_face_detector
+    assert calls == [
+        (face_model.face_model_dir(RealPath("artifacts")), False),
+        (face_model.face_model_dir(tmp_path), False),
+    ]
+    assert any("falls back to the Haar cascade" in record.getMessage() for record in caplog.records)
+
+
+def test_a_working_yunet_model_is_chosen_and_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    monkeypatch.setattr(face_model, "_YUNET_INSTANCES", {})
+    _fake_yunet(monkeypatch, None)
+    model = tmp_path / YUNET_MODEL_FILENAME
+    model.write_bytes(WEIGHTS)
+    seen: list[tuple[Path, bool]] = []
+
+    def fake_ensure(cache_dir: Path, *, download: bool, client: httpx.Client | None = None) -> Path:
+        seen.append((cache_dir, download))
+        return model
+
+    monkeypatch.setattr(face_model, "ensure_yunet_model", fake_ensure)
+
+    with caplog.at_level(logging.INFO, logger="autoclipper.export.face_model"):
+        detector = default_face_detector(artifacts_dir=tmp_path, download=False)
+
+    assert isinstance(detector, YuNetFaceDetector)
+    assert detector_name(detector) == "yunet"
+    assert seen == [(face_model.face_model_dir(tmp_path), False)]
+    assert any("uses the YuNet face model" in record.getMessage() for record in caplog.records)

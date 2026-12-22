@@ -24,6 +24,7 @@ import {
   automaticHighlightsRequest,
   automaticLook,
 } from "@/lib/automatic-outputs";
+import { effectiveClipCount } from "@/lib/clip-count";
 
 const T0 = Date.UTC(2026, 10, 29, 12, 0, 0);
 /** A job is queued for one step, then runs nine: done 20 s after it was created. */
@@ -63,7 +64,10 @@ async function pageRequests(jobId: string): Promise<CreateExportRequest[]> {
   );
   const result = await client.getResult(jobId);
   const requests: CreateExportRequest[] = [];
-  for (const candidate of result.candidates.slice(0, 10)) {
+  for (const candidate of result.candidates.slice(
+    0,
+    effectiveClipCount(result, job.options),
+  )) {
     const media = await client.getCandidateMedia(jobId, candidate.candidate_id);
     const request = automaticExportRequest(
       jobId,
@@ -127,6 +131,26 @@ describe("the mock's automatic outputs (#268)", () => {
     },
   );
 
+  it("uses the job's clip count for automatic clips and the highlights default", async () => {
+    const jobId = await finishedJob({
+      clip_count: 2,
+      outputs: { clips: true, highlights: true },
+    });
+
+    const found = await summary(jobId);
+    expect(found.exports.map((r) => r.candidate_id).sort()).toEqual([
+      "c001",
+      "c002",
+    ]);
+    const video = await client.getHighlights(found.highlights[0].render_id);
+    expect(video.segments.map((s) => s.candidate_id)).toEqual(["c001", "c002"]);
+    const implicit = await client.createHighlights({ job_id: jobId });
+    expect(implicit.highlights.segments.map((s) => s.candidate_id)).toEqual([
+      "c001",
+      "c002",
+    ]);
+  });
+
   it("starts no new renders when the results of a job with caption options open (#313)", async () => {
     const jobId = await finishedJob({
       layout: "stacked",
@@ -134,12 +158,13 @@ describe("the mock's automatic outputs (#268)", () => {
       outputs: { clips: true, highlights: true },
     });
     const made = await summary(jobId);
-    const options = {
+    const requestOptions = {
       text_color: "#00FF00",
       stroke_color: null,
       highlight_color: null,
       placement: "top",
     };
+    const options = { ...requestOptions, placement_y: null };
     // The job's own renders carry its options, as the server's do.
     for (const exp of await exportsOf(jobId)) {
       expect(exp.caption_options).toEqual(options);
@@ -167,9 +192,9 @@ describe("the mock's automatic outputs (#268)", () => {
     const video = await client.createHighlights(reel!);
 
     expect(requests.map((r) => r.caption_options)).toEqual(
-      requests.map(() => options),
+      requests.map(() => requestOptions),
     );
-    expect(reel?.caption_options).toEqual(options);
+    expect(reel?.caption_options).toEqual(requestOptions);
     expect(clips.map((c) => c.created)).toEqual(requests.map(() => false));
     expect(video.created).toBe(false);
     const after = await summary(jobId);

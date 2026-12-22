@@ -27,10 +27,12 @@ attach these fields to each `Candidate` (#65, #265, #303):
 The scale and thresholds are documented in docs/ml/scores-and-grades.md; the constants below
 are the source of truth.
 
-A YouTube video (#376) has no chat or viewer clips: their grades say so. When it was ranked by
-YouTube's "Most replayed" curve (`replay_peaks`), a fourth grade, ``most_replayed``, carries the
-curve's peak over the moment (its 0-1 value times 100 as points, weighted like chat in
-``display_score``), and the reason leads with it ("One of the most replayed parts of the video").
+A YouTube video (#376) has no viewer clips: that grade says so. Its Chat grade is graded when a
+live chat replay arrived, and its note says YouTube has no chat replay when it didn't. When it
+was ranked by YouTube's "Most replayed" curve (`replay_peaks`), a fourth grade, ``most_replayed``,
+carries the curve's peak over the moment (its 0-1 value times 100 as points, weighted like chat
+in ``display_score``), and the reason leads with it ("One of the most replayed parts of the
+video").
 
 When the default ranking's rules (`autoclipper.models.ranking_rules`, #192) lowered a
 candidate's score, its reason ends with what lowered it ("ranked lower: near the start of the
@@ -40,6 +42,7 @@ down-weighted moment that still ranks is never presented as plain hype.
 
 import logging
 import math
+import re
 import wave
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -458,8 +461,8 @@ def explain_candidates(
             ``chat_missing`` warning's ``download_failed`` reason), not because the VOD has
             none: the Chat grade's note says so. Only read when no chat arrived.
         audio_download_failed: The same for the audio and the Audio grade's note.
-        youtube: The video is a YouTube video (#376): the Chat and Viewer clips grades say
-            YouTube has neither.
+        youtube: The video is a YouTube video (#376): the Viewer clips grade says YouTube has
+            none, and the Chat grade's note says YouTube has no chat replay when no chat arrived.
         replay_peaks: ``candidate_id`` -> the highest "Most replayed" value (0-1) over the
             candidate (`autoclipper.ingest.youtube.replay_peak`; None where the curve doesn't
             reach), when the video was ranked by that curve. Adds the ``most_replayed`` grade.
@@ -489,7 +492,7 @@ def explain_candidates(
         clip_context = _ClipContext(False, _YOUTUBE_NO_CLIPS_NOTE, None)
     no_chat_note = (
         _YOUTUBE_NO_CHAT_NOTE
-        if youtube
+        if youtube and not chat_download_failed
         else _CHAT_NOT_DOWNLOADED_NOTE
         if chat_download_failed
         else _NO_CHAT_NOTE
@@ -571,16 +574,22 @@ def explain_candidates(
 
 _VIDEO_WORDS: Final = (
     ("Quiet stream moment", "Quiet moment"),
+    ("Loudest moment of stream", "Loudest moment of video"),
     ("this stream", "this video"),
     ("the stream", "the video"),
+    ("The stream", "The video"),
+    ("Stream events", "Chat events"),
+    ("stream events in chat", "chat events"),
 )
 """The stream wording a YouTube video's title, reason, notes and details say as "video" (#376)."""
+
+_VOD_WORD: Final = re.compile(r"\bVOD\b")
 
 
 def _video_words(text: str) -> str:
     for stream, video in _VIDEO_WORDS:
         text = text.replace(stream, video)
-    return text
+    return _VOD_WORD.sub("video", text)
 
 
 def _in_video_words(

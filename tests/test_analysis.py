@@ -253,6 +253,22 @@ def test_pipeline_counts_are_omitted_when_unknown_and_roundtrip_when_set() -> No
         result(n_chat_messages=-1)
 
 
+def test_clip_count_is_optional_and_limited_to_1_to_20() -> None:
+    plain = result(candidate(1, 1.0))
+    assert plain.clip_count is None
+    assert "clip_count" not in plain.model_dump(mode="json")
+
+    counted = result(candidate(1, 1.0), clip_count=5)
+    dumped = counted.model_dump(mode="json")
+    assert dumped["clip_count"] == 5
+    assert AnalysisResult.model_validate_json(counted.model_dump_json()) == counted
+    # The candidate list is not required to reach the clip count, nor limited by it.
+    assert len(counted.candidates) == 1
+    for bad in (0, 21, -1):
+        with pytest.raises(ValidationError):
+            result(candidate(1, 1.0), clip_count=bad)
+
+
 # --- Activity (#213) -----------------------------------------------------------------------------
 
 
@@ -673,3 +689,92 @@ def test_mock_example_window_scores_match_production_peak_finder_and_web_fixture
     assert ws.smoothed == rerun.smoothed
     assert ws.peak_indices == rerun.peak_indices
     assert ws.kept_peak_indices == rerun.kept_peak_indices
+
+
+def test_title_source_requires_a_title_and_roundtrips() -> None:
+    with pytest.raises(ValidationError, match="title_source is set only together with a title"):
+        candidate(1, title_source="llm")
+    titled = result(candidate(1, title="Chat wakes up", title_source="llm"))
+    assert titled.model_dump(mode="json")["candidates"][0]["title_source"] == "llm"
+    assert AnalysisResult.model_validate_json(titled.model_dump_json()) == titled
+
+
+def test_viewer_moment_must_end_after_it_starts() -> None:
+    with pytest.raises(ValidationError, match="viewer_moment end_s must be after start_s"):
+        ViewerMoment(start_s=20.0, end_s=20.0, n_clips=1)
+    assert ViewerMoment(start_s=20.0, end_s=20.5, n_clips=1).end_s == 20.5
+
+
+def test_window_signals_series_must_have_the_same_length_as_their_z_scores() -> None:
+    with pytest.raises(ValidationError, match="chat: series lengths differ"):
+        WindowSignals(chat_rate=(1.0, 2.0), chat_z=(0.0,), chat_mean=1.5, chat_std=0.5)
+    with pytest.raises(ValidationError, match="loudness: series lengths differ"):
+        WindowSignals(loudness=(0.1, 0.2), loudness_z=(0.0,), loudness_mean=0.15, loudness_std=0.05)
+
+
+def _window_scores(**changes: object) -> WindowScores:
+    data: dict[str, object] = {
+        "start_s": 0.0,
+        "window_s": 10.0,
+        "stride_s": 10.0,
+        "scores": (1.0, 2.0),
+        "smoothed": (1.5, 1.5),
+        "smooth_windows": 3,
+        "min_gap_s": 60.0,
+    }
+    data.update(changes)
+    return WindowScores(**data)  # type: ignore[arg-type]
+
+
+def test_window_scores_peak_indices_are_in_range_and_unique() -> None:
+    with pytest.raises(ValidationError, match="peak_indices out of range for 2 windows"):
+        _window_scores(peak_indices=(2,))
+    with pytest.raises(
+        ValidationError, match="peak_indices must be strictly increasing and unique"
+    ):
+        _window_scores(peak_indices=(0, 0))
+    with pytest.raises(
+        ValidationError, match="peak_indices must be strictly increasing and unique"
+    ):
+        _window_scores(peak_indices=(1, 0))
+
+
+def test_window_scores_candidate_peaks_are_in_range_and_unique() -> None:
+    with pytest.raises(ValidationError, match="out of range for 2 windows"):
+        _window_scores(candidate_peaks=(CandidatePeak(candidate_id="c001", window_index=2),))
+    with pytest.raises(ValidationError, match="candidate_peaks lists c001 more than once"):
+        _window_scores(
+            candidate_peaks=(
+                CandidatePeak(candidate_id="c001", window_index=0),
+                CandidatePeak(candidate_id="c001", window_index=1),
+            )
+        )
+
+
+def test_window_scores_must_lie_inside_the_vod_and_analysis_range() -> None:
+    past_vod = _window_scores(
+        start_s=350.0,
+        scores=(1.0, 2.0, 3.0),
+        smoothed=(1.0, 2.0, 3.0),
+    )
+    with pytest.raises(ValidationError, match=r"extends past vod\.duration_s"):
+        result(candidate(1, 2.5, start=10.0), window_scores=past_vod)
+
+    past_range = _window_scores(
+        start_s=100.0,
+        scores=(1.0, 2.0, 3.0, 4.0, 5.0),
+        smoothed=(1.0, 2.0, 3.0, 4.0, 5.0),
+    )
+    with pytest.raises(ValidationError, match="window_scores ends after analysis_range"):
+        result(
+            candidate(1, 2.5, start=110.0),
+            analysis_range=AnalysisRange(start_s=100.0, end_s=145.0),
+            window_scores=past_range,
+        )
+
+
+def test_ai_fields_need_ai_helper_info() -> None:
+    with pytest.raises(ValidationError, match="ai_summary and ai_nudge need ai_helper"):
+        result(candidate(1, 1.0, ai_summary="A loud moment"))
+    with pytest.raises(ValidationError, match="ai_summary and ai_nudge need ai_helper"):
+        result(candidate(1, 1.0, ai_nudge=0.01))

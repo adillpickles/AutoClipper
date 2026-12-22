@@ -28,7 +28,8 @@ const TRY_WITHIN = 0.4;
 export function posterTries(durationS: number, firstS: number): number[] {
   if (!Number.isFinite(durationS) || durationS <= 0) return [0];
   const last = Math.max(0, durationS - 0.1);
-  const first = Math.min(Math.max(0, firstS), last);
+  const start = Number.isFinite(firstS) ? firstS : 0;
+  const first = Math.min(Math.max(0, start), last);
   const limit = Math.min(last, first + durationS * TRY_WITHIN);
   return [
     first,
@@ -63,6 +64,7 @@ export function pickPoster(
   shares: readonly number[],
   tries: number,
 ): number | null {
+  if (shares.length === 0) return null;
   const light = shares.findIndex((share) => share <= DARK_FRAME_SHARE);
   if (light !== -1) return light;
   if (shares.length < tries) return null;

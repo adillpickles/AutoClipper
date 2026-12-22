@@ -44,13 +44,23 @@ def rank_candidates(candidates: Sequence[Candidate]) -> list[Candidate]:
     return sorted(candidates, key=lambda c: (-c.score, c.start_s, c.candidate_id))
 
 
+def _require_unique_ids(candidates: Sequence[Candidate]) -> None:
+    seen: set[str] = set()
+    for candidate in candidates:
+        if candidate.candidate_id in seen:
+            raise ValueError(f"duplicate candidate_id: {candidate.candidate_id!r}")
+        seen.add(candidate.candidate_id)
+
+
 def match_candidates(
     candidates: Sequence[Candidate], moments: Sequence[Moment], *, tol_s: float = TOL_S
 ) -> dict[str, str]:
     """Match candidates to moments one to one; returns ``{candidate_id: moment_id}``.
 
     Candidates are processed in `rank_candidates` order. Unmatched candidates are absent.
+    Candidate IDs must be unique.
     """
+    _require_unique_ids(candidates)
     unclaimed = {moment.moment_id: moment for moment in moments}
     matches: dict[str, str] = {}
     for candidate in rank_candidates(candidates):
@@ -80,6 +90,7 @@ def hit_rate_at_k(
 
     A VOD with fewer than `k` candidates is scored on what it has; one with none scores 0.
     Returns None for a VOD without moments: it is excluded from the metric, not scored 0.
+    Candidate IDs must be unique.
     """
     if not moments:
         return None
@@ -122,6 +133,7 @@ def top_clip_recall_at_k(
     """Fraction of `top_moment_ids` that the top `k` candidates match (None if there are none).
 
     The one-to-one matching runs against all moments, so a candidate claims at most one.
+    Candidate IDs must be unique.
     """
     if not top_moment_ids:
         return None
@@ -156,13 +168,13 @@ def ndcg_at_k(
     The top `k` candidates, in `rank_candidates` order, are matched one to one with the
     moments; candidate *i* (1-based) gains the strength of its matched moment (0 when it matched
     none) discounted by ``log2(i + 1)``. The sum is divided by the ideal: the `k` strongest
-    moments in that order.
+    moments in that order. Candidate IDs must be unique.
 
     Returns:
         None when no moment has a positive strength (nothing to rank, so the VOD is excluded).
 
     Raises:
-        ValueError: A strength is negative or not finite.
+        ValueError: A candidate ID repeats, or a strength is negative or not finite.
     """
     gains = [strengths.get(m.moment_id, 0.0) for m in moments]
     if any(not math.isfinite(g) or g < 0 for g in gains):

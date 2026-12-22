@@ -12,6 +12,7 @@
 // The render itself is followed by `render` (`useHighlightsRender`), which the results page
 // holds: closing the dialog leaves it running, the toolbar shows it, and reopening shows it here.
 
+import { useRouter } from "next/navigation";
 import {
   useEffect,
   useEffectEvent,
@@ -19,26 +20,27 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent,
+  type PointerEvent,
   type ReactNode,
 } from "react";
 
 import { CaptionOptionsControl } from "@/components/pickers/caption-options";
 import { PosterVideo } from "@/components/poster-video";
+import { HighlightsProgressPanel } from "@/components/progress/highlights-progress";
 import { ShareMenu } from "@/components/share-menu";
-import { Button, buttonClasses } from "@/components/ui/button";
+import { Button, buttonClasses, FOCUS_RING } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { ErrorState } from "@/components/ui/error-state";
-import { CheckIcon, DownloadIcon } from "@/components/ui/icons";
+import { CheckIcon, DownloadIcon, EditIcon } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { inputClasses } from "@/components/ui/input";
 import { MediaChip } from "@/components/ui/media-tile";
-import { ProgressBar, Spinner } from "@/components/ui/progress";
+import { Spinner } from "@/components/ui/progress";
 import { ordinal } from "@/components/ui/progress-pill";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
-import { StatusChip } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { getApiClient } from "@/lib/api/client";
-import { HIGHLIGHTS_STAGES } from "@/lib/api/stages";
 import type {
   Candidate,
   CaptionOptions,
@@ -54,9 +56,19 @@ import {
 } from "@/lib/automatic-outputs";
 import { buildHighlightsFilename } from "@/lib/filenames";
 import { formatTime, parseTime } from "@/lib/format";
-import { rememberedTrims, type SavedTrim } from "@/lib/job-state";
+import { highlightsEditHref } from "@/lib/highlights-edit";
+import {
+  clearHighlightsDraft,
+  clearRememberedTrim,
+  highlightsDraft,
+  isTrimReset,
+  markHighlightsEditing,
+  rememberHighlightsDraft,
+  rememberedTrims,
+  rememberTrim,
+  type SavedTrim,
+} from "@/lib/job-state";
 import { titleFor } from "@/lib/reason";
-import { renderPercent, renderProgressText } from "@/lib/render-progress";
 import {
   requestOf,
   useHighlightsRender,
@@ -77,6 +89,9 @@ const TRIM_INPUT = inputClasses({
   fullWidth: false,
   className: "w-[5.75rem] px-2",
 });
+
+/** The order moments play in: stream order, best first, or the user's own order. */
+type Order = "chronological" | "rank" | "custom";
 
 interface Trim {
   checked: boolean;
@@ -100,6 +115,7 @@ type Stage =
       kind: "failed";
       message: string;
       request: CreateHighlightsRequest | null;
+      highlightsId: string | null;
     };
 
 /** What the dialog shows: the search, the picker, or the render `render` follows. */
@@ -142,6 +158,22 @@ function initialTrimFor(
   return { checked: true, start_s: candidate.start_s, end_s: candidate.end_s };
 }
 
+/** The IDs of the best-ranked moments whose lengths fit in one highlights video together. */
+function fittingMoments(
+  candidates: readonly Candidate[],
+  trimOf: (candidate: Candidate) => Trim,
+): ReadonlySet<string> {
+  const fitting = new Set<string>();
+  let totalS = 0;
+  for (const candidate of [...candidates].sort((a, b) => a.rank - b.rank)) {
+    const { start_s, end_s } = trimOf(candidate);
+    if (totalS + (end_s - start_s) > MAX_TOTAL_S) continue;
+    totalS += end_s - start_s;
+    fitting.add(candidate.candidate_id);
+  }
+  return fitting;
+}
+
 /** The stage `render` is at, once the dialog shows it. */
 function renderStage(
   render: Exclude<HighlightsRender, { phase: "idle" }>,
@@ -155,6 +187,7 @@ function renderStage(
         kind: "failed",
         message: render.message,
         request: render.request,
+        highlightsId: render.highlightsId,
       };
     case "following": {
       const video = render.video;
@@ -211,14 +244,61 @@ export function HighlightsDialog({
   render?: HighlightsRenderControl;
   onClose: () => void;
 }) {
+  const router = useRouter();
   const ownRender = useHighlightsRender();
   const control = heldRender ?? ownRender;
   const captionsAllowed =
     captionsStatus === "available" || captionsStatus === "unknown";
+  // The picker's state saved before the trip to the clip editor, if this dialog is the way
+  // back. Consumed once into state, then cleared so a later open starts fresh.
+  const [draft] = useState(() => highlightsDraft(jobId));
+  useEffect(() => {
+    if (draft !== null) clearHighlightsDraft(jobId);
+  }, [draft, jobId]);
   // Store only in-dialog edits so trims arriving asynchronously from remembered exports
   // apply automatically until the user edits that row in the picker.
-  const [overrides, setOverrides] = useState<Record<string, Partial<Trim>>>({});
-  const effectiveInitialTrims = initialTrims ?? rememberedTrims(jobId);
+  const [overrides, setOverrides] = useState<Record<string, Partial<Trim>>>(
+    () =>
+      draft === null
+        ? {}
+        : Object.fromEntries(
+            candidates.map((candidate) => [
+              candidate.candidate_id,
+              { checked: draft.picked.includes(candidate.candidate_id) },
+            ]),
+          ),
+  );
+  // Coming back from the editor, its saved trims win over any trims passed in earlier; a
+  // candidate the editor reset (no saved trim, reset marker set) falls back to its own bounds.
+  const effectiveInitialTrims = (() => {
+    if (draft === null) return initialTrims ?? rememberedTrims(jobId);
+    const remembered = rememberedTrims(jobId);
+    const merged: Record<string, SavedTrim> = {};
+    for (const candidate of candidates) {
+      const id = candidate.candidate_id;
+      const saved = remembered[id];
+      if (saved) {
+        merged[id] = saved;
+      } else if (
+        !isTrimReset(jobId, id) &&
+        initialTrims !== undefined &&
+        id in initialTrims
+      ) {
+        merged[id] = initialTrims[id];
+      }
+    }
+    return merged;
+  })();
+  // Ticked at first: the best moments that fit in one video, as the automatic video picks them.
+  const [fitting] = useState(() =>
+    fittingMoments(candidates, (candidate) =>
+      initialTrimFor(
+        candidate,
+        effectiveInitialTrims[candidate.candidate_id],
+        segmentBoundsFor(exportBounds?.[candidate.candidate_id], vodDurationS),
+      ),
+    ),
+  );
   const trims: Record<string, Trim> = Object.fromEntries(
     candidates.map((candidate) => {
       const bounds = segmentBoundsFor(
@@ -231,20 +311,34 @@ export function HighlightsDialog({
         bounds,
       );
       const override = overrides[candidate.candidate_id];
-      return [candidate.candidate_id, { ...base, ...override }];
+      return [
+        candidate.candidate_id,
+        { ...base, checked: fitting.has(candidate.candidate_id), ...override },
+      ];
     }),
   );
-  const [order, setOrder] = useState<"chronological" | "rank">("chronological");
+  const [order, setOrder] = useState<Order>(
+    () => draft?.order ?? "chronological",
+  );
+  // The user's own play order, once they drag a tile or move it with the arrow keys. Its ids
+  // cover every candidate, so an unticked moment keeps its place if it is ticked again. Kept
+  // as a list: duplicate entries and their positions survive the editor round trip.
+  const [customOrder, setCustomOrder] = useState<string[]>(() => [
+    ...(draft?.customOrder ?? []),
+  ]);
+  const [orderAnnouncement, setOrderAnnouncement] = useState("");
   // Until the switch is touched, captions are as the job's automatic renders have them, so the
   // default request is the automatic video's and the server returns it (§ 6.1a, § 7.1).
-  const [captionsChoice, setCaptions] = useState<boolean | null>(null);
+  const [captionsChoice, setCaptions] = useState<boolean | null>(
+    () => draft?.captionsChoice ?? null,
+  );
   const captions = captionsChoice ?? automatic?.captions ?? false;
   const captionStyle = automatic?.caption_style ?? null;
   // The caption colours and placement (§ 6.6a): the job's, as its automatic video has them, until
   // the user picks (undefined follows the job's), so the default request still matches that video.
   const [optionsChoice, setOptionsChoice] = useState<
     CaptionOptions | null | undefined
-  >(undefined);
+  >(() => (draft?.optionsSet ? draft.optionsChoice : undefined));
   const captionOptions =
     optionsChoice === undefined
       ? normalizedCaptionOptions(automatic?.caption_options)
@@ -291,12 +385,15 @@ export function HighlightsDialog({
   // finished file plays and downloads without it.
   const lookKey = automaticKey ?? (findLatest ? "latest" : null);
   // Looking only while there's something to look for; otherwise the picker shows at once.
+  // Coming back from the clip editor always shows the picks being edited, not an earlier video.
   const [view, setView] = useState<View>(() =>
-    control.render.phase !== "idle"
-      ? "render"
-      : lookKey !== null
-        ? "looking"
-        : "picking",
+    draft !== null
+      ? "picking"
+      : control.render.phase !== "idle"
+        ? "render"
+        : lookKey !== null
+          ? "looking"
+          : "picking",
   );
   if (view === "looking" && lookKey === null) {
     setView("picking");
@@ -385,11 +482,56 @@ export function HighlightsDialog({
     );
   }
 
+  /**
+   * Save the picked moments' trims, any trim moved here and the picker's draft, then open the
+   * clip editor on the picked moments in play order. The draft keeps its lists as ordered lists
+   * (duplicates and positions included) so the picker comes back exactly as it was.
+   */
+  function editPickedClips() {
+    const picked = sequence.map((item) => item.candidate_id);
+    if (picked.length === 0) return;
+    for (const candidate of candidates) {
+      const trim = trims[candidate.candidate_id];
+      const own = overrides[candidate.candidate_id];
+      const moved = own?.start_s !== undefined || own?.end_s !== undefined;
+      if (!trim.checked && !moved) continue;
+      if (
+        Math.abs(trim.start_s - candidate.start_s) <= 1e-6 &&
+        Math.abs(trim.end_s - candidate.end_s) <= 1e-6
+      ) {
+        clearRememberedTrim(jobId, candidate.candidate_id, {
+          recordReset: true,
+        });
+      } else {
+        rememberTrim(jobId, candidate.candidate_id, {
+          start_s: trim.start_s,
+          end_s: trim.end_s,
+        });
+      }
+    }
+    rememberHighlightsDraft(jobId, {
+      picked,
+      order,
+      customOrder: [...customOrder],
+      captionsChoice,
+      optionsSet: optionsChoice !== undefined,
+      optionsChoice: optionsChoice === undefined ? null : optionsChoice,
+    });
+    markHighlightsEditing(jobId);
+    onClose();
+    router.push(highlightsEditHref(jobId, picked[0], picked));
+  }
+
   function pickedRequest(): CreateHighlightsRequest {
     const captioned = captionsAllowed ? captions : false;
     return {
       job_id: jobId,
-      segments,
+      // In the order the video will play them; with `custom` the server keeps it as sent.
+      segments: sequence.map((item) => ({
+        candidate_id: item.candidate_id,
+        start_s: trims[item.candidate_id].start_s,
+        end_s: trims[item.candidate_id].end_s,
+      })),
       order,
       captions: captioned,
       ...(captioned && captionStyle ? { caption_style: captionStyle } : {}),
@@ -424,11 +566,72 @@ export function HighlightsDialog({
         ),
       );
       setOrder(request.order ?? "chronological");
+      setCustomOrder(
+        request.order === "custom"
+          ? (request.segments ?? []).map((segment) => segment.candidate_id)
+          : [],
+      );
       setCaptions(request.captions ?? false);
       if (request.captions)
         setOptionsChoice(normalizedCaptionOptions(request.caption_options));
     }
     setView("picking");
+  }
+
+  /**
+   * Try again with a failed render's own request. It is known when the dialog made the render;
+   * a render picked up by ID can recover it from the record once the server answers again, so
+   * Try again never falls back to the picker's defaults. With neither, start over in the picker.
+   */
+  function retryFailed(
+    request: CreateHighlightsRequest | null,
+    highlightsId: string | null,
+  ) {
+    if (request !== null) {
+      make(request);
+      return;
+    }
+    if (highlightsId === null) {
+      setView("picking");
+      return;
+    }
+    follow(
+      async () => {
+        const client = getApiClient();
+        const video = await client.getHighlights(highlightsId);
+        if (video.state !== "failed") return video;
+        // The record knows what failed: retry that same request (its own request may itself
+        // fail to start, which keeps the ID so Try again can recover it again).
+        return (await client.createHighlights(requestOf(video))).highlights;
+      },
+      null,
+      highlightsId,
+    );
+  }
+
+  /** Adjust a failed render's moments, recovering its request from the record by ID if needed. */
+  async function adjustFailed(
+    request: CreateHighlightsRequest | null,
+    highlightsId: string | null,
+  ) {
+    if (request !== null) {
+      adjust(request);
+      return;
+    }
+    if (highlightsId === null) {
+      setView("picking");
+      return;
+    }
+    try {
+      const video = await getApiClient().getHighlights(highlightsId);
+      if (video.state === "failed") {
+        adjust(requestOf(video));
+      } else {
+        follow(async () => video, requestOf(video), highlightsId);
+      }
+    } catch {
+      // Still unreachable: stay on the failure, where Try again can recover it once it answers.
+    }
   }
 
   // Picks up the found video with the latest `follow`, without making the search an effect of
@@ -512,7 +715,75 @@ export function HighlightsDialog({
     };
   }, [lookKey, jobId, findLatest]);
 
-  const sequence = sequenceFor(candidates, trims, order);
+  const sequence = sequenceFor(candidates, trims, order, customOrder);
+
+  /** Every candidate's id in the shown order first, then the rest, to start a custom order. */
+  function seedCustomOrder(from: Order): string[] {
+    const ordered = sequenceFor(candidates, trims, from).map(
+      (item) => item.candidate_id,
+    );
+    const placed = new Set(ordered);
+    return [
+      ...ordered,
+      ...candidates
+        .filter((candidate) => !placed.has(candidate.candidate_id))
+        .map((candidate) => candidate.candidate_id),
+    ];
+  }
+
+  /**
+   * Move the entry at `fromIndex` to `toIndex` among the ticked moments (custom orders can
+   * repeat a candidate, so entries are positions in the play order, not candidate IDs),
+   * switching to Custom order. Returns whether the play order visibly changed.
+   */
+  function moveMoment(fromIndex: number, toIndex: number): boolean {
+    const current = sequence.map((item) => item.candidate_id);
+    if (fromIndex < 0 || fromIndex >= current.length) return false;
+    const target = Math.min(current.length - 1, Math.max(0, toIndex));
+    if (target === fromIndex) return false;
+    const base =
+      order === "custom" && customOrder.length > 0
+        ? [...customOrder]
+        : seedCustomOrder(order);
+    const known = new Set(base);
+    for (const candidate of candidates) {
+      if (!known.has(candidate.candidate_id)) {
+        base.push(candidate.candidate_id);
+      }
+    }
+    const movedId = current[fromIndex];
+    if (movedId === undefined) return false;
+    const nextTicked = [...current];
+    nextTicked.splice(fromIndex, 1);
+    nextTicked.splice(target, 0, movedId);
+    const ticked = new Set(current);
+    let nextIndex = 0;
+    const nextOrder = base.map((id) =>
+      ticked.has(id) ? (nextTicked[nextIndex++] ?? id) : id,
+    );
+    // Swapping two identical repeated pieces leaves the visible order unchanged: nothing moved.
+    if (
+      order === "custom" &&
+      nextOrder.length === base.length &&
+      nextOrder.every((id, index) => id === base[index])
+    ) {
+      return false;
+    }
+    setCustomOrder(nextOrder);
+    if (order !== "custom") setOrder("custom");
+    const rank = sequence[fromIndex]?.rank;
+    if (rank !== undefined) {
+      setOrderAnnouncement(
+        `Moved moment #${rank} to ${ordinal(target + 1)} place.`,
+      );
+    }
+    return true;
+  }
+
+  const orderOptions: readonly { value: Order; label: string }[] =
+    order === "custom"
+      ? [...STREAM_ORDER_OPTIONS, CUSTOM_ORDER_OPTION]
+      : STREAM_ORDER_OPTIONS;
   const overBudget = !invalidSegment && totalS > MAX_TOTAL_S;
   const canMake =
     segments.length > 0 &&
@@ -571,9 +842,12 @@ export function HighlightsDialog({
                   <SegmentedToggle
                     label="Order"
                     size="sm"
-                    options={ORDER_OPTIONS}
+                    options={orderOptions}
                     value={order}
-                    onChange={setOrder}
+                    onChange={(next) => {
+                      setOrder(next);
+                      if (next !== "custom") setCustomOrder([]);
+                    }}
                   />
                   <InfoTip label="About the highlights video">
                     One 16:9 video from the ticked moments, joined in the chosen
@@ -589,7 +863,10 @@ export function HighlightsDialog({
                 </div>
               </div>
 
-              <SequencePreview sequence={sequence} />
+              <SequencePreview sequence={sequence} onMove={moveMoment} />
+              <p role="status" className="sr-only">
+                {orderAnnouncement}
+              </p>
             </section>
 
             {/* Named by "Moments" alone, not the (i) button's label too. One flat list: rows
@@ -743,6 +1020,7 @@ export function HighlightsDialog({
                   value={captionOptions}
                   onChange={(next) => setOptionsChoice(next)}
                   layout={null}
+                  positionDraggable
                   unsupported={!optionsSupported}
                 />
               )}
@@ -766,16 +1044,24 @@ export function HighlightsDialog({
                 <Button
                   ref={retryRef}
                   size="sm"
-                  onClick={() => make(stage.request ?? undefined)}
+                  onClick={() =>
+                    stage.request === null && stage.highlightsId === null
+                      ? setView("picking")
+                      : retryFailed(stage.request, stage.highlightsId)
+                  }
                 >
-                  Try again
+                  {stage.request === null && stage.highlightsId === null
+                    ? "Start over"
+                    : "Try again"}
                 </Button>
               }
               secondaryAction={
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => adjust(stage.request)}
+                  onClick={() =>
+                    void adjustFailed(stage.request, stage.highlightsId)
+                  }
                 >
                   Adjust the moments
                 </Button>
@@ -813,27 +1099,38 @@ export function HighlightsDialog({
 
       {stage.kind === "picking" && (
         <div className="flex flex-col gap-3 border-t border-border-subtle px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
-          <p
-            className={`text-sm ${
-              sourceGone || invalidSegment || overBudget
-                ? "font-medium text-status-warning"
-                : "text-ink-secondary"
-            }`}
-            aria-live="polite"
-          >
-            {segments.length === 0
-              ? "Tick at least one moment."
-              : sourceGone
-                ? goneCount === segments.length
-                  ? "This stream's video isn't available, so a new video can't be made."
-                  : "Some ticked moments' video isn't available. Untick them to make the video."
-                : invalidSegment
-                  ? "Check that each ticked moment stays within its allowed range and max length."
-                  : `${segments.length} ${
-                      segments.length === 1 ? "moment" : "moments"
-                    } · ${formatTime(totalS)} together`}
-            {overBudget && !sourceGone && " · over 15 minutes, untick some"}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={editPickedClips}
+              disabled={segments.length === 0}
+            >
+              <EditIcon />
+              Edit clips
+            </Button>
+            <p
+              className={`text-sm ${
+                sourceGone || invalidSegment || overBudget
+                  ? "font-medium text-status-warning"
+                  : "text-ink-secondary"
+              }`}
+              aria-live="polite"
+            >
+              {segments.length === 0
+                ? "Tick at least one moment."
+                : sourceGone
+                  ? goneCount === segments.length
+                    ? "This stream's video isn't available, so a new video can't be made."
+                    : "Some ticked moments' video isn't available. Untick them to make the video."
+                  : invalidSegment
+                    ? "Check that each ticked moment stays within its allowed range and max length."
+                    : `${segments.length} ${
+                        segments.length === 1 ? "moment" : "moments"
+                      } · ${formatTime(totalS)} together`}
+              {overBudget && !sourceGone && " · over 15 minutes, untick some"}
+            </p>
+          </div>
           <Button
             onClick={() => make()}
             disabled={!canMake}
@@ -915,10 +1212,11 @@ function MomentThumb({
   );
 }
 
-const ORDER_OPTIONS = [
+const STREAM_ORDER_OPTIONS = [
   { value: "chronological", label: "Stream order" },
   { value: "rank", label: "Best first" },
 ] as const;
+const CUSTOM_ORDER_OPTION = { value: "custom", label: "Custom" } as const;
 
 /**
  * A VOD time field (h:mm:ss) that takes h:mm:ss, m:ss or plain seconds. What's typed applies on
@@ -1001,20 +1299,49 @@ function TimeField({
 
 /**
  * The ticked moments in the order the video will play them: stream order sorts by start
- * time, best first by rank. Durations are clamped at zero so a half-typed trim never draws
- * a negative block.
+ * time, best first by rank, and custom follows `customOrder` (any moment it doesn't name yet
+ * comes after those in stream order). Durations are clamped at zero so a half-typed trim never
+ * draws a negative block.
  */
 export function sequenceFor(
   candidates: Candidate[],
   trims: Record<string, { checked: boolean; start_s: number; end_s: number }>,
-  order: "chronological" | "rank",
+  order: Order,
+  customOrder: readonly string[] = [],
 ): { candidate_id: string; rank: number; duration_s: number }[] {
   const ticked = candidates.filter((c) => trims[c.candidate_id]?.checked);
-  const sorted = [...ticked].sort((a, b) =>
-    order === "rank"
-      ? a.rank - b.rank
-      : trims[a.candidate_id].start_s - trims[b.candidate_id].start_s,
-  );
+  // As the renderer orders them (§ 7.1): by start, then end, then rank.
+  const inStreamOrder = (a: Candidate, b: Candidate) => {
+    const [first, second] = [trims[a.candidate_id], trims[b.candidate_id]];
+    return (
+      first.start_s - second.start_s ||
+      first.end_s - second.end_s ||
+      a.rank - b.rank
+    );
+  };
+  let sorted: Candidate[];
+  if (order === "rank") {
+    sorted = [...ticked].sort((a, b) => a.rank - b.rank);
+  } else if (order === "custom") {
+    const byId = new Map(
+      candidates.map((candidate) => [candidate.candidate_id, candidate]),
+    );
+    // Every occurrence in `customOrder` is its own play-order entry, so repeated moments
+    // (allowed by the contract) keep each entry in order.
+    const placed: Candidate[] = [];
+    const named = new Set<string>();
+    for (const id of customOrder) {
+      named.add(id);
+      const candidate = byId.get(id);
+      if (candidate && trims[id]?.checked) placed.push(candidate);
+    }
+    const unplaced = ticked
+      .filter((candidate) => !named.has(candidate.candidate_id))
+      .sort(inStreamOrder);
+    sorted = [...placed, ...unplaced];
+  } else {
+    sorted = [...ticked].sort(inStreamOrder);
+  }
   return sorted.map((candidate) => {
     const trim = trims[candidate.candidate_id];
     const duration = trim.end_s - trim.start_s;
@@ -1026,12 +1353,37 @@ export function sequenceFor(
   });
 }
 
-/** The finished video as a strip: one block per moment, as wide as it is long. */
+/**
+ * The finished video as a strip: one block per moment, as wide as it is long. With `onMove`
+ * each tile is a drag handle (drag left/right) and a focusable control: the left and right
+ * arrow keys move it one place, and focus stays on the moved tile.
+ */
 function SequencePreview({
   sequence,
+  onMove,
 }: {
   sequence: { candidate_id: string; rank: number; duration_s: number }[];
+  /** Move an entry in the play order (by position, so repeated pieces move individually). */
+  onMove?: (fromIndex: number, toIndex: number) => boolean;
 }) {
+  const hintId = useId();
+  const keysId = useId();
+  const listRef = useRef<HTMLOListElement | null>(null);
+  const tileRefs = useRef<(HTMLLIElement | null)[]>([]);
+  const pendingFocus = useRef<number | null>(null);
+  const drag = useRef<{
+    index: number;
+    startX: number;
+    moved: boolean;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    if (pendingFocus.current !== null) {
+      tileRefs.current[pendingFocus.current]?.focus();
+      pendingFocus.current = null;
+    }
+  }, [sequence]);
+
   if (sequence.length === 0) {
     return (
       <div className="flex h-12 items-center justify-center rounded-card bg-surface-canvas text-sm text-ink-tertiary max-sm:h-9">
@@ -1039,24 +1391,150 @@ function SequencePreview({
       </div>
     );
   }
+
+  /**
+   * Where a tile dragged from `from` belongs with the pointer at `clientX`: past every tile whose
+   * middle the pointer has crossed. Tiles are as wide as their clips are long, so going by the
+   * nearest one instead would swap a short and a long tile back and forth.
+   */
+  function targetIndexAt(clientX: number, from: number): number {
+    const middle = (index: number) => {
+      const rect = tileRefs.current[index]?.getBoundingClientRect();
+      return rect ? rect.left + rect.width / 2 : null;
+    };
+    let target = from;
+    for (let i = from + 1; i < sequence.length; i += 1) {
+      const at = middle(i);
+      if (at === null || clientX <= at) break;
+      target = i;
+    }
+    if (target !== from) return target;
+    for (let i = from - 1; i >= 0; i -= 1) {
+      const at = middle(i);
+      if (at === null || clientX >= at) break;
+      target = i;
+    }
+    return target;
+  }
+
   return (
     <div className="flex flex-col gap-1.5">
-      <p aria-hidden="true" className="text-xs text-ink-tertiary">
-        Play order
-      </p>
+      <div className="flex items-baseline justify-between gap-2">
+        <p aria-hidden="true" className="text-xs text-ink-tertiary">
+          Play order
+        </p>
+        {onMove && (
+          <p id={hintId} className="text-xs text-ink-tertiary">
+            Drag to reorder
+          </p>
+        )}
+      </div>
+      {onMove && (
+        <span id={keysId} className="sr-only">
+          Use the left and right arrow keys to change the order.
+        </span>
+      )}
       {/* On a phone the lengths are left out, so the blocks are shorter and the ranks drop
           their "#", which keeps ten of them ("10" included) inside the strip. */}
       <ol
+        ref={listRef}
         aria-label="Play order"
         className="flex h-12 gap-[3px] overflow-hidden rounded-card bg-surface-canvas p-[3px] max-sm:h-9"
+        onPointerDown={
+          onMove
+            ? (event: PointerEvent<HTMLOListElement>) => {
+                if (typeof event.button === "number" && event.button !== 0) {
+                  return;
+                }
+                const tile = (
+                  event.target as HTMLElement | null
+                )?.closest<HTMLLIElement>("li");
+                if (!tile) return;
+                const index = Array.from(event.currentTarget.children).indexOf(
+                  tile,
+                );
+                if (index < 0) return;
+                drag.current = { index, startX: event.clientX, moved: false };
+                tile.focus();
+                if (
+                  typeof event.currentTarget.setPointerCapture === "function"
+                ) {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                }
+              }
+            : undefined
+        }
+        onPointerMove={
+          onMove
+            ? (event: PointerEvent<HTMLOListElement>) => {
+                const state = drag.current;
+                if (state === null) return;
+                if (!state.moved) {
+                  if (Math.abs(event.clientX - state.startX) < 4) return;
+                  state.moved = true;
+                }
+                const from = state.index;
+                const to = targetIndexAt(event.clientX, from);
+                if (to !== from && onMove(from, to)) {
+                  state.index = to;
+                  pendingFocus.current = to; // the outline follows the dragged tile
+                }
+              }
+            : undefined
+        }
+        onPointerUp={
+          onMove
+            ? (event: PointerEvent<HTMLOListElement>) => {
+                drag.current = null;
+                if (
+                  typeof event.currentTarget.releasePointerCapture ===
+                  "function"
+                ) {
+                  event.currentTarget.releasePointerCapture(event.pointerId);
+                }
+              }
+            : undefined
+        }
+        onPointerCancel={
+          onMove
+            ? () => {
+                drag.current = null;
+              }
+            : undefined
+        }
       >
         {sequence.map((item, index) => (
           <li
-            key={item.candidate_id}
+            key={index}
+            ref={(node) => {
+              tileRefs.current[index] = node;
+            }}
+            tabIndex={onMove ? 0 : undefined}
             aria-label={`${ordinal(index + 1)}: moment #${item.rank}, ${formatTime(item.duration_s)}`}
+            aria-describedby={onMove ? `${hintId} ${keysId}` : undefined}
             style={{ flexGrow: Math.max(item.duration_s, 1) }}
+            onKeyDown={
+              onMove
+                ? (event: KeyboardEvent<HTMLLIElement>) => {
+                    if (
+                      event.key !== "ArrowLeft" &&
+                      event.key !== "ArrowRight"
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    const to = index + (event.key === "ArrowLeft" ? -1 : 1);
+                    if (to < 0 || to >= sequence.length) return;
+                    if (onMove(index, to)) pendingFocus.current = to;
+                  }
+                : undefined
+            }
             className={`flex min-w-7 basis-0 flex-col justify-between overflow-hidden rounded-[0.4375rem] border border-accent/60 px-1.5 py-1 text-ink-primary max-sm:items-center max-sm:justify-center max-sm:px-0.5 ${
               index % 2 === 0 ? "bg-accent/30" : "bg-accent/20"
+            } ${
+              onMove
+                ? `cursor-grab touch-pan-y select-none active:cursor-grabbing ${FOCUS_RING}`
+                : ""
             }`}
           >
             <span className="text-2xs leading-4 font-bold tabular-nums">
@@ -1085,104 +1563,6 @@ function LengthMeter({ totalS }: { totalS: number }) {
         className={`h-full rounded-pill transition-[width] duration-300 ease-out motion-reduce:transition-none ${fill >= 1 ? "bg-status-warning" : "bg-accent"}`}
         style={{ width: `${Math.round(fill * 100)}%` }}
       />
-    </div>
-  );
-}
-
-function HighlightsProgressPanel({
-  highlights,
-  keepsGoing,
-}: {
-  highlights: HighlightsVideo | null;
-  /** The page follows the render, so closing the dialog doesn't stop it: say so. */
-  keepsGoing: boolean;
-}) {
-  if (highlights === null) {
-    return (
-      <div className="flex items-center gap-3 py-2 text-sm" aria-live="polite">
-        <Spinner />
-        <p className="font-medium text-ink-primary">
-          Starting highlights render…
-        </p>
-      </div>
-    );
-  }
-
-  const isQueued = highlights.state === "queued";
-  const progress = highlights.progress;
-  const current = progress?.stage_index ?? 0;
-  // The whole render's share, as the results toolbar shows it.
-  const percent = isQueued ? null : renderPercent(progress);
-  const { label, step } = renderProgressText(progress, "Starting the render…");
-
-  // Flat inside the dialog (no box of its own): the status, the bar, then the steps.
-  return (
-    <div aria-live="polite" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusChip status={isQueued ? "queued" : "running"}>
-          {isQueued ? "Queued" : (step ?? "Rendering")}
-        </StatusChip>
-        {!isQueued && (
-          <p className="text-sm font-medium text-ink-primary">{label}</p>
-        )}
-        {percent !== null && (
-          <span className="ml-auto text-sm text-ink-secondary tabular-nums">
-            {percent}%
-          </span>
-        )}
-      </div>
-
-      {percent !== null && progress && (
-        <ProgressBar value={percent} label={progress.message} />
-      )}
-
-      <ol role="list" className="flex flex-col gap-2 text-sm">
-        {HIGHLIGHTS_STAGES.map((stage, index) => {
-          const stepNumber = index + 1;
-          const skipped =
-            stage.stage === "transcribing" && !highlights.captions;
-          const done = !isQueued && stepNumber < current;
-          const active = !isQueued && stepNumber === current;
-          return (
-            <li
-              key={stage.stage}
-              className={`flex items-center gap-2.5 ${
-                skipped
-                  ? "text-ink-tertiary"
-                  : done
-                    ? "text-ink-secondary"
-                    : active
-                      ? "font-semibold text-ink-primary"
-                      : "text-ink-tertiary"
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`flex size-4 shrink-0 items-center justify-center rounded-pill text-2xs ${
-                  done
-                    ? "bg-status-done text-primary-ink"
-                    : active
-                      ? "border border-status-running text-status-running"
-                      : "border border-border-strong"
-                }`}
-              >
-                {skipped ? "–" : done ? "✓" : active ? "•" : ""}
-              </span>
-              <span>
-                {stage.message}
-                {skipped ? " (off)" : ""}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-
-      {keepsGoing && (
-        <p className="text-sm text-ink-tertiary">
-          You can close this. It keeps rendering, and the Highlights video
-          button on the results shows when it&apos;s ready.
-        </p>
-      )}
     </div>
   );
 }

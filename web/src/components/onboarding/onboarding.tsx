@@ -4,7 +4,7 @@
 // `@/lib/onboarding` for when). Closing it any way (the last step, "Skip setup", the X or
 // Escape) is remembered; Settings → Help → "Show the welcome screen again" reopens it.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import {
   PREFLIGHT_CHANGED_EVENT,
@@ -81,6 +81,20 @@ export function Onboarding({
   const preflight = usePreflightSetup();
   const step = steps[Math.min(index, steps.length - 1)];
   const { Component } = step;
+  const previousStepRef = useRef(step.id);
+
+  // Changing steps unmounts the clicked button, so move focus to the new step heading instead
+  // of letting it fall back to <body>.
+  useEffect(() => {
+    if (previousStepRef.current === step.id) return;
+    previousStepRef.current = step.id;
+    const heading = document.getElementById(titleId);
+    if (!heading) return;
+    if (!heading.hasAttribute("tabindex")) {
+      heading.setAttribute("tabindex", "-1");
+    }
+    heading.focus({ preventScroll: true });
+  }, [step.id, titleId]);
 
   const close = () => onClose();
   const next = () => {
@@ -124,28 +138,36 @@ export function Onboarding({
 export function OnboardingLayer() {
   // Each opening gets a new key, so it starts from the first step.
   const [session, setSession] = useState<number | null>(null);
+  const nextSessionRef = useRef(0);
 
   useEffect(() => {
     if (!onboardingPossible()) return;
     let cancelled = false;
     const api = getApiClient();
+    const open = () => {
+      nextSessionRef.current += 1;
+      setSession(nextSessionRef.current);
+    };
     Promise.all([api.getHealth(), api.listJobs({ limit: 1 })])
       .then(([health, library]) => {
         if (
           !cancelled &&
           shouldAutoShowOnboarding({ health, libraryTotal: library.total })
         ) {
-          setSession((current) => current ?? Date.now());
+          setSession((current) => {
+            if (current !== null) return current;
+            nextSessionRef.current += 1;
+            return nextSessionRef.current;
+          });
         }
       })
       .catch(() => {
         // The server is down or old: the pages say so; the welcome screen just doesn't open.
       });
-    const reopen = () => setSession(Date.now());
-    window.addEventListener(ONBOARDING_OPEN_EVENT, reopen);
+    window.addEventListener(ONBOARDING_OPEN_EVENT, open);
     return () => {
       cancelled = true;
-      window.removeEventListener(ONBOARDING_OPEN_EVENT, reopen);
+      window.removeEventListener(ONBOARDING_OPEN_EVENT, open);
     };
   }, []);
 

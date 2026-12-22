@@ -48,6 +48,16 @@ export function isYouTubeVideoId(videoId: string | null | undefined): boolean {
   return typeof videoId === "string" && /^yt-[A-Za-z0-9_-]{11}$/.test(videoId);
 }
 
+/**
+ * Fallback name before a video's title is known: `"YouTube video <id>"` without the `yt-` prefix,
+ * or `"VOD <id>"`.
+ */
+export function videoFallbackTitle(videoId: string): string {
+  return isYouTubeVideoId(videoId)
+    ? `YouTube video ${videoId.slice(YOUTUBE_PREFIX.length)}`
+    : `VOD ${videoId}`;
+}
+
 /** The page to watch a video on: its YouTube page or its Twitch VOD page. */
 export function videoPageUrl(videoId: string): string {
   return isYouTubeVideoId(videoId)

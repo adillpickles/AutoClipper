@@ -1,11 +1,18 @@
-// Outside links: config.js holds the sample app's and the installer's URLs in one place. The
-// hrefs in index.html already carry the same values, so without JavaScript every link still works.
+// Outside links: config.js holds the sample app's, the installer's and the repository's URLs in
+// one place. The hrefs in index.html already carry the same values, so without JavaScript every
+// link still works.
 const SITE = window.AUTOCLIPPER_SITE ?? {};
 (() => {
+  const sampleApp = SITE.sampleApp ? SITE.sampleApp.replace(/\/+$/, "") : null;
+  const repo = SITE.repo ? SITE.repo.replace(/\/+$/, "") : null;
   const targets = {
-    sample: SITE.sampleApp ? `${SITE.sampleApp.replace(/\/+$/, "")}/?tour=1` : null,
-    math: SITE.sampleApp ? `${SITE.sampleApp.replace(/\/+$/, "")}/how-it-works` : null,
+    sample: sampleApp ? `${sampleApp}/?tour=1` : null,
+    math: sampleApp ? `${sampleApp}/how-it-works` : null,
     download: SITE.download ?? null,
+    repo,
+    releases: repo ? `${repo}/releases` : null,
+    source: repo ? `${repo}#getting-started` : null,
+    guide: repo ? `${repo}/blob/main/docs/user/windows-app.md` : null,
   };
   for (const link of document.querySelectorAll("a[data-link]")) {
     const href = targets[link.dataset.link];
@@ -160,7 +167,7 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let visible = false;
   let pausedByUser = false;
   const sync = () => {
-    if (visible && !reduce.matches && !pausedByUser) {
+    if (visible && !reduce.matches && !pausedByUser && document.visibilityState === "visible") {
       video.play().catch(() => {});
     } else if (!video.paused) {
       video.pause();
@@ -179,6 +186,7 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     },
     { rootMargin: "200px 0px", threshold: 0.25 },
   ).observe(video);
+  document.addEventListener("visibilitychange", sync);
   reduce.addEventListener("change", sync);
 })();
 
@@ -289,7 +297,10 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     syncAll();
   });
   reduceMotion.addEventListener("change", () => {
-    if (toggle && reduceMotion.matches) toggle.hidden = true;
+    if (toggle) {
+      if (reduceMotion.matches) toggle.hidden = true;
+      else if (stopped) showToggle();
+    }
     syncAll();
     // With reduced motion switched on mid-visit, go back to the stills.
     if (reduceMotion.matches) {
@@ -382,6 +393,8 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (reduceMotion.matches) {
       video?.classList.remove("is-playing");
       if (toggle) toggle.hidden = true;
+    } else if (stopped) {
+      showToggle();
     }
     sync();
   });

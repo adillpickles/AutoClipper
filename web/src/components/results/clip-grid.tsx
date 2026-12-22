@@ -118,7 +118,11 @@ const ClipTile = memo(function ClipTile({
             {titleFor(candidate)}
           </>
         }
-        titleTooltip={reasonFor(candidate, clipContext)}
+        titleTooltip={
+          <span className="block break-words">
+            {reasonFor(candidate, clipContext)}
+          </span>
+        }
         titleLines={2}
         onOpen={() => onOpen(candidate)}
       />

@@ -27,7 +27,7 @@ Upgrades clear `app/`, `runtime/uv/` and `runtime/node/` first and keep `.venv`,
 
 User data in `%LOCALAPPDATA%\AutoClipper\`: `.env`, `data/`, `artifacts/`, `tools/` (FFmpeg, TwitchDownloaderCLI), `logs/` (`launcher.log`, `setup.log`, `backend.log`, `web.log`), `app-window/` (the main window's WebView2 profile and saved position) and `edge-profile/` (the browser fallback's profile). Both profile folders hold the signed-in session cookie, so the launcher gives each a current-user-only ACL before using it. The first time the WebView2 window opens (no `app-window/EBWebView` yet), the launcher copies the browser profile's `Default\Local Storage` (per-job trims and exports, layout, sidebar) into it, so upgrading from the browser window keeps that page data; after that the two profiles are separate.
 
-Launcher flags, for testing: `--web-port`, `--api-port`, `--strict-ports`, `--data-dir` (or `AUTOCLIPPER_APP_DATA_DIR`), `--browser` (the fallback browser), `--no-browser`, `--mock` and `--repair`. `AUTOCLIPPER_WINDOW=browser` skips AutoClipper's own window and opens the browser's app window, to try the fallback; `AUTOCLIPPER_WINDOW=devtools` keeps AutoClipper's window and turns DevTools on, for debugging.
+Launcher flags, for testing: `--web-port`, `--api-port`, `--strict-ports`, `--data-dir` (or `AUTOCLIPPER_APP_DATA_DIR`), `--browser` (the fallback browser), `--no-browser`, `--mock` and `--repair`. `AUTOCLIPPER_WINDOW=browser` skips AutoClipper's own window and opens the browser's app window, to try the fallback; `AUTOCLIPPER_WINDOW=devtools` keeps AutoClipper's window and turns DevTools on, for debugging. `AUTOCLIPPER_LAUNCHER_QUIET=1` (or `true`) is for automated tests only: every launcher window opens off-screen, without a taskbar button and without taking focus; never set it in normal use.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\AutoClipper\AutoClipper.exe" --web-port 3810 --api-port 3811 --data-dir C:\Temp\ac-data --mock
@@ -45,7 +45,7 @@ This writes `dist/AutoClipper-Setup.exe` (target under 150 MB). The script:
 
 1. Exports the committed Python sources, configs, `.env.example` (checking its secrets are empty), `README.txt` and `AutoClipper.ico` with `git archive HEAD`, and writes `version.txt` and `setup-size.txt`.
 2. Downloads and SHA-256-checks the pinned `uv.exe`, portable `node.exe` and the `Microsoft.Web.WebView2` NuGet package (from nuget.org), cached between runs (`--uv-exe` / `--node-exe` / `--webview2-nupkg` override them).
-3. Exports the committed `web/` sources, runs `npm ci` and `npm run build` with `AUTOCLIPPER_STANDALONE=1` (dev and sample variables stripped), and copies `.next/standalone`, `.next/static` and `public` without links.
+3. Exports the committed `web/` sources, runs `npm ci` and `npm run build` with `AUTOCLIPPER_STANDALONE=1` (dev and sample variables stripped), and copies `.next/standalone`, `.next/static` and `public` without links or `.map` source maps.
 4. Compiles the launcher (`/target:winexe`, x64, embedded icon), then stages the WebView2 SDK files and compiles `AutoClipper.Window.dll` (`/target:library`) against them. Only that DLL references WebView2.
 5. Renders the wizard artwork and runs `ISCC.exe` (or `--iscc <path>`) on `packaging/windows/AutoClipper.iss`.
 

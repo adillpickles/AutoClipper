@@ -65,7 +65,7 @@ export function parseChannel(text: string): string | null {
   const loginMatch = CHANNEL_LOGIN_PATTERN.exec(trimmed);
   if (loginMatch) {
     const login = loginMatch[1].toLowerCase();
-    if (isAllDigits(login)) return null;
+    if (TWITCH_RESERVED_PATHS.has(login) || isAllDigits(login)) return null;
     return login;
   }
 

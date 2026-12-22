@@ -17,6 +17,8 @@ import {
 } from "@/lib/api/client";
 
 const FAILED = `Couldn't start the new analysis. ${SERVER_UNREACHABLE_MESSAGE}`;
+const DEFAULT_DESCRIPTION =
+  "A new analysis runs and renders its clips again. It replaces this one in the Library; these results and their clips stay on disk.";
 
 /** Start a new analysis of `jobId`'s VOD and open its results page. */
 export function useReanalyze(jobId: string) {
@@ -45,9 +47,12 @@ export function useReanalyze(jobId: string) {
 export function ReanalyzeDialog({
   jobId,
   onClose,
+  description = DEFAULT_DESCRIPTION,
 }: {
   jobId: string;
   onClose: () => void;
+  /** What confirming does; the default assumes the current results are still on disk. */
+  description?: string;
 }) {
   const { pending, error, reanalyze } = useReanalyze(jobId);
   return (
@@ -58,9 +63,9 @@ export function ReanalyzeDialog({
     >
       <DialogHeader
         titleId="reanalyze-title"
-        title="Analyze this VOD again?"
+        title="Analyze this video again?"
         descriptionId="reanalyze-description"
-        description="A new analysis runs and renders its clips again. It replaces this one in the Library; these results and their clips stay on disk."
+        description={description}
         onClose={onClose}
       />
       <div className="flex flex-col gap-3 px-5 pb-5 sm:px-6">

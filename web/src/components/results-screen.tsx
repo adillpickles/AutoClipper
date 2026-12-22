@@ -56,6 +56,7 @@ import type {
   JobOptions,
   JobSummary,
 } from "@/lib/api/types";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 import {
   clipLayoutNote,
   isClipReady,
@@ -63,7 +64,13 @@ import {
   PENDING_CLIP,
 } from "@/lib/clip-export";
 import { analysisRange, rankedRange } from "@/lib/format";
-import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
+import {
+  highlightsDraft,
+  highlightsEditingLeft,
+  isTrimReset,
+  rememberedTrims,
+  type SavedTrim,
+} from "@/lib/job-state";
 import { channelParam } from "@/lib/library";
 import {
   blockInSample,
@@ -71,6 +78,7 @@ import {
   SAMPLE_TOUR_EVENT,
   sampleTourRunning,
 } from "@/lib/sample-mode";
+import { effectiveClipCount } from "@/lib/clip-count";
 import { clipContextOf, displayScores, scoreMeaning } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
 import {
@@ -100,6 +108,13 @@ export const VIEW_STORAGE_KEY = "autoclipper.results-view";
  * analysis always opens on its clips (#308).
  */
 const REMEMBERED_VIEWS: readonly ResultsView[] = ["grid", "list"];
+
+/** The scorers that rank a YouTube video's clips, which the toolbar explains by name. */
+const YOUTUBE_RANKINGS = [
+  "most_replayed",
+  "chat_loudness",
+  "loudness",
+] as const;
 
 function preloadWhenIdle(): () => void {
   // A failed prefetch is fine: opening the view loads the chunk again, with a retry.
@@ -141,7 +156,10 @@ function ownsHistoryEntry(): boolean {
   );
 }
 
-function urlWith(name: "clip" | "reused", value: string | null): URL {
+function urlWith(
+  name: "clip" | "reused" | "highlights",
+  value: string | null,
+): URL {
   const url = new URL(window.location.href);
   if (value) url.searchParams.set(name, value);
   else url.searchParams.delete(name);
@@ -154,7 +172,10 @@ function urlWith(name: "clip" | "reused", value: string | null): URL {
  * fetched again. The state must not be Next's own (`history.state` passed back): Next skips
  * those calls as its own. Our marker is kept, so the entry stays ours.
  */
-function replaceParam(name: "clip" | "reused", value: string | null) {
+function replaceParam(
+  name: "clip" | "reused" | "highlights",
+  value: string | null,
+) {
   window.history.replaceState(
     ownsHistoryEntry() ? { [CLIP_ENTRY]: true } : null,
     "",
@@ -195,6 +216,7 @@ export function ResultsScreen() {
 
 function JobResults({ jobId }: { jobId: string }) {
   const [attempt, setAttempt] = useState(0);
+  const [reanalyzeOpen, setReanalyzeOpen] = useState(false);
   const { view, summary, reset } = useJobResult(jobId, attempt);
   const retry = useReanalyze(jobId);
 
@@ -247,6 +269,30 @@ function JobResults({ jobId }: { jobId: string }) {
         />
       );
       break;
+    case "result_missing":
+      // The job is in the Library, but its saved result JSON was removed from disk.
+      body = (
+        <ErrorState
+          heading="h1"
+          tone="signal"
+          title="Result missing"
+          message="The saved result file is missing on disk."
+          primaryAction={
+            <Button variant="primary" onClick={() => setReanalyzeOpen(true)}>
+              Re-analyze
+            </Button>
+          }
+          secondaryAction={
+            <ButtonLink
+              href={`/library?highlight=${encodeURIComponent(jobId)}`}
+              variant="ghost"
+            >
+              Open the Library
+            </ButtonLink>
+          }
+        />
+      );
+      break;
     case "error":
     case "offline":
       body = (
@@ -287,6 +333,13 @@ function JobResults({ jobId }: { jobId: string }) {
     <>
       {crumbs}
       {body}
+      {reanalyzeOpen && (
+        <ReanalyzeDialog
+          jobId={jobId}
+          description="This analyzes the video again."
+          onClose={() => setReanalyzeOpen(false)}
+        />
+      )}
     </>
   );
 }
@@ -328,6 +381,22 @@ function ResultsView({
   const [highlightsOpen, setHighlightsOpen] = useState(false);
   const [reanalyzeOpen, setReanalyzeOpen] = useState(false);
 
+  // Coming back from the clip editor (its Back to highlights link, or browser Back) reopens
+  // the picker: `?highlights=1` opens it and is dropped from the URL; a saved picker draft
+  // opens it too when the page is shown again. Render-time state adjustment, like the clip
+  // list's `wantsAll` below; the parameter is cleared outside render.
+  const highlightsParam = searchParams.get("highlights");
+  if (
+    !highlightsOpen &&
+    (highlightsParam !== null ||
+      (highlightsDraft(jobId) !== null && !highlightsEditingLeft(jobId)))
+  ) {
+    setHighlightsOpen(true);
+  }
+  useEffect(() => {
+    if (highlightsParam !== null) replaceParam("highlights", null);
+  }, [highlightsParam]);
+
   useEffect(() => preloadWhenIdle(), []);
 
   // Sample mode (#347): the tour starting over begins on the clips, not the Timeline.
@@ -340,8 +409,16 @@ function ResultsView({
   }, []);
 
   const { vod } = result;
+  const isYouTube = isYouTubeVideoId(vod.video_id);
+  const rankedBy = isYouTube
+    ? YOUTUBE_RANKINGS.find((name) => name === result.scorer?.name)
+    : undefined;
   const candidates = result.candidates;
-  const top = useMemo(() => candidates.slice(0, TOP_CLIPS), [candidates]);
+  const clipCount = effectiveClipCount(result, options);
+  const top = useMemo(
+    () => candidates.slice(0, clipCount),
+    [candidates, clipCount],
+  );
   // The result's clip total, VOD length and warnings: an older result's approximate grades
   // (`lib/score.ts`) measure against them, the same for its score, grades and reasons.
   const clipContext = useMemo(() => clipContextOf(result), [result]);
@@ -439,17 +516,17 @@ function ResultsView({
   const openClip = clipParam
     ? (candidates.find((c) => c.candidate_id === clipParam) ?? null)
     : null;
-  // The arrows step through the top 10, or through every moment once one beyond them was opened
-  // (from the timeline or a link); stepping back up into the top 10 keeps the whole list until
-  // the pop-up closes, so ↓ can get back down.
+  // The arrows step through the job's clips, or through every moment once one beyond them was
+  // opened (from the timeline or a link); stepping back up into the clips keeps the whole list
+  // until the pop-up closes, so ↓ can get back down.
   const [stepsAll, setStepsAll] = useState(false);
-  const wantsAll = openClip !== null && (stepsAll || openClip.rank > TOP_CLIPS);
+  const wantsAll = openClip !== null && (stepsAll || openClip.rank > clipCount);
   if (wantsAll !== stepsAll) setStepsAll(wantsAll);
   const sequence = wantsAll ? candidates : top;
 
-  // The top 10 render by themselves. A moment beyond them renders when it's opened from the
-  // timeline or from a link (`?clip=` when the page loads), not while the arrows step past it:
-  // a render takes minutes on a real server, so stepping offers "Render this clip" instead.
+  // The job's clips render by themselves. A moment beyond them renders when it's opened from
+  // the timeline or from a link (`?clip=` when the page loads), not while the arrows step past
+  // it: a render takes minutes on a real server, so stepping offers "Render this clip" instead.
   const { ensure } = exports;
   const linkedClip = useRef(clipParam);
   useEffect(() => {
@@ -458,11 +535,11 @@ function ResultsView({
     );
     if (linked) ensure(linked);
   }, [candidates, ensure]);
-  // Not asked for yet: past the top 10, or any clip of a job that made none (§ 6.1a).
+  // Not asked for yet: past the job's clips, or any clip of a job that made none (§ 6.1a).
   const needsRender =
     openClip !== null &&
     (clips[openClip.candidate_id]?.kind === "idle" ||
-      (openClip.rank > TOP_CLIPS && !(openClip.candidate_id in clips)));
+      (openClip.rank > clipCount && !(openClip.candidate_id in clips)));
 
   // Read when a clip is opened, so the callbacks (and the memoized tiles) stay the same.
   const isOpen = useRef(false);
@@ -529,6 +606,8 @@ function ResultsView({
           notes={notes}
           highlightsReadyS={highlightsReadyS}
           highlights={highlightsStatus}
+          rankedBy={rankedBy}
+          withChat={isYouTube && candidates.some((c) => c.grades?.chat?.grade)}
           rankedByModel={result.scorer?.kind === "trained_model"}
           ratingFollowsRank={result.display_score_is_model_rating === true}
           onOpenHighlights={() => {
@@ -542,14 +621,18 @@ function ResultsView({
             title="No moments stood out"
             description={
               result.warnings.length > 0
-                ? "Nothing could be ranked from the signals that were available for this VOD."
-                : result.n_viewer_clips_total === 0
-                  ? "Chat and audio stayed steady and nobody clipped this VOD, so there's nothing to rank."
-                  : "Chat and audio stayed steady through this VOD, so there's nothing to rank."
+                ? isYouTube
+                  ? "Nothing could be ranked from the signals that were available for this video."
+                  : "Nothing could be ranked from the signals that were available for this VOD."
+                : isYouTube
+                  ? "No part of this video was replayed much more than the rest, so there's nothing to rank."
+                  : result.n_viewer_clips_total === 0
+                    ? "Chat and audio stayed steady and nobody clipped this VOD, so there's nothing to rank."
+                    : "Chat and audio stayed steady through this VOD, so there's nothing to rank."
             }
             action={
               <ButtonLink href="/" variant="primary">
-                Try another VOD
+                {isYouTube ? "Try another video" : "Try another VOD"}
               </ButtonLink>
             }
           />
@@ -586,6 +669,7 @@ function ResultsView({
             jobId={jobId}
             result={result}
             scores={scores}
+            clipCount={clipCount}
             selectedId={openClip?.candidate_id ?? null}
             onOpen={openFromTimeline}
             onShowGrid={() => changeView("grid")}
@@ -655,6 +739,7 @@ function TimelineView({
   jobId,
   result,
   scores,
+  clipCount,
   selectedId,
   onOpen,
   onShowGrid,
@@ -662,6 +747,8 @@ function TimelineView({
   jobId: string;
   result: AnalysisResult;
   scores: ReadonlyMap<string, number>;
+  /** How many of the best moments are the analysis's clips. */
+  clipCount: number;
   selectedId: string | null;
   onOpen: (candidate: Candidate) => void;
   onShowGrid: () => void;
@@ -702,6 +789,7 @@ function TimelineView({
           onOpen={onOpen}
           activity={result.activity}
           analysisRange={result.analysis_range ?? null}
+          topCount={clipCount}
         />
       )}
     </LazyView>

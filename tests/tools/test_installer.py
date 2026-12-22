@@ -5,19 +5,26 @@ remote hosts. A single `live` test verifies an upstream release URL is reachable
 by default.
 """
 
+import copy
 import hashlib
 import io
 import json
+import shutil
 import sys
 import tarfile
+import types
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
 from autoclipper.cli import ExitCode, app
+from autoclipper.disk_space import InsufficientDiskSpaceError
+from autoclipper.tools import installer as installer_module
 from autoclipper.tools.discovery import resolve_tool
 from autoclipper.tools.installer import (
     ChecksumMismatchError,
@@ -89,6 +96,75 @@ def _spec_for(
         license="GPL-3.0" if tool == "ffmpeg" else "MIT",
         artifacts=artifacts,
     )
+
+
+def test_install_tool_stops_before_downloading_without_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _make_zip_bytes({"bin/ffmpeg.exe": b"fake-ffmpeg-binary"})
+    spec = _spec_for(
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                size_bytes=len(archive_bytes),
+                members=(ArchiveMember("ffmpeg.exe", "bin/ffmpeg.exe"),),
+            ),
+        )
+    )
+
+    def disk_usage(_path: object) -> SimpleNamespace:
+        free = 10 * 1024 * 1024
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    requested: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request)
+        raise AssertionError("no download must start without room")
+
+    tools_dir = tmp_path / "tools"
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(InsufficientDiskSpaceError) as caught,
+    ):
+        install_tool(spec, tools_dir=tools_dir, client=client)
+
+    assert caught.value.message == (
+        "Not enough disk space to install FFmpeg & FFprobe. It needs about 0.3 GB and "
+        "0.0 GB is free. Free some space and try again."
+    )
+    assert requested == []
+    assert not tools_dir.exists()
+
+
+def test_install_tools_checks_the_total_before_starting_any(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 520 MiB fits either tool alone (ffmpeg 475 MiB, TwitchDownloaderCLI 332 MiB) but not both.
+    free = 520 * 1024 * 1024
+
+    def disk_usage(_path: object) -> SimpleNamespace:
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    tools_dir = tmp_path / "tools"
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        install_tools(
+            ("ffmpeg", "twitch_downloader"),
+            tools_dir=tools_dir,
+            platform=PlatformKey("windows", "x86_64"),
+        )
+
+    assert caught.value.message.startswith(
+        "Not enough disk space to install FFmpeg & FFprobe and TwitchDownloaderCLI."
+    )
+    assert "GB" in caught.value.message
+    assert not tools_dir.exists()
 
 
 def test_install_zip_streams_verifies_and_is_idempotent(tmp_path: Path) -> None:
@@ -756,3 +832,631 @@ def test_live_pinned_twitch_downloader_release_is_reachable() -> None:
     with httpx.Client(follow_redirects=True, timeout=30.0) as client:
         response = client.head(spec.artifacts[0].url)
     assert response.status_code == 200
+
+
+# --- Coverage: installer failure paths and defensive branches --------------------------------
+
+
+def test_install_progress_fraction_handles_missing_or_zero_totals() -> None:
+    missing = InstallProgress(
+        tool="ffmpeg", label="FFmpeg & FFprobe", stage="downloading", message="..."
+    )
+    assert missing.fraction is None
+    zero = InstallProgress(
+        tool="ffmpeg",
+        label="FFmpeg & FFprobe",
+        stage="downloading",
+        message="...",
+        bytes_downloaded=5,
+        bytes_total=0,
+    )
+    assert zero.fraction is None
+    half = InstallProgress(
+        tool="ffmpeg",
+        label="FFmpeg & FFprobe",
+        stage="downloading",
+        message="...",
+        bytes_downloaded=25,
+        bytes_total=100,
+    )
+    assert half.fraction == 0.25
+    clamped = InstallProgress(
+        tool="ffmpeg",
+        label="FFmpeg & FFprobe",
+        stage="downloading",
+        message="...",
+        bytes_downloaded=150,
+        bytes_total=100,
+    )
+    assert clamped.fraction == 1.0
+
+
+def test_load_manifest_ignores_corrupt_or_unknown_manifests(tmp_path: Path) -> None:
+    manifest = manifest_path(tmp_path)
+    assert installer_module._load_manifest(tmp_path) == {}  # pyright: ignore[reportPrivateUsage]
+
+    manifest.write_text("{not json", encoding="utf-8")
+    assert installer_module._load_manifest(tmp_path) == {}  # pyright: ignore[reportPrivateUsage]
+
+    manifest.write_text(json.dumps({"schema_version": "2", "tools": {}}), encoding="utf-8")
+    assert installer_module._load_manifest(tmp_path) == {}  # pyright: ignore[reportPrivateUsage]
+
+    manifest.write_text(json.dumps({"schema_version": "1", "tools": []}), encoding="utf-8")
+    assert installer_module._load_manifest(tmp_path) == {}  # pyright: ignore[reportPrivateUsage]
+
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "tools": {"ffmpeg": "not-a-dict", "twitch_downloader": {"version": "1.56.5"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert installer_module._load_manifest(tmp_path) == {  # pyright: ignore[reportPrivateUsage]
+        "twitch_downloader": {"version": "1.56.5"}
+    }
+
+
+def test_manifest_lock_uses_fcntl_on_posix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[int, int]] = []
+    fake_fcntl = types.ModuleType("fcntl")
+    monkeypatch.setattr(fake_fcntl, "LOCK_EX", 1, raising=False)
+    monkeypatch.setattr(fake_fcntl, "LOCK_UN", 2, raising=False)
+    monkeypatch.setattr(
+        fake_fcntl,
+        "flock",
+        lambda fileno, op: calls.append((fileno, op)),
+        raising=False,
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setitem(sys.modules, "fcntl", fake_fcntl)
+
+    tools_dir = tmp_path / "tools"
+    with installer_module._manifest_lock(tools_dir):  # pyright: ignore[reportPrivateUsage]
+        assert (tools_dir / ".manifest.lock").is_file()
+
+    assert [op for _, op in calls] == [1, 2]
+
+
+def test_manifest_publish_failure_rolls_back_new_binary_and_removes_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _make_zip_bytes({"pkg/bin/ffmpeg.exe": b"new-ffmpeg"})
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "bin/ffmpeg.exe"),),
+            ),
+        ),
+    )
+    tools_dir = tmp_path / "tools"
+    real_replace = installer_module.replace_with_retry
+
+    def fail_manifest_replace(src: Path, dst: Path) -> None:
+        if dst == manifest_path(tools_dir):
+            raise OSError("manifest disk full")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(installer_module, "replace_with_retry", fail_manifest_replace)
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=archive_bytes))
+        ) as client,
+        pytest.raises(OSError, match="manifest disk full"),
+    ):
+        install_tool(spec, tools_dir=tools_dir, client=client)
+
+    assert not (tools_dir / "bin" / "ffmpeg.exe").exists()
+    assert not manifest_path(tools_dir).exists()
+    assert list(tools_dir.glob(".manifest.json.*.tmp")) == []
+    assert not (tools_dir / ".tmp").exists()
+
+
+def test_already_installed_rejects_mismatched_manifest_entries(tmp_path: Path) -> None:
+    archive_bytes = _make_zip_bytes({"pkg/ffmpeg.exe": b"ffmpeg-binary"})
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "ffmpeg.exe"),),
+            ),
+        ),
+    )
+    requests = 0
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(200, content=archive_bytes)
+
+    tools_dir = tmp_path / "tools"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert install_tool(spec, tools_dir=tools_dir, client=client).status == "installed"
+        assert requests == 1
+        good: dict[str, Any] = json.loads(manifest_path(tools_dir).read_text(encoding="utf-8"))
+
+        def with_entry(**changes: object) -> dict[str, Any]:
+            data: dict[str, Any] = copy.deepcopy(good)
+            data["tools"]["ffmpeg"].update(changes)
+            return data
+
+        mutations = [
+            ("version", with_entry(version="0.0.0")),
+            ("platform", with_entry(platform="linux-x86_64")),
+            ("artifact-sha", with_entry(artifact_sha256s=["0" * 64])),
+            ("binaries-not-dict", with_entry(binaries=[])),
+            ("binary-hash-not-str", with_entry(binaries={"ffmpeg.exe": 123})),
+        ]
+        for label, data in mutations:
+            manifest_path(tools_dir).write_text(json.dumps(data), encoding="utf-8")
+            outcome = install_tool(spec, tools_dir=tools_dir, client=client)
+            assert outcome.status == "installed", label
+        # Every mutation forced a fresh download.
+        assert requests == 1 + len(mutations)
+
+        (tools_dir / "bin" / "ffmpeg.exe").unlink()
+        outcome = install_tool(spec, tools_dir=tools_dir, client=client)
+        assert outcome.status == "installed"
+        assert requests == 2 + len(mutations)
+
+
+def test_is_already_installed_rejects_non_executable_or_unreadable_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _make_zip_bytes({"pkg/bin/ffmpeg": b"#!/bin/sh\necho ok\n"})
+    spec = _spec_for(
+        platform=PlatformKey("linux", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg", "bin/ffmpeg"),),
+            ),
+        ),
+    )
+    tools_dir = tmp_path / "tools"
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=archive_bytes))
+    ) as client:
+        install_tool(spec, tools_dir=tools_dir, client=client)
+
+    manifest = installer_module._load_manifest(tools_dir)  # pyright: ignore[reportPrivateUsage]
+    assert (
+        installer_module._is_already_installed(  # pyright: ignore[reportPrivateUsage]
+            spec, tools_dir, manifest
+        )
+        is not None
+    )
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(installer_module.os, "access", lambda *_args: False)
+    assert (
+        installer_module._is_already_installed(  # pyright: ignore[reportPrivateUsage]
+            spec, tools_dir, manifest
+        )
+        is None
+    )
+
+    monkeypatch.setattr(installer_module.os, "access", lambda *_args: True)
+
+    def fail_sha(_path: Path) -> str:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(installer_module, "_sha256_file", fail_sha)
+    assert (
+        installer_module._is_already_installed(  # pyright: ignore[reportPrivateUsage]
+            spec, tools_dir, manifest
+        )
+        is None
+    )
+
+
+def test_archive_absolute_member_path_is_rejected(tmp_path: Path) -> None:
+    payload = _make_zip_bytes({"/abs/ffmpeg.exe": b"evil"})
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="bad.zip",
+                url="https://example.invalid/bad.zip",
+                sha256=_sha256(payload),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "ffmpeg.exe"),),
+            ),
+        ),
+    )
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=payload))
+        ) as client,
+        pytest.raises(ToolArchiveError, match="absolute path"),
+    ):
+        install_tool(spec, tools_dir=tmp_path / "tools", client=client)
+
+
+def test_zip_directory_entries_are_skipped(tmp_path: Path) -> None:
+    archive_bytes = _make_zip_bytes(
+        {"pkg/": b"", "pkg/bin/ffmpeg.exe": b"zip-directory-entry-test"}
+    )
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "bin/ffmpeg.exe"),),
+            ),
+        ),
+    )
+    tools_dir = tmp_path / "tools"
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=archive_bytes))
+    ) as client:
+        outcome = install_tool(spec, tools_dir=tools_dir, client=client)
+    assert outcome.status == "installed"
+    assert (tools_dir / "bin" / "ffmpeg.exe").read_bytes() == b"zip-directory-entry-test"
+
+
+def test_archive_duplicate_matching_members_are_rejected(tmp_path: Path) -> None:
+    zip_bytes = _make_zip_bytes({"a/bin/ffmpeg.exe": b"one", "b/bin/ffmpeg.exe": b"two"})
+    zip_spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="dup.zip",
+                url="https://example.invalid/dup.zip",
+                sha256=_sha256(zip_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "bin/ffmpeg.exe"),),
+            ),
+        ),
+    )
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=zip_bytes))
+        ) as client,
+        pytest.raises(ToolArchiveError, match="multiple entries matching"),
+    ):
+        install_tool(zip_spec, tools_dir=tmp_path / "tools-zip", client=client)
+
+    tar_bytes = _make_tar_xz_bytes({"a/bin/ffmpeg": b"one", "b/bin/ffmpeg": b"two"})
+    tar_spec = _spec_for(
+        platform=PlatformKey("linux", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="dup.tar.xz",
+                url="https://example.invalid/dup.tar.xz",
+                sha256=_sha256(tar_bytes),
+                archive_format="tar.xz",
+                members=(ArchiveMember("ffmpeg", "bin/ffmpeg"),),
+            ),
+        ),
+    )
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=tar_bytes))
+        ) as client,
+        pytest.raises(ToolArchiveError, match="multiple entries matching"),
+    ):
+        install_tool(tar_spec, tools_dir=tmp_path / "tools-tar", client=client)
+
+
+def test_corrupted_zip_member_data_raises_archive_error(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("pkg/bin/ffmpeg.exe", b"fake-binary-payload")
+    corrupted = bytearray(buf.getvalue())
+    offset = bytes(corrupted).index(b"fake-binary-payload")
+    corrupted[offset] ^= 0x01
+    payload = bytes(corrupted)
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="bad.zip",
+                url="https://example.invalid/bad.zip",
+                sha256=_sha256(payload),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "bin/ffmpeg.exe"),),
+            ),
+        ),
+    )
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=payload))
+        ) as client,
+        pytest.raises(ToolArchiveError, match=r"failed to extract ffmpeg\.exe"),
+    ):
+        install_tool(spec, tools_dir=tmp_path / "tools", client=client)
+
+
+def test_corrupt_tar_xz_archive_raises_archive_error(tmp_path: Path) -> None:
+    payload = b"not an xz archive"
+    spec = _spec_for(
+        platform=PlatformKey("linux", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="bad.tar.xz",
+                url="https://example.invalid/bad.tar.xz",
+                sha256=_sha256(payload),
+                archive_format="tar.xz",
+                members=(ArchiveMember("ffmpeg", "bin/ffmpeg"),),
+            ),
+        ),
+    )
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=payload))
+        ) as client,
+        pytest.raises(ToolArchiveError, match=r"could not read tar\.xz archive"),
+    ):
+        install_tool(spec, tools_dir=tmp_path / "tools", client=client)
+
+
+def test_download_uses_artifact_size_when_content_length_is_not_numeric(tmp_path: Path) -> None:
+    archive_bytes = _make_zip_bytes({"pkg/ffmpeg.exe": b"ffmpeg"})
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                size_bytes=4242,
+                members=(ArchiveMember("ffmpeg.exe", "ffmpeg.exe"),),
+            ),
+        ),
+    )
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"Content-Length": "not-a-number"}, content=archive_bytes
+        )
+
+    events: list[InstallProgress] = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        outcome = install_tool(
+            spec, tools_dir=tmp_path / "tools", client=client, on_progress=events.append
+        )
+    assert outcome.status == "installed"
+    downloading = [event for event in events if event.stage == "downloading"]
+    assert downloading
+    assert all(event.bytes_total == 4242 for event in downloading)
+
+
+def test_download_exceeding_size_limit_fails_cleans_and_reports_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _make_zip_bytes({"pkg/ffmpeg.exe": b"larger-than-limit"})
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "ffmpeg.exe"),),
+            ),
+        ),
+    )
+    monkeypatch.setattr(installer_module, "_MAX_ARCHIVE_BYTES", 10)
+    tools_dir = tmp_path / "tools"
+    events: list[InstallProgress] = []
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=archive_bytes))
+        ) as client,
+        pytest.raises(ToolDownloadError, match="exceeded the size limit"),
+    ):
+        install_tool(spec, tools_dir=tools_dir, client=client, on_progress=events.append)
+
+    assert list((tools_dir / "bin").iterdir()) == []
+    assert not (tools_dir / ".tmp").exists()
+    assert events[-1].stage == "failed"
+    assert "exceeded the size limit" in events[-1].message
+
+
+def test_network_error_during_download_maps_to_tool_download_error(tmp_path: Path) -> None:
+    archive_bytes = _make_zip_bytes({"pkg/ffmpeg.exe": b"ffmpeg"})
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "ffmpeg.exe"),),
+            ),
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    tools_dir = tmp_path / "tools"
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(ToolDownloadError, match="Check your network connection"),
+    ):
+        install_tool(spec, tools_dir=tools_dir, client=client)
+
+    assert list((tools_dir / "bin").iterdir()) == []
+    assert not (tools_dir / ".tmp").exists()
+
+
+def test_owned_http_client_is_created_and_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _make_zip_bytes({"pkg/ffmpeg.exe": b"ffmpeg"})
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256=_sha256(archive_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "ffmpeg.exe"),),
+            ),
+        ),
+    )
+    client_kwargs: dict[str, object] = {}
+    closed = False
+
+    class FakeClient:
+        def __init__(self, **kwargs: object) -> None:
+            client_kwargs.update(kwargs)
+
+        def stream(self, method: str, url: str) -> object:
+            raise httpx.ConnectError(f"offline: {method} {url}")
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr(installer_module.httpx, "Client", FakeClient)
+    with pytest.raises(ToolDownloadError, match="Check your network connection"):
+        install_tool(spec, tools_dir=tmp_path / "tools")
+
+    assert closed
+    assert client_kwargs["follow_redirects"] is True
+    assert "timeout" in client_kwargs
+
+
+def test_offline_archive_read_error_maps_to_download_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_dir = tmp_path / "offline"
+    archive_dir.mkdir()
+    candidate = archive_dir / "td.zip"
+    candidate.write_bytes(_make_zip_bytes({"TwitchDownloaderCLI.exe": b"offline"}))
+    spec = _spec_for(
+        tool="twitch_downloader",
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="td.zip",
+                url="https://example.invalid/td.zip",
+                sha256=_sha256(candidate.read_bytes()),
+                archive_format="zip",
+                members=(ArchiveMember("TwitchDownloaderCLI.exe", "TwitchDownloaderCLI.exe"),),
+            ),
+        ),
+    )
+    real_open = Path.open
+
+    def fail_candidate_open(self: Path, *args: object, **kwargs: object) -> object:
+        if self == candidate:
+            raise PermissionError("denied")
+        return real_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", fail_candidate_open)
+    tools_dir = tmp_path / "tools"
+    with pytest.raises(ToolDownloadError, match="Could not read offline archive"):
+        install_tool(spec, tools_dir=tools_dir, archive_dir=archive_dir)
+
+    assert list((tools_dir / "bin").iterdir()) == []
+    assert not (tools_dir / ".tmp").exists()
+
+
+def test_install_tool_rejects_conflicting_tools_and_bin_paths(tmp_path: Path) -> None:
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256="0" * 64,
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "ffmpeg.exe"),),
+            ),
+        ),
+    )
+    tools_file = tmp_path / "tools-file"
+    tools_file.write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ToolInstallError, match="is not a directory"):
+        install_tool(spec, tools_dir=tools_file)
+
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    (tools_dir / "bin").write_text("blocking file", encoding="utf-8")
+    with pytest.raises(ToolInstallError, match=r"bin path .* is not a directory"):
+        install_tool(spec, tools_dir=tools_dir)
+
+
+def test_install_tool_wraps_directory_creation_os_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _spec_for(
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="ffmpeg.zip",
+                url="https://example.invalid/ffmpeg.zip",
+                sha256="0" * 64,
+                archive_format="zip",
+                members=(ArchiveMember("ffmpeg.exe", "ffmpeg.exe"),),
+            ),
+        ),
+    )
+
+    def fail_mkdir(self: Path, *args: object, **kwargs: object) -> None:
+        raise PermissionError(f"cannot create {self}")
+
+    monkeypatch.setattr(Path, "mkdir", fail_mkdir)
+    with pytest.raises(ToolInstallError, match="Could not create managed tools directory"):
+        install_tool(spec, tools_dir=tmp_path / "tools")
+
+
+def test_install_tools_requires_selection_and_deduplicates_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ValueError, match="at least one tool must be selected"):
+        install_tools((), tools_dir=tmp_path / "empty-tools")
+    assert not (tmp_path / "empty-tools").exists()
+
+    archive_dir = tmp_path / "offline"
+    archive_dir.mkdir()
+    td_bytes = _make_zip_bytes({"TwitchDownloaderCLI.exe": b"td"})
+    (archive_dir / "td.zip").write_bytes(td_bytes)
+    fake_spec = _spec_for(
+        tool="twitch_downloader",
+        platform=PlatformKey("windows", "x86_64"),
+        artifacts=(
+            ToolArtifact(
+                filename="td.zip",
+                url="https://example.invalid/td.zip",
+                sha256=_sha256(td_bytes),
+                archive_format="zip",
+                members=(ArchiveMember("TwitchDownloaderCLI.exe", "TwitchDownloaderCLI.exe"),),
+            ),
+        ),
+    )
+    monkeypatch.setattr(installer_module, "get_tool_spec", lambda _tool, _plat=None: fake_spec)
+    tools_dir = tmp_path / "tools"
+    outcomes = install_tools(
+        ("twitch_downloader", "twitch_downloader"),
+        tools_dir=tools_dir,
+        platform=PlatformKey("windows", "x86_64"),
+        archive_dir=archive_dir,
+    )
+    assert len(outcomes) == 1
+    assert outcomes[0].tool == "twitch_downloader"
+    assert outcomes[0].status == "installed"

@@ -48,9 +48,9 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning, Candidate
-from autoclipper.analyze import DEFAULT_SCORER, AnalyzeError, analyze_vod
+from autoclipper.analyze import AnalyzeError, analyze_vod
 from autoclipper.analyze import result_path as analysis_result_path
-from autoclipper.api import ai_settings, mock, timeline_media
+from autoclipper.api import ai_settings, mock, storage, timeline_media
 from autoclipper.api.estimate import JobEstimate, cached_stages
 from autoclipper.api.store import (
     DEFAULT_DB_NAME,
@@ -65,8 +65,10 @@ from autoclipper.api.store import (
 )
 from autoclipper.api.timeline_media import FilmstripCache, TimelineFilmstrips
 from autoclipper.api.uploads import UPLOAD_ID_PATTERN, validate_video_file
+from autoclipper.clip_count import MAX_CLIP_COUNT, resolve_clip_count
 from autoclipper.config import MAX_ANALYSIS_WORKERS, MAX_RENDER_WORKERS
 from autoclipper.config import get_settings as app_settings
+from autoclipper.disk_space import InsufficientDiskSpaceError
 from autoclipper.export.archive import ArchiveMember, ArchivePlan
 from autoclipper.export.captions import (
     CaptioningError,
@@ -169,11 +171,13 @@ from autoclipper.ingest.chat import (
 )
 from autoclipper.ingest.media import (
     DownloadIntegrityError,
+    InvalidVideoIdError,
     MissingDownloadToolError,
     VideoSegment,
     VodAccessRestrictedError,
     VodNotFoundByToolError,
     VodUnavailableError,
+    validate_video_id,
 )
 from autoclipper.ingest.twitch_api import (
     Broadcaster,
@@ -242,6 +246,11 @@ from autoclipper.schemas import (
     Progress,
     Rect,
     State,
+    StorageCleanupRequest,
+    StorageCleanupResult,
+    StorageGroup,
+    StorageUsage,
+    StorageVod,
     UpdateAiHelperRequest,
     UpdateProfilesRequest,
     UpdateSettingsRequest,
@@ -264,15 +273,21 @@ _W = TypeVar("_W")
 MAX_EXPORT_DURATION_S: Final = MAX_CLIP_DURATION_S  # api-contract.md § 5, labeling.md § 2
 MAX_HIGHLIGHTS_DURATION_S: Final = 900.0  # § 7.1
 MAX_HIGHLIGHTS_SEGMENTS: Final = 20  # § 7.1
+HIGHLIGHTS_CAPTION_POSITION_KEY: Final = "highlights-captions-bottom-v1"
+"""The `layout_key` of a highlights video made with the captions' near-bottom default height;
+an older captioned render without it is rendered again for the default position."""
 # How much more than a candidate (or trim) is fetched for preview and cuts (#46): room to move
 # a trim without another download, kept well under the 90 s export bound.
 SEGMENT_MARGIN_S: Final = 30.0
-# How many top candidates are exported as soon as a job finishes (#187, PRD § 4): the results
-# page shows the same top 10 as clip cards.
-AUTO_EXPORT_TOP: Final = 10
-# At most this many automatic exports wait on the render workers (#187). When more jobs finish,
-# the oldest waiting ones are dropped; their results page renders them when it's opened.
-MAX_QUEUED_AUTO_EXPORTS: Final = 20
+# How many clips an older result (saved before clip_count existed) exports by itself (#187,
+# PRD § 4), and the fallback when a job has no resolved count. New analyses resolve their own
+# count (5-20 automatic by analyzed length, or the job's chosen 1-20).
+DEFAULT_CLIP_COUNT: Final = 10
+AUTO_EXPORT_TOP: Final = DEFAULT_CLIP_COUNT
+# At most this many automatic renders wait on the render workers (#187): three jobs with the most
+# clips and a highlights video each. When more jobs finish, the oldest waiting ones are dropped;
+# their results page renders them when it's opened.
+MAX_QUEUED_AUTO_EXPORTS: Final = 3 * (MAX_CLIP_COUNT + 1)
 # Render queue priorities: what a user asked for always goes before automatic exports.
 _USER_PRIORITY: Final = 0
 _AUTO_PRIORITY: Final = 1
@@ -433,13 +448,14 @@ class AnalyzeRunner(Protocol):
         tools: IngestTools,
         lexicon: Lexicon,
         video_file: Path | None,
-        baseline: str,
+        baseline: str | None,
         clock: Clock,
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
         range_start_s: float | None,
         range_end_s: float | None,
         clip_length: ClipLength,
+        clip_count: int | None,
         on_broadcaster: Callable[[Broadcaster], None],
         on_stage_fraction: Callable[[str, float], None],
     ) -> AnalysisResult:
@@ -668,7 +684,7 @@ class _RenderRecord:
     times: _Timestamps
     request: CreateExportRequest | None = None
     segments: tuple[HighlightsSegment, ...] = ()
-    order: Literal["chronological", "rank"] = "chronological"
+    order: Literal["chronological", "rank", "custom"] = "chronological"
     state: State = "queued"
     progress: Progress | None = None
     error: ApiError | None = None
@@ -694,10 +710,11 @@ class _RenderRecord:
     # How a finished export was framed (#313): the fingerprint of the layout it encoded (for
     # reuse), what its layout note is about, its parts and whether its facecam was remembered.
     framing: RenderFraming | None = None
-    # A re-render of a clip whose framing changed (#313): the render it replaces. Once it's
-    # done, the replaced render's `superseded_by` names it (its file is removed and its ID
-    # answers with this one); if it fails, its own `superseded_by` names the replaced one,
-    # which stands. A superseded render is in no summary, count, ZIP or reuse.
+    # A re-render of a clip whose framing changed (#313) or whose file was deleted: the render
+    # it replaces. Once it's done, the replaced render's `superseded_by` names it (its file is
+    # removed and its ID answers with this one); if it fails, its own `superseded_by` names the
+    # replaced one, which stands while its file is there. A superseded render is in no summary,
+    # count, ZIP or reuse.
     supersedes: str | None = None
     superseded_by: str | None = None
     # Its copy into the output folder waits for its job's settle pass (#313): set when one of
@@ -705,6 +722,10 @@ class _RenderRecord:
     # clip (it's copied then) or replaced it (`_release_held_copies`). Persisted, so a restart
     # still copies it.
     copy_held: bool = False
+    # A copy into the output folder was queued and is still to be made (§ 9.9): set when it's
+    # queued, cleared once it's copied, failed or dropped. Persisted, so a copy still waiting
+    # when the server stops is made when it starts again.
+    copy_pending: bool = False
     # Where its copy into the output folder was saved, so a render replacing it saves its copy
     # over that file instead of beside it (#313). Persisted.
     copied_to: Path | None = None
@@ -771,8 +792,12 @@ class _RenderRecord:
             caption_options=self.caption_options,
         )
 
+    def file_available(self) -> bool:
+        """Whether it finished and its file is still on disk."""
+        return self.state == "done" and self.file is not None and self.file.is_file()
+
     def summary_model(self) -> JobRenderSummary:
-        file_available = self.state == "done" and self.file is not None and self.file.is_file()
+        file_available = self.file_available()
         if self.kind == "export":
             url = f"/api/v1/exports/{self.render_id}/file" if file_available else None
             candidate_id = self.request.candidate_id if self.request is not None else None
@@ -826,6 +851,7 @@ class _RenderRecord:
             supersedes=self.supersedes,
             superseded_by=self.superseded_by,
             copy_held=self.copy_held,
+            copy_pending=self.copy_pending,
             copied_to=self.copied_to,
         )
 
@@ -991,7 +1017,8 @@ class MockService:
         tools_for: Builds the pipeline's ingest tools per job (the CLI builds them from
             settings). Required in pipeline mode.
         analyze: The pipeline's analysis function; tests pass a fake.
-        baseline: The scorer the pipeline scores with (§ 4.1 ``scorer``).
+        baseline: The scorer the pipeline scores with (§ 4.1 ``scorer``); None uses the
+            default ranking.
         auto_export_top: How many top candidates are exported, with the results page's default
             request, as soon as a job finishes (#187); 0 turns it off.
         max_queued_auto_exports: How many automatic exports may wait on the render workers;
@@ -1028,7 +1055,7 @@ class MockService:
     lexicon: Lexicon | None = None
     tools_for: ToolsFactory | None = None
     analyze: AnalyzeRunner = field(default=analyze_vod, kw_only=True)
-    baseline: str = DEFAULT_SCORER
+    baseline: str | None = None
     segment_fetcher: SegmentFetcher | None = field(default=None, kw_only=True)
     # Set by `close()`: a failed chat or video download waiting to be tried again stops instead
     # (the pipeline's ingest tools get it; the CLI's segment fetcher shares it).
@@ -1060,6 +1087,9 @@ class MockService:
     _media: dict[str, Path] = field(default_factory=dict, init=False)
     _preview_media_id: str = field(default="", init=False)
     _sample_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    # Preview copies being prepared right now (their target paths), before they're registered in
+    # `_media`; a prune must never remove one of these in-flight files.
+    _media_preparing: set[Path] = field(default_factory=set, init=False)
     _file_media: dict[str, _FileMediaState] = field(default_factory=dict, init=False)
     _segments: dict[tuple[str, str], _SegmentState] = field(default_factory=dict, init=False)
     _filmstrips: dict[_FilmstripKey, _FilmstripState] = field(default_factory=dict, init=False)
@@ -1105,6 +1135,8 @@ class MockService:
     _ai_saved: ai_settings.SavedAiHelper = field(
         default_factory=ai_settings.SavedAiHelper, init=False
     )
+    _active_fetches: int = field(default=0, init=False)
+    _active_copies: int = field(default=0, init=False)
     _threads: list[threading.Thread] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
@@ -1150,7 +1182,9 @@ class MockService:
         self._output_folder = Path(saved_folder) if isinstance(saved_folder, str) else None
         self._preview_media_id = new_id("med")
         self._media[self._preview_media_id] = self.samples.preview
+        self._prune_media_copies(grace_s=MEDIA_STARTUP_PRUNE_GRACE_S)
         if self.synchronous:
+            self._resume_pending_copies()
             self._resume_settles()
             return
         renders = (
@@ -1174,7 +1208,88 @@ class MockService:
             thread = threading.Thread(target=target, name=f"autoclipper-{name}", daemon=True)
             thread.start()
             self._threads.append(thread)
+        self._resume_pending_copies()
         self._resume_settles()
+
+    def _resume_pending_copies(self) -> None:
+        """Queue again the output-folder copies a stopped server left waiting (§ 9.9)."""
+        folder = self._output_folder
+        pending: list[str] = []
+        with self._lock:
+            for record in self._renders.values():
+                if not record.copy_pending:
+                    continue
+                if (
+                    folder is not None
+                    and record.state == "done"
+                    and record.file is not None
+                    and record.superseded_by is None
+                    and not record.copy_held
+                ):
+                    existing = self._existing_folder_copy_locked(record, folder)
+                    if existing is not None:
+                        self._mark_copied_locked(record, existing)
+                        continue
+                    pending.append(record.render_id)
+                    continue
+                self._clear_copy_pending_locked(record)
+        if folder is not None:
+            for render_id in pending:
+                self._enqueue(self._copy_queue, (render_id, folder), self._run_copy_safely)
+
+    def _clear_copy_pending_locked(self, record: _RenderRecord) -> None:
+        """Clear a queued copy that won't run (call with the service lock held)."""
+        if not record.copy_pending:
+            return
+        record.copy_pending = False
+        try:
+            self._persist_render(record)
+        except (sqlite3.Error, OSError):
+            log.exception("couldn't clear pending copy of render id=%s", record.render_id)
+
+    def _existing_folder_copy_locked(self, record: _RenderRecord, folder: Path) -> Path | None:
+        """A copy of `record` already in `folder` with the same size, left by a lost persist."""
+        if record.file is None or not folder.is_dir():
+            return None
+        try:
+            source_size = record.file.stat().st_size
+            filename = self._render_filename(record)
+        except OSError:
+            return None
+        candidates = [folder / filename]
+        replaced = self._renders.get(record.supersedes) if record.supersedes else None
+        if replaced is not None and replaced.copied_to is not None:
+            candidates.append(replaced.copied_to)
+        for candidate in candidates:
+            try:
+                if (
+                    candidate.parent == folder
+                    and candidate.is_file()
+                    and candidate.stat().st_size == source_size
+                ):
+                    return candidate
+            except OSError:
+                continue
+        return None
+
+    def _mark_copied_locked(self, record: _RenderRecord, copied: Path) -> None:
+        """Record a pending render as copied to `copied` without copying it again."""
+        record.copy_pending = False
+        record.copied_to = copied
+        saved = [record]
+        replaced = self._renders.get(record.supersedes) if record.supersedes else None
+        if (
+            replaced is not None
+            and replaced.superseded_by == record.render_id
+            and replaced.copied_to == copied
+        ):
+            replaced.copied_to = None
+            saved.append(replaced)
+        for each in saved:
+            try:
+                self._persist_render(each)
+            except (sqlite3.Error, OSError):
+                log.exception("couldn't persist the copy of render id=%s", each.render_id)
 
     def _resume_settles(self) -> None:
         """Queue the settle passes (#313) a stopped server left to run, once their clips are in.
@@ -1276,6 +1391,7 @@ class MockService:
                 supersedes=stored_render.supersedes,
                 superseded_by=stored_render.superseded_by,
                 copy_held=stored_render.copy_held,
+                copy_pending=stored_render.copy_pending,
                 copied_to=stored_render.copied_to,
             )
             if render.state in ("queued", "running"):
@@ -1293,8 +1409,9 @@ class MockService:
             if replaced is None or render.superseded_by is not None:
                 continue
             if render.state == "failed":
-                render.superseded_by = replaced.render_id
-                self._store.upsert_render(render.to_stored())
+                if replaced.file_available() or replaced.superseded_by is not None:
+                    render.superseded_by = replaced.render_id
+                    self._store.upsert_render(render.to_stored())
             elif render.state == "done" and replaced.superseded_by is None:
                 self._supersede_locked(replaced, render)
         self._remove_replaced_files_locked()
@@ -1391,6 +1508,273 @@ class MockService:
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
         self._store.close()
+
+    # --- Storage (§ 9.13) ----------------------------------------------------------------------
+
+    def _storage_artifacts_dir(self) -> Path:
+        """The folder API renders and the library live in (``artifacts_dir`` or ``output_dir``)."""
+        return self.artifacts_dir if self.artifacts_dir is not None else self.output_dir
+
+    def _storage_busy_locked(self) -> bool:
+        """Whether any job, render, copy or background fetch is in flight (lock held)."""
+        if self._active_fetches or self._active_copies or self._deleting:
+            return True
+        if self._settles_queued or any(r.copy_held for r in self._renders.values()):
+            return True
+        if not self._fetch_queue.empty() or not self._copy_queue.empty():
+            return True
+        if any(count > 0 for count in self._active_segment_paths.values()):
+            return True
+        if any(job.state in ("queued", "running") for job in self._jobs.values()):
+            return True
+        return any(render.state in ("queued", "running") for render in self._renders.values())
+
+    def _video_job_ids_locked(self, video_id: str) -> set[str]:
+        return {job.job_id for job in self._jobs.values() if job.video_id == video_id}
+
+    def _video_in_use_locked(self, video_id: str) -> bool:
+        """Whether `video_id` has active work or a preview/framing fetch of its files."""
+        job_ids = self._video_job_ids_locked(video_id)
+        if any(
+            self._jobs[job_id].state in ("queued", "running")
+            for job_id in job_ids
+            if job_id in self._jobs
+        ):
+            return True
+        if any(
+            self._jobs[job_id].renders_settled is False
+            for job_id in job_ids
+            if job_id in self._jobs
+        ):
+            return True
+        if any(
+            member in self._jobs and self._jobs[member].video_id == video_id
+            for member in self._deleting
+        ):
+            return True
+        if any(
+            render.video_id == video_id and render.state in ("queued", "running")
+            for render in self._renders.values()
+        ):
+            return True
+        if any(
+            key[0] in job_ids and (state.status == "preparing" or state.preview_preparing)
+            for key, state in self._segments.items()
+        ):
+            return True
+        if any(
+            key[0] in job_ids and state.status == "preparing"
+            for key, state in self._framings.items()
+        ):
+            return True
+        return any(
+            job_id in job_ids and state.status == "preparing"
+            for job_id, state in self._file_media.items()
+        )
+
+    def _own_videos_locked(self) -> frozenset[Path]:
+        """The video files people gave their jobs, which cleanup never deletes (lock held)."""
+        return frozenset(
+            Path(job.video_path) for job in self._jobs.values() if job.video_path is not None
+        )
+
+    def _storage_usage(self) -> StorageUsage:
+        """Scan disk use and build the contract's `StorageUsage`.
+
+        The scan reads every file's size, so it runs outside the service lock.
+        """
+        artifacts_dir = self._storage_artifacts_dir()
+        with self._lock:
+            copied = [
+                render.copied_to
+                for render in self._renders.values()
+                if render.copied_to is not None
+            ]
+            output_folder = self._output_folder
+            own_videos = self._own_videos_locked()
+        scan = storage.scan_storage(self.data_dir, artifacts_dir, output_folder, copied, own_videos)
+        with self._lock:
+            return self._storage_usage_locked(scan)
+
+    def _storage_usage_locked(self, scan: storage.StorageScan) -> StorageUsage:
+        """The contract's `StorageUsage` for a finished scan (lock held)."""
+        artifacts_dir = self._storage_artifacts_dir()
+        chosen: dict[str, _JobRecord] = {}
+        for video_id in scan.vods:
+            for job in self._jobs.values():
+                if job.video_id != video_id:
+                    continue
+                if not (job.title or job.broadcaster_display_name or job.broadcaster_login):
+                    continue
+                best = chosen.get(video_id)
+                if best is None or _job_sort_key(job) > _job_sort_key(best):
+                    chosen[video_id] = job
+        vods = tuple(
+            StorageVod(
+                video_id=video_id,
+                title=meta.title if meta is not None else None,
+                channel=(
+                    (meta.broadcaster_display_name or meta.broadcaster_login)
+                    if meta is not None
+                    else None
+                ),
+                bytes=size,
+                in_use=self._video_in_use_locked(video_id),
+            )
+            for video_id, size in sorted(scan.vods.items(), key=lambda item: (-item[1], item[0]))
+            for meta in (chosen.get(video_id),)
+        )
+        groups = tuple(
+            StorageGroup(
+                id=group_id,
+                bytes=scan.groups[group_id],
+                deletable=group_id in storage.DELETABLE,
+            )
+            for group_id in storage.GROUP_ORDER
+        )
+        return StorageUsage(
+            groups=groups,
+            vods=vods,
+            free_bytes=storage.free_bytes(artifacts_dir),
+            busy=self._storage_busy_locked(),
+        )
+
+    def get_storage(self) -> StorageUsage:
+        """Disk use by group, per-VOD downloaded source media and free space (§ 9.13)."""
+        return self._storage_usage()
+
+    def cleanup_storage(self, request: StorageCleanupRequest) -> StorageCleanupResult:
+        """Remove one safe group of app-owned files, or one VOD's source media (§ 9.13).
+
+        Refuses with `409 storage_in_use` while any job, render, copy or fetch is active
+        (global actions) or while that VOD is being analyzed/rendered/previewed (per-VOD).
+        Deletion and the in-memory cleanup run under the service lock, so no work can start
+        on a file midway. A file open elsewhere is counted as failed at once, not retried, so
+        the lock is held only briefly. The returned usage is rescanned afterwards, unlocked.
+        """
+        video_id = request.video_id
+        if video_id is not None:
+            if request.target != "source_media":
+                raise ApiException(
+                    422,
+                    "invalid_request",
+                    "The request is invalid: video_id applies only to downloaded videos and audio.",
+                    {"fields": ["video_id"]},
+                )
+            try:
+                validate_video_id(video_id)
+            except InvalidVideoIdError:
+                raise ApiException(
+                    422,
+                    "invalid_request",
+                    "The request is invalid: video_id has an invalid value.",
+                    {"fields": ["video_id"]},
+                ) from None
+        with self._lock:
+            if video_id is None:
+                if self._storage_busy_locked():
+                    raise ApiException(
+                        409,
+                        "storage_in_use",
+                        "A job or clip render is still running. Wait for it to finish, then try "
+                        "again.",
+                    )
+            elif self._video_in_use_locked(video_id):
+                raise ApiException(
+                    409,
+                    "storage_in_use",
+                    "This video is being analyzed or rendered. Wait for it to finish, then try "
+                    "again.",
+                )
+            artifacts_dir = self._storage_artifacts_dir()
+            output_folder = self._output_folder
+            if request.target == "source_media":
+                count = storage.cleanup_source_media(
+                    self.data_dir,
+                    output_folder,
+                    video_id=video_id,
+                    own_videos=self._own_videos_locked(),
+                )
+                self._after_source_cleanup_locked(video_id)
+            elif request.target == "renders":
+                count = storage.cleanup_renders(artifacts_dir, output_folder)
+            else:
+                count = storage.cleanup_working(self.data_dir, artifacts_dir, output_folder)
+                self._after_working_cleanup_locked()
+        usage = self._storage_usage()
+        log.info(
+            "storage cleanup target=%s video_id=%s freed_bytes=%d deleted=%d failed=%d",
+            request.target,
+            video_id,
+            count.freed_bytes,
+            count.deleted_files,
+            count.failed_files,
+        )
+        return StorageCleanupResult(
+            target=request.target,
+            video_id=video_id,
+            freed_bytes=count.freed_bytes,
+            deleted_files=count.deleted_files,
+            failed_files=count.failed_files,
+            usage=usage,
+        )
+
+    def _after_source_cleanup_locked(self, video_id: str | None) -> None:
+        """Forget source files that were removed (lock held).
+
+        A preview with a playable copy of its own keeps serving. One that was the downloaded
+        segment itself (`_playable_copy`) went with it, so its moment is fetched again.
+        """
+        affected = {
+            job.job_id
+            for job in self._jobs.values()
+            if video_id is None or job.video_id == video_id
+        }
+        for key, state in list(self._segments.items()):
+            if (
+                key[0] in affected
+                and state.status == "ready"
+                and (state.path is None or not state.path.is_file())
+            ):
+                preview = self._media.get(state.media_id) if state.media_id else None
+                if preview is not None and preview.is_file():
+                    self._segments[key] = replace(state, path=None)
+                else:
+                    del self._segments[key]
+        for key, state in list(self._framings.items()):
+            if key[0] in affected and not state.source.is_file():
+                self._framings.pop(key, None)
+        for job_id in affected:
+            job = self._jobs.get(job_id)
+            if job is None or job_id not in self._file_media:
+                continue
+            source = self._source_video_path_locked(job)
+            if source is None or not source.is_file():
+                self._file_media.pop(job_id, None)
+
+    def _after_working_cleanup_locked(self) -> None:
+        """Reset in-memory preview/filmstrip state after previews and caches were removed."""
+        self._media = {self._preview_media_id: self.samples.preview}
+        self._file_media.clear()
+        self._filmstrips.clear()
+        segments: dict[tuple[str, str], _SegmentState] = {}
+        for key, state in self._segments.items():
+            if state.status == "ready":
+                if state.path is None or not state.path.is_file():
+                    continue
+                segments[key] = replace(
+                    state,
+                    media_id=None,
+                    preview_coverage=None,
+                    preview_preparing=False,
+                    preview_failed=False,
+                )
+            else:
+                segments[key] = state
+        self._segments = segments
+        self._timeline_filmstrips = TimelineFilmstrips(
+            FilmstripCache(self.output_dir / "media" / "filmstrips"), self._register_media
+        )
 
     # --- Uploads -------------------------------------------------------------------------------
 
@@ -1547,6 +1931,13 @@ class MockService:
                     422, "invalid_output_folder", exc.message, {"reason": exc.reason}
                 ) from exc
         with self._lock:
+            if folder != self._output_folder:
+                # Copies queued for the old folder are dropped (§ 9.9), also across a restart.
+                # Cleared before the setting changes, so a crash between the two writes can't
+                # resume them into the new folder.
+                for record in self._renders.values():
+                    if record.copy_pending:
+                        self._clear_copy_pending_locked(record)
             self._store.set_setting(_OUTPUT_FOLDER_KEY, str(folder) if folder else None)
             self._output_folder = folder
         log.info("output folder %s", f"set to {folder}" if folder else "cleared")
@@ -1646,7 +2037,7 @@ class MockService:
         key = (raw or "").strip()
         if not key:
             return None
-        if not ai_settings.KEY_PATTERN.match(key):
+        if not ai_settings.KEY_PATTERN.fullmatch(key):
             raise ApiException(
                 422,
                 "invalid_api_key",
@@ -1672,6 +2063,7 @@ class MockService:
                 if record.video_id == info.video_id and _fill_vod_fields(
                     record, info, only_missing=True
                 ):
+                    record.times.updated_at = self.clock()
                     self._persist_job(record)
 
     def _prefill_vod_locked(self, record: "_JobRecord", *, only_missing: bool = False) -> bool:
@@ -1764,12 +2156,19 @@ class MockService:
             key = _key_for(video_id, request.video_path, request.upload_id, job_options)
             reusable = self._active_job(key) if request.reanalyze else self._reusable_job(key)
             added: JobOutputs | None = None
+            count_changed = False
+            reused_done = False
+            result_update: tuple[Path, AnalysisResult] | None = None
             if reusable is not None:
                 # A job from before lookups, or made without one, gets what a lookup since knows.
                 if self._prefill_vod_locked(reusable, only_missing=True):
+                    reusable.times.updated_at = self.clock()
                     self._persist_job(reusable)
-                model, added = self._merge_outputs_locked(reusable, job_options.outputs)
+                model, added, count_changed, result_update = self._merge_reuse_locked(
+                    reusable, job_options
+                )
                 reused_id = reusable.job_id
+                reused_done = reusable.state == "done"
                 created_id = None
             else:
                 reused_id = None
@@ -1794,48 +2193,83 @@ class MockService:
         if created_id is not None:
             self._enqueue_job(created_id)
             return model, True
-        if reused_id is not None and added is not None:  # outside the lock: renders take it
+        if result_update is not None:
             try:
-                self._queue_automatic_outputs(
-                    reused_id, clips=added.clips, highlights=added.highlights
-                )
-            finally:
-                self._outputs_queued(reused_id)
+                write_result_json(result_update[0], result_update[1])
+            except OSError:
+                # The job and its loaded result already have the new count; only the saved copy
+                # keeps the old one, and the new count's renders must still be queued.
+                log.exception("couldn't save the new clip count path=%s", result_update[0])
+        if reused_id is not None and reused_done and (added is not None or count_changed):
+            # Outside the lock: renders take it. A newly chosen count on a finished job queues
+            # the automatic renders the new count needs (existing matching renders are reused),
+            # for the job's merged outputs (a request can drop an output the job keeps).
+            merged_outputs = model.options.outputs
+            clips = bool(added and added.clips) or (count_changed and merged_outputs.clips)
+            highlights = bool(added and added.highlights) or (
+                count_changed and merged_outputs.highlights
+            )
+            if clips or highlights:
+                try:
+                    self._queue_automatic_outputs(reused_id, clips=clips, highlights=highlights)
+                finally:
+                    self._outputs_queued(reused_id)
         return model, False
 
-    def _merge_outputs_locked(
-        self, record: _JobRecord, asked: JobOutputs
-    ) -> tuple[Job, JobOutputs | None]:
-        """Add the outputs a reusing request asks for to its job's (§ 3.1, #259, #268).
+    def _merge_reuse_locked(
+        self, record: _JobRecord, asked: JobOptions
+    ) -> tuple[Job, JobOutputs | None, bool, tuple[Path, AnalysisResult] | None]:
+        """Apply a reusing request's outputs and latest clip count to its job (§ 3.1).
 
-        Returns the job as the response shows it and, when the job has already finished, the
-        outputs it gained, which the caller queues now (None when it gained none or hasn't
-        finished: a queued or running job makes them all when it finishes). Call with the lock
-        held.
+        Outputs are merged (a request can add clips or a highlights video); the requested
+        `clip_count` is the job's latest choice, including `None` for Auto. A finished job's
+        saved result gets its resolved `clip_count` updated to match when it has one. Returns
+        the job as the response shows it, the outputs gained (for the caller to queue when the
+        job is done, else None), whether the clip count changed, and an updated result to write
+        to disk outside the lock, if any. Call with the lock held.
         """
         outputs = record.options.outputs
         merged = JobOutputs(
-            clips=outputs.clips or asked.clips,
-            highlights=outputs.highlights or asked.highlights,
+            clips=outputs.clips or asked.outputs.clips,
+            highlights=outputs.highlights or asked.outputs.highlights,
         )
-        if merged == outputs:
-            return self._job_model(record), None
-        record.options = record.options.model_copy(update={"outputs": merged})
+        clip_changed = record.options.clip_count != asked.clip_count
+        if merged == outputs and not clip_changed:
+            return self._job_model(record), None, False, None
+        record.options = record.options.model_copy(
+            update={"outputs": merged, "clip_count": asked.clip_count}
+        )
         record.times.updated_at = self.clock()
-        added = JobOutputs(
-            clips=merged.clips and not outputs.clips,
-            highlights=merged.highlights and not outputs.highlights,
-        )
+        added: JobOutputs | None = None
+        if merged != outputs:
+            added = JobOutputs(
+                clips=merged.clips and not outputs.clips,
+                highlights=merged.highlights and not outputs.highlights,
+            )
+        updated_result: tuple[Path, AnalysisResult] | None = None
         if record.state == "done":
-            # The caller queues the new outputs now; until then the count isn't known (§ 3.4).
-            record.queuing_outputs = self.auto_export_top > 0
-            # A job finished before #302 starts counting here: the renders queued from now on
-            # are marked as its own, so its `automatic_renders` say how far they've got.
-            record.renders_tracked = True
+            if added is not None:
+                # The caller queues the new outputs now; until then the count isn't known (§ 3.4).
+                record.queuing_outputs = self.auto_export_top > 0
+                # A job finished before #302 starts counting here: the renders queued from now on
+                # are marked as its own, so its `automatic_renders` say how far they've got.
+                record.renders_tracked = True
+            if clip_changed and (merged.clips or merged.highlights) and self.auto_export_top > 0:
+                record.queuing_outputs = True
+                record.renders_tracked = True
+            if clip_changed:
+                if record.result is None:
+                    self._result_available(record)
+                if record.result is not None and record.result.clip_count is not None:
+                    updated = _result_with_clip_count(record.result, record.options.clip_count)
+                    if updated is not record.result:
+                        record.result = updated
+                        if record.result_path is not None:
+                            updated_result = (record.result_path, updated)
         self._persist_job(record)
         if record.state != "done":
-            return self._job_model(record), None
-        return self._job_model(record), added
+            return self._job_model(record), None, clip_changed, None
+        return self._job_model(record), added, clip_changed, updated_result
 
     def reanalyze_job(self, job_id: str) -> tuple[Job, bool]:
         """Analyze a job's VOD and video source again from scratch (#187).
@@ -2087,24 +2521,14 @@ class MockService:
         known come last as one `NO_CHANNEL` entry.
         """
         with self._lock:
-            rows = self._matching_rows(q=q, state=state, channel=None)
+            all_rows = self._library_rows(self._jobs.values())
+            # Keys come from every row, so a row's channel doesn't depend on the filters.
+            keys = _channel_keys(all_rows)
+            rows = self._filter_rows(all_rows, keys, q=q, state=state, channel=None)
             rows.sort(key=_job_sort_key, reverse=True)
-            # A Twitch job can know its login before its ID (or the other way round): a login
-            # seen next to an ID elsewhere joins that ID's channel.
-            ids_by_login: dict[str, str] = {}
-            for record in rows:
-                if record.broadcaster_id and record.broadcaster_login and not _is_youtube(record):
-                    ids_by_login.setdefault(record.broadcaster_login.lower(), record.broadcaster_id)
             groups: dict[str, list[_JobRecord]] = {}
             for record in rows:
-                key = _channel_key(record)
-                if (
-                    not record.broadcaster_id
-                    and record.broadcaster_login
-                    and not _is_youtube(record)
-                ):
-                    key = ids_by_login.get(record.broadcaster_login.lower(), key)
-                groups.setdefault(key, []).append(record)
+                groups.setdefault(keys[record.job_id], []).append(record)
             previews = {key: members[:jobs_per_channel] for key, members in groups.items()}
             summaries = iter(
                 self._job_summaries([record for members in previews.values() for record in members])
@@ -2120,13 +2544,55 @@ class MockService:
         self, *, q: str | None, state: State | None, channel: str | None
     ) -> list[_JobRecord]:
         """The Library rows matching the filters (§ 3.7), unordered, with the lock held."""
+        rows = self._library_rows(self._jobs.values())
+        return self._filter_rows(rows, _channel_keys(rows), q=q, state=state, channel=channel)
+
+    def _filter_rows(
+        self,
+        rows: Sequence[_JobRecord],
+        keys: Mapping[str, str],
+        *,
+        q: str | None,
+        state: State | None,
+        channel: str | None,
+    ) -> list[_JobRecord]:
+        """`rows` matching the filters, given each row's channel key (`_channel_keys`).
+
+        A `channel` value that is an exact `broadcaster_id` selects that ID's rows. Otherwise a
+        login selects the channel of the newest row with that login (§ 3.7), and every row of
+        that channel (§ 3.7a): a renamed channel's rows saved under an older login, or with only
+        its ID, are listed with it, as its `vod_count` counts them. A Twitch login Twitch reused
+        for a newer account therefore lists only that newer account.
+        """
         needle = q.strip().lower() if q is not None else ""
         wanted = channel.strip() if channel is not None else ""
+        wanted_keys: set[str] | None = None
+        if wanted == NO_CHANNEL:
+            wanted_keys = {NO_CHANNEL}
+        elif wanted:
+            if wanted.startswith((YOUTUBE_CHANNEL_PREFIX, LOGIN_CHANNEL_PREFIX)):
+                wanted_keys = {
+                    keys[record.job_id] for record in rows if _matches_channel(record, wanted)
+                }
+            else:
+                id_rows = [
+                    record
+                    for record in rows
+                    if record.broadcaster_id == wanted and not _is_youtube(record)
+                ]
+                if id_rows:
+                    wanted_keys = {keys[record.job_id] for record in id_rows}
+                else:
+                    matches = [record for record in rows if _matches_channel(record, wanted)]
+                    wanted_keys = (
+                        {keys[max(matches, key=_job_sort_key).job_id]} if matches else set()
+                    )
+            wanted_keys.discard(NO_CHANNEL)
         matched: list[_JobRecord] = []
-        for record in self._library_rows(self._jobs.values()):
+        for record in rows:
             if state is not None and record.state != state:
                 continue
-            if wanted and not _matches_channel(record, wanted):
+            if wanted_keys is not None and keys[record.job_id] not in wanted_keys:
                 continue
             if needle:
                 haystack = " ".join(
@@ -2174,6 +2640,51 @@ class MockService:
             self._job_summary(job, renders_by_job.get(job.job_id, ()), positions) for job in jobs
         )
 
+    def _visible_renders_locked(
+        self, record: _JobRecord, renders: Iterable[_RenderRecord] | None = None
+    ) -> list[_RenderRecord]:
+        """A job's current renders: not replaced, and automatic ones within its clip count.
+
+        Extra automatic clips beyond the job's resolved clip count and older automatic
+        highlights videos are hidden from lists and totals (they stay on disk and come back
+        if the count rises again). Call with the lock held.
+        """
+        pool = self._renders.values() if renders is None else renders
+        current = [r for r in pool if r.job_id == record.job_id and r.superseded_by is None]
+        if not any(r.automatic for r in current):
+            return current
+        result = self._try_job_result(record)
+        limit = _effective_clip_count(record.options, result, self.auto_export_top)
+        active_ids = (
+            {candidate.candidate_id for candidate in result.candidates[:limit]}
+            if result is not None
+            else None
+        )
+        order = {r.render_id: index for index, r in enumerate(self._renders.values())}
+        auto_highlights = [r for r in current if r.kind == "highlights" and r.automatic]
+        newest_highlight = max(
+            auto_highlights,
+            key=lambda r: (r.times.created_at, order.get(r.render_id, -1)),
+            default=None,
+        )
+        visible: list[_RenderRecord] = []
+        for render in current:
+            if (
+                render.automatic
+                and render.kind == "export"
+                and active_ids is not None
+                and (render.request is None or render.request.candidate_id not in active_ids)
+            ):
+                continue
+            if render.automatic and render.kind == "highlights" and render is not newest_highlight:
+                continue
+            visible.append(render)
+        return visible
+
+    def _hidden_automatic_locked(self, job: _JobRecord, render: _RenderRecord) -> bool:
+        """Whether `render` is an automatic one the job's clip count hides (lock held)."""
+        return render.automatic and all(r is not render for r in self._visible_renders_locked(job))
+
     def delete_job(self, job_id: str, *, delete_exports: bool = False) -> DeleteJobResponse:
         """Delete a finished job's Library row and optionally remove its rendered files (§ 3.8).
 
@@ -2208,12 +2719,10 @@ class MockService:
                     "This analysis or one of its renders is still running. Wait for it to finish "
                     "before deleting it.",
                 )
-            # Renders that haven't started (e.g. the automatic top 10, #187) are cancelled: they
-            # leave the queue now, so the worker never picks them up.
-            cancelled = [r.render_id for r in child_renders if r.state == "queued"]
-            for render_id in cancelled:
-                self._renders.pop(render_id, None)
-            self._store.delete_renders(cancelled)
+            # Renders that haven't started (e.g. the automatic top 10, #187) are cancelled:
+            # `_run_render` won't start them while the job is being deleted. They are removed
+            # with the job only once the delete succeeds, so a failed delete keeps them intact.
+            cancelled_renders = [r for r in child_renders if r.state == "queued"]
             child_renders = [r for r in child_renders if r.state != "queued"]
             self._deleting.update(member_ids)
             result_paths = [m.result_path for m in members if m.result_path is not None]
@@ -2235,6 +2744,7 @@ class MockService:
                     leftover.unlink(missing_ok=True)
         deleted_files = 0
         failed_paths: list[Path] = []
+        deleted = False
         try:
             if delete_exports:
                 for file_path in render_files:
@@ -2253,8 +2763,6 @@ class MockService:
 
             analysis_root = self.output_dir / "analysis"
             results = [path for path in result_paths if _is_within(path, analysis_root)]
-            if vod_result is not None:
-                results.append(vod_result)
             for result_path in results if not failed_paths else ():
                 try:
                     result_path.unlink()
@@ -2263,6 +2771,21 @@ class MockService:
                 except OSError as exc:
                     log.warning("couldn't remove analysis result path=%s: %s", result_path, exc)
                     failed_paths.append(result_path)
+            if vod_result is not None and not failed_paths:
+                # Checked again under the lock that registers jobs, right before removing it: a
+                # new analysis of the VOD started while cleanup ran keeps the VOD's copy (§ 3.8)
+                # because it has rewritten the file and is not being deleted.
+                with self._lock:
+                    if self._vod_result_path(record.video_id) is not None:
+                        try:
+                            vod_result.unlink()
+                        except FileNotFoundError:
+                            pass
+                        except OSError as exc:
+                            log.warning(
+                                "couldn't remove analysis result path=%s: %s", vod_result, exc
+                            )
+                            failed_paths.append(vod_result)
 
             if failed_paths:
                 raise ApiException(500, "delete_failed", _DELETE_FAILED)
@@ -2279,16 +2802,35 @@ class MockService:
                 for member in members:
                     self._store.delete_job(member.job_id)
                     self._jobs.pop(member.job_id, None)
-                    self._file_media.pop(member.job_id, None)
+                    file_state = self._file_media.pop(member.job_id, None)
+                    if file_state is not None and file_state.media_id is not None:
+                        self._media.pop(file_state.media_id, None)
                 for render in child_renders:
                     self._renders.pop(render.render_id, None)
+                for render in cancelled_renders:
+                    self._renders.pop(render.render_id, None)
                 for seg_key in [key for key in self._segments if key[0] in member_ids]:
+                    seg_state = self._segments.get(seg_key)
                     self._segments.pop(seg_key, None)
+                    if seg_state is not None and seg_state.media_id is not None:
+                        self._media.pop(seg_state.media_id, None)
                 for framing_key in [key for key in self._framings if key[0] in member_ids]:
                     self._framings.pop(framing_key, None)
+                remaining_sources = self._mock_filmstrip_sources_locked(self._jobs.values())
+                for filmstrip_key in [
+                    key for key in self._filmstrips if key[0] not in remaining_sources
+                ]:
+                    state = self._filmstrips.pop(filmstrip_key, None)
+                    if state is not None and state.media_id is not None:
+                        self._media.pop(state.media_id, None)
+            self._prune_media_copies(grace_s=MEDIA_PRUNE_GRACE_S)
+            deleted = True
         finally:
             with self._lock:
                 self._deleting.difference_update(member_ids)
+            if not deleted:
+                # Only now: a worker skips a render whose job is still being deleted.
+                self._requeue_cancelled_renders(cancelled_renders)
 
         return DeleteJobResponse(
             job_id=job_id,
@@ -2296,6 +2838,16 @@ class MockService:
             deleted_files=deleted_files,
             deleted_job_ids=tuple(member.job_id for member in members),
         )
+
+    def _requeue_cancelled_renders(self, renders: Sequence[_RenderRecord]) -> None:
+        """Put queued renders skipped during a failed delete back on the render queue."""
+        if self.synchronous:
+            return
+        for record in renders:
+            with self._lock:
+                if self._renders.get(record.render_id) is not record or record.state != "queued":
+                    continue
+            self._enqueue_render(record.render_id, auto=record.auto)
 
     def _unused_youtube_source(self, members: Sequence[_JobRecord]) -> Path | None:
         """The YouTube video `members` downloaded, if no other job reads it (call with the lock).
@@ -2344,7 +2896,7 @@ class MockService:
         queue_positions: Mapping[str, int],
     ) -> JobSummary:
         """One job's summary; `queue_positions` is `_queue_positions_locked`'s answer."""
-        renders = [r for r in renders if r.superseded_by is None]  # replaced ones (#313)
+        renders = self._visible_renders_locked(record, renders)
         ordered = sorted(
             renders,
             key=lambda r: (r.times.created_at, r.render_id),
@@ -2481,10 +3033,7 @@ class MockService:
         """
         if record.state != "done" or not record.renders_tracked:
             return None
-        pool = self._renders.values() if renders is None else renders
-        mine = [
-            r for r in pool if r.job_id == record.job_id and r.automatic and r.superseded_by is None
-        ]
+        mine = [r for r in self._visible_renders_locked(record, renders) if r.automatic]
         return JobRenderProgress(
             total=len(mine),
             done=sum(r.state == "done" for r in mine),
@@ -2535,13 +3084,15 @@ class MockService:
             return media
 
     def _start_media_work_locked(
-        self, record: _JobRecord, candidate: Candidate
+        self, record: _JobRecord, candidate: Candidate, *, need_source: bool = False
     ) -> _FetchWork | None:
         """Claim the background work a candidate's preview media still needs, if any (#46).
 
         A job's own video file gets its playable copy prepared; a pipeline job without one gets
         the segment around the candidate downloaded, or its preview prepared again after a
         failure. The caller enqueues the returned item once it has released the lock.
+        With `need_source`, a cached segment whose downloaded file was removed is fetched again
+        even when its playable preview copy still serves (framing needs the video file).
         """
         job_id, candidate_id = record.job_id, candidate.candidate_id
         if self._has_local_source(record):
@@ -2556,6 +3107,14 @@ class MockService:
                 span = self._segment_span(record, candidate.start_s, candidate.end_s)
                 self._segments[seg_key] = _SegmentState("preparing", *span)
                 return ("segment", job_id, candidate_id)
+            if existing.status == "ready" and (
+                existing.path is None or not existing.path.is_file()
+            ):
+                if need_source or existing.media_id is None:
+                    span = self._segment_span(record, candidate.start_s, candidate.end_s)
+                    self._segments[seg_key] = _SegmentState("preparing", *span)
+                    return ("segment", job_id, candidate_id)
+                return None  # its cached playable preview still serves results pages
             if (
                 existing.status == "ready"
                 and existing.media_id is None
@@ -2583,6 +3142,50 @@ class MockService:
             self._media[media_id] = path
         return media_id
 
+    def _referenced_media_paths_locked(self) -> set[Path]:
+        """Paths of live media this session serves or is preparing (call with the lock held)."""
+        referenced = {path.resolve() for path in self._media.values()}
+        referenced.update(path.resolve() for path in self._media_preparing)
+        return referenced
+
+    def _prune_media_copies(self, *, grace_s: float) -> None:
+        """Remove old unreferenced preview media copies in `output_dir/media`.
+
+        Enumeration, reference checks and unlinks run outside the service lock. Only app-made
+        `med_*` files directly under the media folder are candidates: never `.part` files (a
+        copy being written), never files still served or being prepared, never anything younger
+        than `grace_s` by mtime (so a job delete can't drop another job's just-made copy before
+        it registers, and a fresh instance can't drop a running instance's previews), never
+        `media/filmstrips/` sprites and never non-`med_*` files.
+        """
+        media_root = self.output_dir / "media"
+        cutoff = time.time() - grace_s
+        try:
+            entries = list(media_root.iterdir())
+        except OSError:
+            return
+        candidates: list[tuple[Path, Path]] = []
+        for path in entries:
+            if not path.name.startswith("med_") or ".part" in path.name:
+                continue
+            try:
+                if not path.is_file() or path.stat().st_mtime > cutoff:
+                    continue
+                resolved = path.resolve()
+            except OSError:
+                continue
+            candidates.append((path, resolved))
+        for path, resolved in candidates:
+            with self._lock:
+                if resolved in self._referenced_media_paths_locked():
+                    continue
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                log.warning("couldn't remove unused preview media path=%s: %s", path, exc)
+
     def _prepare_file_media(self, job_id: str) -> None:
         """Prepare a browser-playable copy of the job's own video file in the background (#46)."""
         with self._lock:
@@ -2595,16 +3198,24 @@ class MockService:
         self._sleep()
         media_id = new_id("med")
         target = self.output_dir / "media" / f"{media_id}.mp4"
+        with self._lock:
+            self._media_preparing.add(target)
         try:
             playable, coverage = _prepare_preview(source, target, origin_s=0.0)
         except Exception as exc:  # the preview can't be made; renders still cut the file
             log.warning("preview preparation failed job_id=%s: %s", job_id, exc)
             with self._lock:
+                self._media_preparing.discard(target)
                 current = self._file_media.get(job_id)
                 if current is None or current.status != "ready":
                     self._file_media[job_id] = _FileMediaState("failed")
             return
+        except BaseException:
+            with self._lock:
+                self._media_preparing.discard(target)
+            raise
         with self._lock:
+            self._media_preparing.discard(target)
             self._media[media_id] = playable
             self._file_media[job_id] = _FileMediaState("ready", media_id, coverage)
 
@@ -2631,11 +3242,7 @@ class MockService:
             with contextlib.suppress(FFmpegError):
                 path = self._sample_preview()
         if path is None or not path.is_file():
-            raise ApiException(
-                404,
-                "media_not_found",
-                "This video is no longer available. Reload the moment to get a new link.",
-            )
+            raise ApiException(404, MEDIA_NOT_FOUND_ERROR.code, MEDIA_NOT_FOUND_ERROR.message)
         return path
 
     def _sample_preview(self) -> Path:
@@ -2694,8 +3301,9 @@ class MockService:
             if isinstance(located, str):
                 return _framing_without("unavailable", located), None
             if located is None:  # the candidate's segment isn't downloaded yet
-                # Claimed as a media request claims it, so its preview shares the download.
-                work = self._start_media_work_locked(record, candidate)
+                # Claimed as a media request claims it, so its preview shares the download;
+                # framing needs the downloaded file even when a cached preview still serves.
+                work = self._start_media_work_locked(record, candidate, need_source=True)
                 return _framing_without("preparing"), work
             source, interval, offset_s = located
             key = (job_id, candidate_id)
@@ -2850,7 +3458,8 @@ class MockService:
             if state.reason == "source_unavailable":
                 return mock.NO_FRAMING_MESSAGE
             return _FRAMING_FETCH_FAILED
-        assert state.path is not None
+        if state.path is None or not state.path.is_file():
+            return None  # its downloaded file was removed; fetch it again
         assert state.begin_s is not None
         return (
             state.path,
@@ -3077,6 +3686,35 @@ class MockService:
             tile_height=state.tile_height,
         )
 
+    def _mock_filmstrip_sources_locked(self, jobs: Iterable[_JobRecord]) -> set[str]:
+        """The file paths mock filmstrips of `jobs` read (call with the service lock held)."""
+        sources: set[str] = set()
+        for job in jobs:
+            source = self._source_video_path_locked(job)
+            if source is None and job.video_id != mock.NO_MEDIA_VIDEO_ID:
+                source = self.samples.preview
+            if source is not None:
+                sources.add(str(source))
+        return sources
+
+    def _remember_filmstrip_locked(self, key: _FilmstripKey, state: _FilmstripState) -> None:
+        """Remember a mock filmstrip state, bounded like `TimelineFilmstrips`."""
+        self._filmstrips.pop(key, None)  # newest last, so the oldest are dropped first
+        self._filmstrips[key] = state
+        if state.status == "preparing":
+            preparing = [
+                old
+                for old, other in self._filmstrips.items()
+                if other.status == "preparing" and old != key
+            ]
+            drop = max(0, len(preparing) + 1 - timeline_media.MAX_PENDING_FILMSTRIPS)
+            for old in preparing[:drop]:
+                del self._filmstrips[old]
+        excess = len(self._filmstrips) - timeline_media.MAX_TRACKED_FILMSTRIPS
+        if excess > 0:
+            for old in [k for k in self._filmstrips if k != key][:excess]:
+                del self._filmstrips[old]
+
     def _mock_filmstrip(
         self, record: _JobRecord, preview: PreviewMedia, start_s: float, end_s: float
     ) -> Filmstrip:
@@ -3098,7 +3736,7 @@ class MockService:
                     tile_width=round(tile_height * 16 / 9),
                     tile_height=tile_height,
                 )
-                self._filmstrips[key] = state
+                self._remember_filmstrip_locked(key, state)
                 work = ("filmstrip", *key)
         if work is not None:  # enqueued outside the lock, like every worker item
             self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
@@ -3116,6 +3754,8 @@ class MockService:
         media_id = new_id("med")
         target = self.output_dir / "media" / f"{media_id}.jpg"
         builder = self.filmstrip_builder or mock.build_filmstrip
+        with self._lock:
+            self._media_preparing.add(target)
         try:
             builder(
                 Path(key[0]),
@@ -3127,11 +3767,20 @@ class MockService:
         except (FFmpegError, OSError) as exc:
             log.warning("filmstrip failed source=%s: %s", key[0], exc)
             with self._lock:
-                self._filmstrips[key] = replace(state, status="failed")
+                self._media_preparing.discard(target)
+                if self._filmstrips.get(key) is state:
+                    self._remember_filmstrip_locked(key, replace(state, status="failed"))
             return
+        except BaseException:
+            with self._lock:
+                self._media_preparing.discard(target)
+            raise
         with self._lock:
+            self._media_preparing.discard(target)
+            if self._filmstrips.get(key) is not state:
+                return
             self._media[media_id] = target
-            self._filmstrips[key] = replace(state, status="ready", media_id=media_id)
+            self._remember_filmstrip_locked(key, replace(state, status="ready", media_id=media_id))
 
     # --- Exports -------------------------------------------------------------------------------
 
@@ -3191,9 +3840,13 @@ class MockService:
                         # One of the job's own outputs now, so its `automatic_renders` count it.
                         existing.automatic = True
                         self._persist_render(existing)
+                    elif not auto and self._hidden_automatic_locked(job, existing):
+                        existing.automatic = False  # asked for by hand, so it's listed again
+                        self._persist_render(existing)
                     reused = existing.export_model(filename=filename)
                 elif not isinstance(found, _CheckFraming):
-                    # A finished render whose framing moved is replaced by this one (#313).
+                    # A finished render whose framing moved (#313) or whose file was deleted is
+                    # replaced by this one.
                     replaced = found.render if isinstance(found, _Replace) else None
                     now = self.clock()
                     record = _RenderRecord(
@@ -3208,7 +3861,12 @@ class MockService:
                         effective_layout=request.layout if layout_note is not None else None,
                         layout_note=layout_note,
                         auto=auto,
-                        automatic=auto or (replaced is not None and replaced.automatic),
+                        automatic=auto
+                        or (
+                            replaced is not None
+                            and replaced.automatic
+                            and not self._hidden_automatic_locked(job, replaced)
+                        ),
                         supersedes=None if replaced is None else replaced.render_id,
                     )
                     self._persist_render(record)
@@ -3295,14 +3953,15 @@ class MockService:
         """The render an identical export request gets back; else what to make instead.
 
         Identical requests reuse the queued, running or finished render (#186), so a page that
-        asks for its top clips again doesn't render them twice. A failed render, or a finished
-        one whose file was removed, is retried with a new export (None), and so is one whose
-        layout region (#191) or caption rendering (#313, `_render_key`) changed, or one made
-        with the ``bottom`` placement dropped in #353 (`LEGACY_PLACEMENT_MARK` ends its layout
-        key, so `_same_layout` never matches it). A queued or running one is always reused: it
-        renders with what the memory knows when it starts. A
-        finished one whose framing reads the facecam memory (`_reads_framing`) is reused only
-        while the layout the request would get now is close to its own (`check`,
+        asks for its top clips again doesn't render them twice. A finished render whose file was
+        removed (Settings > Storage) is replaced by the new one (`_Replace`), which also saves
+        its copy over the old one in the output folder. A failed render is retried with a new
+        export (None), and so is one whose layout region (#191) or caption rendering (#313,
+        `_render_key`) changed, or one made with the ``bottom`` placement dropped in #353
+        (`LEGACY_PLACEMENT_MARK` ends its layout key, so `_same_layout` never matches it). A
+        queued or running one is always reused: it renders with what the memory knows when it
+        starts. A finished one whose framing reads the facecam memory (`_reads_framing`) is
+        reused only while the layout the request would get now is close to its own (`check`,
         `_framing_matches`, #313); without a check yet, the answer is `_CHECK_FRAMING`, and when
         the framing has moved, `_Replace`: a new render that replaces the newest finished one.
         When the check can't tell, the newest such render stands. A render a re-render replaced
@@ -3310,6 +3969,7 @@ class MockService:
         """
         framed = self._reads_framing(request)
         finished: list[_RenderRecord] = []
+        deleted: _RenderRecord | None = None
         for existing in self._renders.values():
             if not (
                 existing.kind == "export"
@@ -3321,13 +3981,16 @@ class MockService:
                 continue
             if existing.state in ("queued", "running"):
                 return existing
-            if existing.state != "done" or existing.file is None or not existing.file.is_file():
+            if existing.state != "done":
+                continue
+            if not existing.file_available():
+                deleted = existing
                 continue
             if not framed:
                 return existing
             finished.append(existing)
         if not finished:
-            return None
+            return None if deleted is None else _Replace(deleted)
         if check is None:
             return _CHECK_FRAMING
         if check.fingerprint is None:
@@ -3503,9 +4166,11 @@ class MockService:
         return job.video_id or None, channel
 
     def get_export(self, export_id: str) -> Export:
-        """The export (`404 export_not_found` if unknown)."""
+        """The export (`404 export_not_found` if unknown, `export_file_missing` if deleted)."""
         with self._lock:
             record = self._render(export_id, "export")
+            if record.state == "done":
+                self._finished_file(record)  # a deleted clip isn't "done": the page makes it again
             filename = self._render_filename(record) if record.state == "done" else None
             return record.export_model(filename=filename)
 
@@ -3573,6 +4238,41 @@ class MockService:
             if record.file.is_file():
                 best = record
         return best
+
+    def _covering_caption_export_locked(
+        self, job_id: str, candidate_id: str, start_s: float, end_s: float
+    ) -> tuple[Path, float] | None:
+        """The file and start offset of a covering finished captioned export.
+
+        Call with the lock held. Picks the newest finished, captioned, current export of the
+        candidate that covers ``[start_s, end_s]`` (#349); the lines saved beside its file are
+        read without the lock by `_export_caption_words`.
+        """
+        best: _RenderRecord | None = None
+        for record in self._renders.values():
+            if (
+                record.kind != "export"
+                or record.job_id != job_id
+                or record.request is None
+                or record.request.candidate_id != candidate_id
+                or not record.captions
+                or record.state != "done"
+                or record.superseded_by is not None
+                or record.file is None
+                or not record.file.is_file()
+                or not (
+                    record.request.start_s <= start_s + 0.05
+                    and end_s - 0.05 <= record.request.end_s
+                )
+            ):
+                continue
+            finished = record.times.finished_at or record.times.updated_at
+            if best is not None and finished <= (best.times.finished_at or best.times.updated_at):
+                continue
+            best = record
+        if best is None or best.request is None or best.file is None:
+            return None
+        return best.file, best.request.start_s
 
     def _captioned_export_pending_locked(self, job_id: str, candidate_id: str) -> bool:
         """Whether a current captioned export of the candidate is queued or running."""
@@ -3648,11 +4348,39 @@ class MockService:
             result = self._job_result(job)
             candidates = {c.candidate_id: c for c in result.candidates}
             if request.segments is None:
-                top = result.candidates[: request.count]
-                segments = [
-                    HighlightsSegment(candidate_id=c.candidate_id, start_s=c.start_s, end_s=c.end_s)
-                    for c in top
-                ]
+                limit = (
+                    request.count
+                    if request.count is not None
+                    else _effective_clip_count(job.options, result, DEFAULT_CLIP_COUNT)
+                )
+                top = result.candidates[:limit]
+                if request.count is None:
+                    # The implicit default is capped like the automatic highlights path: skip
+                    # moments that would take the video past 15 minutes or 20 segments.
+                    segments: list[HighlightsSegment] = []
+                    total_s = 0.0
+                    for candidate in top:
+                        duration_s = candidate.end_s - candidate.start_s
+                        if (
+                            total_s + duration_s > MAX_HIGHLIGHTS_DURATION_S
+                            or len(segments) == MAX_HIGHLIGHTS_SEGMENTS
+                        ):
+                            continue
+                        total_s += duration_s
+                        segments.append(
+                            HighlightsSegment(
+                                candidate_id=candidate.candidate_id,
+                                start_s=candidate.start_s,
+                                end_s=candidate.end_s,
+                            )
+                        )
+                else:
+                    segments = [
+                        HighlightsSegment(
+                            candidate_id=c.candidate_id, start_s=c.start_s, end_s=c.end_s
+                        )
+                        for c in top
+                    ]
             else:
                 segments = list(request.segments)
                 for segment in segments:
@@ -3695,14 +4423,32 @@ class MockService:
             resolved = tuple(ordered)
             # Like exports (§ 6.1, #186), an identical request reuses the queued, running or
             # finished render, so pressing "Make highlights video" again renders nothing new
-            # (#230). A failed render, or a finished one whose file was removed, renders again.
+            # (#230). A failed render renders again, and so does a finished one whose file was
+            # removed: the new one replaces it, so its copy is saved over the old one.
+            deleted: _RenderRecord | None = None
             for existing in self._renders.values():
                 if (
                     existing.kind == "highlights"
+                    and existing.superseded_by is None
+                    and existing.state != "failed"
                     and existing.job_id == job.job_id
                     and existing.segments == resolved
                     and existing.order == request.order
                     and existing.captions == request.captions
+                    # A captioned render with the default caption height made before the
+                    # highlights video put its captions near the bottom is not the look asked
+                    # for; a placed one (top, center or placement_y) renders the same.
+                    and (
+                        not request.captions
+                        or (
+                            request.caption_options is not None
+                            and (
+                                request.caption_options.placement is not None
+                                or request.caption_options.placement_y is not None
+                            )
+                        )
+                        or existing.layout_key == HIGHLIGHTS_CAPTION_POSITION_KEY
+                    )
                     # Made with the `bottom` placement dropped in #353: not the look asked for.
                     and not (existing.layout_key or "").endswith(LEGACY_PLACEMENT_MARK)
                     # The style only matters with captions on, and null is classic (§ 6.6).
@@ -3714,16 +4460,11 @@ class MockService:
                             and existing.caption_options == request.caption_options
                         )
                     )
-                    and (
-                        existing.state in ("queued", "running")
-                        or (
-                            existing.state == "done"
-                            and existing.file is not None
-                            and existing.file.is_file()
-                        )
-                    )
                 ):
                     done = existing.state == "done"
+                    if done and not existing.file_available():
+                        deleted = existing
+                        continue
                     filename = self._render_filename(existing) if done else None
                     if existing.auto and not auto and existing.state == "queued":
                         existing.auto = False  # someone is waiting for it now
@@ -3749,8 +4490,10 @@ class MockService:
                     duration_s=total,
                     caption_style=request.caption_style,
                     caption_options=request.caption_options,
+                    layout_key=HIGHLIGHTS_CAPTION_POSITION_KEY,
                     auto=auto,
-                    automatic=auto,
+                    automatic=auto or (deleted is not None and deleted.automatic),
+                    supersedes=None if deleted is None else deleted.render_id,
                 )
                 self._persist_render(record)
                 self._renders[record.render_id] = record
@@ -3766,9 +4509,14 @@ class MockService:
         return created, True
 
     def get_highlights(self, highlights_id: str) -> HighlightsVideo:
-        """The highlights video (`404 highlights_not_found` if unknown)."""
+        """The highlights video.
+
+        `404 highlights_not_found` if unknown, `highlights_file_missing` if its file was deleted.
+        """
         with self._lock:
             record = self._render(highlights_id, "highlights")
+            if record.state == "done":
+                self._finished_file(record)
             filename = self._render_filename(record) if record.state == "done" else None
             return record.highlights_model(filename=filename)
 
@@ -3791,11 +4539,7 @@ class MockService:
             job = self._job(job_id)
             channel, created_at, candidates = self._naming_context(job, job.times.created_at)
             render_kind = "export" if kind == "clips" else "highlights"
-            records = [
-                r
-                for r in self._renders.values()
-                if r.job_id == job_id and r.kind == render_kind and r.superseded_by is None
-            ]
+            records = [r for r in self._visible_renders_locked(job) if r.kind == render_kind]
             if kind == "clips":
 
                 def finished(record: _RenderRecord) -> bool:
@@ -4006,17 +4750,8 @@ class MockService:
                 {"state": record.state},
             )
         if record.file is None or not record.file.is_file():
-            if export:
-                raise ApiException(
-                    404,
-                    "export_file_missing",
-                    "This exported file is no longer on disk. Export the clip again.",
-                )
-            raise ApiException(
-                404,
-                "highlights_file_missing",
-                "This highlights video is no longer on disk. Make it again.",
-            )
+            missing = EXPORT_FILE_MISSING_ERROR if export else HIGHLIGHTS_FILE_MISSING_ERROR
+            raise ApiException(404, missing.code, missing.message)
         return record.file
 
     def _media_for(self, job: _JobRecord, candidate: Candidate) -> CandidateMedia:
@@ -4608,7 +5343,7 @@ class MockService:
             self._fail_job(
                 job_id,
                 ApiError(
-                    code="invalid_video_upload",
+                    code="vod_unavailable",
                     message=(
                         "The uploaded video file is missing or can't be opened. Upload the video "
                         "again."
@@ -4713,6 +5448,7 @@ class MockService:
                 range_start_s=options.range_start_s,
                 range_end_s=options.range_end_s,
                 clip_length=options.clip_length,
+                clip_count=options.clip_count,
                 on_broadcaster=broadcaster,
                 on_stage_fraction=stage_fraction,
                 **extra,
@@ -4724,11 +5460,12 @@ class MockService:
             if tools.helix is not None:
                 tools.helix.close()
         result_file = self.output_dir / "analysis" / f"{job_id}.json"
-        write_result_json(result_file, result)
         with self._lock:
             rec = self._jobs.get(job_id)
             if rec is None:
                 return
+            result = _result_with_clip_count(result, rec.options.clip_count)
+            write_result_json(result_file, result)
             now = self.clock()
             rec.result = result
             rec.result_path = result_file
@@ -4895,25 +5632,34 @@ class MockService:
                         log.info(
                             "auto highlights skipped job_id=%s code=%s", job_id, exc.error.code
                         )
-            self._drop_old_auto_exports()
+            self._drop_waiting_auto_renders(job_id)
         except Exception:  # a bug here must not fail the finished job
             log.exception("auto outputs failed job_id=%s", job_id)
 
-    def _drop_old_auto_exports(self) -> None:
-        """Keep at most `max_queued_auto_exports` automatic renders waiting (#187, #268).
+    def _drop_waiting_auto_renders(self, job_id: str) -> None:
+        """Drop the waiting automatic renders nobody needs (#187, #268).
 
-        Exports and highlights videos count alike. The oldest waiting ones go first, so a bulk
-        channel queue renders the jobs that finished last instead of scheduling hundreds of
-        clips. A dropped render never started: its record is removed, and the results page
-        renders it again when it's opened (the highlights dialog when it's asked for).
+        Those are the ones `job_id`'s clip count hides now (it was lowered while they waited)
+        and the oldest beyond `max_queued_auto_exports`, so a bulk channel queue renders the
+        jobs that finished last instead of scheduling hundreds of clips. Exports and highlights
+        videos count alike. A dropped render never started: its record is removed, and the
+        results page renders it again when it's opened (the highlights dialog when it's asked
+        for).
         """
         with self._lock:
             waiting = [r for r in self._renders.values() if r.auto and r.state == "queued"]
-            excess = len(waiting) - max(self.max_queued_auto_exports, 0)
-            if excess <= 0:
+            job = self._jobs.get(job_id)
+            shown = (
+                {r.render_id for r in self._visible_renders_locked(job)} if job is not None else ()
+            )
+            hidden = [r for r in waiting if r.job_id == job_id and r.render_id not in shown]
+            kept = [r for r in waiting if r not in hidden]  # creation order
+            excess = max(len(kept) - max(self.max_queued_auto_exports, 0), 0)
+            removed = [*hidden, *kept[:excess]]
+            if not removed:
                 return
-            dropped = [record.render_id for record in waiting[:excess]]  # creation order
-            jobs = sorted({record.job_id for record in waiting[:excess]})
+            dropped = [record.render_id for record in removed]
+            jobs = sorted({record.job_id for record in removed})
             for render_id in dropped:
                 self._renders.pop(render_id, None)
             self._store.delete_renders(dropped)
@@ -4956,12 +5702,13 @@ class MockService:
             if record is None or not self._result_available(record) or record.result is None:
                 return requests
             options = record.options
+            limit = _effective_clip_count(options, record.result, self.auto_export_top)
         auto_captions = self._automatic_captions(options)
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None or record.result is None:
                 return requests
-            for candidate in record.result.candidates[: self.auto_export_top]:
+            for candidate in record.result.candidates[:limit]:
                 export = self._media_for(record, candidate).export
                 if export.status != "available":
                     continue
@@ -4994,16 +5741,18 @@ class MockService:
     def _default_highlights_request(self, job_id: str) -> CreateHighlightsRequest | None:
         """The highlights dialog's default request for a job (§ 6.1a, § 7.1); None if empty.
 
-        The top candidates the clips use (`auto_export_top`, skipping any whose export isn't
-        available or whose own bounds aren't exportable), each with its own `start_s` and
-        `end_s`, in stream order, with the job's captions and caption style; moments that would
-        take it past the 15-minute limit are left out, lowest ranked first.
+        The top candidates the clips use (the job's resolved clip count, falling back to
+        `auto_export_top`, skipping any whose export isn't available or whose own bounds aren't
+        exportable), each with its own `start_s` and `end_s`, in stream order, with the job's
+        captions and caption style; moments that would take it past the 15-minute limit are left
+        out, lowest ranked first.
         """
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None or not self._result_available(record) or record.result is None:
                 return None
             options = record.options
+            limit = _effective_clip_count(options, record.result, self.auto_export_top)
         auto_captions = self._automatic_captions(options)
         segments: list[HighlightsSegment] = []
         total_s = 0.0
@@ -5011,7 +5760,7 @@ class MockService:
             record = self._jobs.get(job_id)
             if record is None or record.result is None:
                 return None
-            for candidate in record.result.candidates[: self.auto_export_top]:
+            for candidate in record.result.candidates[:limit]:
                 export = self._media_for(record, candidate).export
                 if export.status != "available" or not _within(
                     export, candidate.start_s, candidate.end_s
@@ -5078,13 +5827,32 @@ class MockService:
 
     def _run_copy_safely(self, item: tuple[str, Path]) -> None:
         """Copy a finished render into the output folder it finished under; never raises."""
+        with self._lock:
+            self._active_copies += 1
+        try:
+            self._copy_render(item)
+        finally:
+            with self._lock:
+                self._active_copies -= 1
+
+    def _copy_render(self, item: tuple[str, Path]) -> None:
+        """Copy a finished render into the output folder it finished under; never raises."""
         render_id, folder = item
         with self._lock:
-            if self._output_folder != folder:
-                return  # cleared or changed since the render finished: the copy is dropped
             record = self._renders.get(render_id)
-            if record is None or record.state != "done" or record.file is None:
-                return  # deleted with its job before the copy started
+            if self._output_folder != folder:
+                if record is not None:
+                    self._clear_copy_pending_locked(record)
+                return  # cleared or changed since the render finished: the copy is dropped
+            if (
+                record is None
+                or record.state != "done"
+                or record.file is None
+                or record.superseded_by is not None
+            ):
+                if record is not None:
+                    self._clear_copy_pending_locked(record)
+                return  # deleted, replaced or unfinished before the copy started
             source, kind = record.file, record.kind
             filename = self._render_filename(record)
             replaced = self._renders.get(record.supersedes) if record.supersedes else None
@@ -5115,12 +5883,14 @@ class MockService:
             log.exception("copying render id=%s failed", render_id)
             message = _COPY_FAILED
         with self._lock:
-            if copied is not None and self._renders.get(render_id) is record:
-                record.copied_to = copied
+            if self._renders.get(render_id) is record:
+                record.copy_pending = False
                 saved = [record]
-                if replaced is not None and replaced.copied_to == copied:
-                    replaced.copied_to = None  # that file is this render's copy now
-                    saved.append(replaced)
+                if copied is not None:
+                    record.copied_to = copied
+                    if replaced is not None and replaced.copied_to == copied:
+                        replaced.copied_to = None  # that file is this render's copy now
+                        saved.append(replaced)
                 for each in saved:
                     try:
                         self._persist_render(each)
@@ -5140,6 +5910,15 @@ class MockService:
             self._run_fetch_item_safely(item)
 
     def _run_fetch_item_safely(self, item: _FetchWork) -> None:
+        with self._lock:
+            self._active_fetches += 1
+        try:
+            self._run_fetch_item(item)
+        finally:
+            with self._lock:
+                self._active_fetches -= 1
+
+    def _run_fetch_item(self, item: _FetchWork) -> None:
         if item[0] == "framing":
             key = (item[1], item[2])
             try:
@@ -5163,7 +5942,7 @@ class MockService:
                 with self._lock:
                     state = self._filmstrips.get(key)
                     if state is not None and state.status != "ready":
-                        self._filmstrips[key] = replace(state, status="failed")
+                        self._remember_filmstrip_locked(key, replace(state, status="failed"))
             return
         if item[0] == "file":
             job_id = item[1]
@@ -5229,6 +6008,7 @@ class MockService:
                 or state.status != "ready"
                 or state.media_id is not None
                 or state.path is None
+                or not state.path.is_file()
                 or state.begin_s is None
                 or state.end_s is None
             ):
@@ -5277,6 +6057,16 @@ class MockService:
                 need_end_s=candidate.end_s,
                 lease_path=True,
             )
+        except InsufficientDiskSpaceError as exc:
+            log.warning("video segment failed job_id=%s: %s", job_id, exc.message)
+            self._store_segment(
+                job,
+                candidate,
+                replace(state, status="failed", reason="fetch_failed", message=exc.message),
+            )
+            with self._lock:
+                self._fetches_done += 1
+            return
         except Exception as exc:  # the downloader's typed errors (§ 5.2 reasons)
             reason, preview_message, _ = self._segment_failure(video_id, exc)
             log.warning("video segment failed job_id=%s reason=%s: %s", job_id, reason, exc)
@@ -5471,6 +6261,8 @@ class MockService:
                 end_tolerance_s=_RENDER_END_TOLERANCE_S,
                 lease_path=lease_path,
             )
+        except InsufficientDiskSpaceError:
+            raise
         except Exception as exc:
             reason, _, export_message = self._segment_failure(job.video_id, exc)
             if reason != "source_unavailable":
@@ -5561,6 +6353,8 @@ class MockService:
                 elif (
                     current is not None
                     and current.status == "ready"
+                    and current.path is not None
+                    and current.path.is_file()
                     and current.begin_s is not None
                     and current.end_s is not None
                     and current.begin_s <= new.begin_s
@@ -5598,14 +6392,23 @@ class MockService:
         """
         media_id = new_id("med")
         target = self.output_dir / "media" / f"{media_id}.mp4"
+        with self._lock:
+            self._media_preparing.add(target)
         try:
             playable, coverage = _prepare_preview(
                 segment.path, target, origin_s=segment.begin_s, max_end_s=segment.end_s
             )
         except Exception as exc:
             log.warning("segment preview preparation failed: %s", exc)
+            with self._lock:
+                self._media_preparing.discard(target)
             return None, None
+        except BaseException:
+            with self._lock:
+                self._media_preparing.discard(target)
+            raise
         with self._lock:
+            self._media_preparing.discard(target)
             self._media[media_id] = playable
         return media_id, coverage
 
@@ -5630,12 +6433,13 @@ class MockService:
             if (
                 state is not None
                 and state.status == "ready"
+                and state.path is not None
+                and state.path.is_file()
                 and state.begin_s is not None
                 and state.end_s is not None
                 and state.begin_s <= begin_needed_s
                 and end_needed_s <= state.end_s + _RENDER_END_TOLERANCE_S
             ):
-                assert state.path is not None
                 if lease_path:
                     self._active_segment_paths[state.path] += 1
                 return VideoSegment(state.path, state.begin_s, state.end_s)
@@ -5711,27 +6515,18 @@ class MockService:
             log.exception("mock render failed id=%s", render_id)
             with self._lock:
                 record = self._renders.get(render_id)
-                if record is None:
-                    return
-                record.state = "failed"
-                record.error = ApiError(code="internal_error", message=_INTERNAL)
-                record.times.updated_at = record.times.finished_at = self.clock()
-                try:
-                    self._persist_render(record)
-                except (sqlite3.Error, OSError):
-                    log.exception("couldn't persist failed render state id=%s", render_id)
-            # As when it finishes (#313): its job's settle pass may be due now, and a clip it
-            # was rendering again stands, so that clip's held copy is made.
-            if record.kind == "export" and record.automatic:
-                self._schedule_settle(record.job_id)
-            self._release_held_copies(record.job_id)
+            if record is None:
+                return
+            # Through `_finish_render`, so a failed replacement still answers with the render
+            # it replaces (§ 6.1) and its job's settle pass / held copies are released (#313).
+            self._finish_render(record, error=ApiError(code="internal_error", message=_INTERNAL))
 
     def _run_render(self, render_id: str) -> None:
         with self._lock:
             record = self._renders.get(render_id)
-            # Gone (dropped or its job deleted), or already run: a promoted render has a
-            # second queue entry (#187).
-            if record is None or record.state != "queued":
+            # Gone (dropped or its job deleted), already run (a promoted render has a second
+            # queue entry, #187), or its job is being deleted: its queued renders never start.
+            if record is None or record.state != "queued" or record.job_id in self._deleting:
                 return
             # Claim it in the same step: once running, a drop or a job delete leaves it alone.
             self._set_render_stage_locked(record, "obtaining_media")
@@ -5892,6 +6687,8 @@ class MockService:
                         end_tolerance_s=_RENDER_END_TOLERANCE_S,
                         lease_path=True,
                     )
+                except InsufficientDiskSpaceError:
+                    raise
                 except Exception as exc:
                     reason, _, export_message = self._segment_failure(job.video_id, exc)
                     if reason == "source_unavailable":
@@ -5961,6 +6758,38 @@ class MockService:
                 ),
             )
             return
+        except InsufficientDiskSpaceError as exc:
+            log.warning(
+                "highlights render stopped: not enough disk space id=%s: %s",
+                record.render_id,
+                exc.message,
+            )
+            self._finish_render(
+                record,
+                error=ApiError(code="insufficient_disk_space", message=exc.message),
+            )
+            return
+        if record.captions:
+            with self._lock:
+                picks = [
+                    self._covering_caption_export_locked(
+                        record.job_id, s.candidate_id, s.start_s, s.end_s
+                    )
+                    for s in record.segments
+                ]
+            words = [
+                None if p is None else _export_caption_words(p[0], p[1], s.start_s, s.end_s)
+                for p, s in zip(picks, record.segments, strict=True)
+            ]
+            segments = [
+                replace(seg, caption_words=w) for seg, w in zip(segments, words, strict=True)
+            ]
+            log.info(
+                "highlights captions reused id=%s segments=%d/%d",
+                record.render_id,
+                sum(1 for w in words if w is not None),
+                len(words),
+            )
         try:
             folder = self.output_dir / "highlights"
             target = folder / f"{record.render_id}.mp4"
@@ -5983,6 +6812,17 @@ class MockService:
             except CaptioningError as exc:
                 log.warning("highlights captions failed id=%s: %s", record.render_id, exc)
                 self._finish_render(record, error=_CAPTIONING_FAILED)
+                return
+            except InsufficientDiskSpaceError as exc:
+                log.warning(
+                    "highlights render stopped: not enough disk space id=%s: %s",
+                    record.render_id,
+                    exc.message,
+                )
+                self._finish_render(
+                    record,
+                    error=ApiError(code="insufficient_disk_space", message=exc.message),
+                )
                 return
             except (SourceMissingError, FileNotFoundError):
                 self._finish_render(
@@ -6077,6 +6917,12 @@ class MockService:
                 and job is not None
                 and job.renders_settled is False
             )
+            copy_to = (
+                self._output_folder
+                if error is None and file is not None and not record.copy_held
+                else None
+            )
+            record.copy_pending = copy_to is not None
             try:
                 self._persist_render(record)
             except (sqlite3.Error, OSError):
@@ -6087,11 +6933,14 @@ class MockService:
             if replaced is not None:
                 if error is None:
                     self._supersede_locked(replaced, record)
-                else:  # the render it was replacing stands
+                elif replaced.file_available():  # the render it was replacing stands
                     record.superseded_by = replaced.render_id
-                    self._persist_render(record)
-            if error is None and file is not None and not record.copy_held:
-                copy_to = self._output_folder
+                    try:
+                        self._persist_render(record)
+                    except (sqlite3.Error, OSError):
+                        log.exception(
+                            "couldn't persist failed render state id=%s", record.render_id
+                        )
         if copy_to is not None:
             self._enqueue(self._copy_queue, (record.render_id, copy_to), self._run_copy_safely)
         if record.supersedes is not None:
@@ -6105,6 +6954,7 @@ class MockService:
         Call with the lock held (or before the workers start).
         """
         replaced.superseded_by = by.render_id
+        replaced.copy_pending = False
         old = replaced.file
         replaced.file = None
         if old is not None and old != by.file and _is_within(old, self.output_dir):
@@ -6226,11 +7076,17 @@ class MockService:
                 ):
                     continue  # its replacement copies when it finishes
                 record.copy_held = False
+                record.copy_pending = (
+                    folder is not None
+                    and record.superseded_by is None
+                    and record.state == "done"
+                    and record.file is not None
+                )
                 try:
                     self._persist_render(record)
                 except (sqlite3.Error, OSError):
                     log.exception("couldn't persist render id=%s", record.render_id)
-                if record.superseded_by is None and record.state == "done" and record.file:
+                if record.copy_pending:
                     copies.append(record.render_id)
         if folder is not None:
             for render_id in copies:
@@ -6255,6 +7111,7 @@ class MockService:
                 return
             job.renders_settled = True
             self._persist_job(job)
+            visible = {r.render_id for r in self._visible_renders_locked(job)}
             targets = [
                 r
                 for r in self._renders.values()
@@ -6264,6 +7121,7 @@ class MockService:
                 and r.state == "done"
                 and r.superseded_by is None
                 and r.supersedes is None
+                and r.render_id in visible
                 and r.request is not None
                 and r.file is not None
                 and r.file.is_file()
@@ -6345,6 +7203,15 @@ class MockService:
                 ),
             )
             return
+        except InsufficientDiskSpaceError as exc:
+            log.warning(
+                "export stopped: not enough disk space id=%s: %s", record.render_id, exc.message
+            )
+            self._finish_render(
+                record,
+                error=ApiError(code="insufficient_disk_space", message=exc.message),
+            )
+            return
         try:
             folder = self.output_dir / "exports"
             target = folder / f"{record.render_id}.mp4"
@@ -6372,6 +7239,15 @@ class MockService:
             except CaptioningError as exc:
                 log.warning("export captions failed id=%s: %s", record.render_id, exc)
                 self._finish_render(record, error=_CAPTIONING_FAILED)
+                return
+            except InsufficientDiskSpaceError as exc:
+                log.warning(
+                    "export stopped: not enough disk space id=%s: %s", record.render_id, exc.message
+                )
+                self._finish_render(
+                    record,
+                    error=ApiError(code="insufficient_disk_space", message=exc.message),
+                )
                 return
             except SourceMissingError:
                 self._finish_render(
@@ -6448,6 +7324,10 @@ class MockService:
 
 
 _INTERNAL: Final = "Something went wrong on the server. Try again."
+MEDIA_PRUNE_GRACE_S: Final = 10 * 60.0
+"""Preview copies younger than this (by mtime) are never pruned by a job delete."""
+MEDIA_STARTUP_PRUNE_GRACE_S: Final = 60 * 60.0
+"""Preview copies younger than this (by mtime) are kept at startup (a second instance's)."""
 _PERSIST_FRACTION_EVERY_S: Final = 5.0
 """A running job's measured stage fraction is saved at most this often (reads use memory)."""
 _PROFILES_KEY: Final = "profiles"
@@ -6480,6 +7360,18 @@ _EXPORT_INTERRUPTED: Final = ApiError(
 _HIGHLIGHTS_INTERRUPTED: Final = ApiError(
     code="interrupted",
     message="The server stopped while this highlights video was rendering. Make it again.",
+)
+MEDIA_NOT_FOUND_ERROR: Final = ApiError(
+    code="media_not_found",
+    message="This video is no longer available. Reload the moment to get a new link.",
+)
+EXPORT_FILE_MISSING_ERROR: Final = ApiError(
+    code="export_file_missing",
+    message="This exported file is no longer on disk. Export the clip again.",
+)
+HIGHLIGHTS_FILE_MISSING_ERROR: Final = ApiError(
+    code="highlights_file_missing",
+    message="This highlights video is no longer on disk. Make it again.",
 )
 
 
@@ -6555,6 +7447,35 @@ def _save_caption_lines(
         else:
             tie = {"source": "rendered", "render_id": render_id, "mp4_sha256": digest.hexdigest()}
     _write_caption_cache(_caption_lines_path(file), stamp, lines, extra=tie)
+
+
+def _export_caption_words(
+    file: Path, export_start_s: float, start_s: float, end_s: float
+) -> tuple[Word, ...] | None:
+    """The words of a covering finished captioned export, from its saved lines.
+
+    Reads the lines saved beside `file` (#349); never transcribes and never reads the
+    ``cache/captions`` folder. Returns the words shifted to the segment's start (0 s =
+    `start_s`), None when the export's lines aren't readable or have no word timings. An empty
+    tuple is a segment with no words to caption. Call without the service lock held.
+    """
+    stamp = _file_stamp(file)
+    if stamp is None:
+        return None
+    lines = _read_caption_cache(_caption_lines_path(file), stamp)
+    if lines is None:
+        return None
+    if lines and not any(line.words for line in lines):
+        return None
+    offset_s = export_start_s
+    words: list[Word] = []
+    for line in lines:
+        for word in line.words:
+            vod_start = offset_s + word.start_s
+            vod_end = offset_s + word.end_s
+            if start_s - 0.05 <= vod_start < end_s:
+                words.append(Word(word.text, vod_start - start_s, vod_end - start_s))
+    return tuple(words)
 
 
 def _remove_youtube_source(path: Path) -> None:
@@ -6718,7 +7639,7 @@ class _FramingCheck(NamedTuple):
 
 
 class _Replace(NamedTuple):
-    """A finished render's framing moved: make a new render that replaces `render` (#313).
+    """A finished render's framing moved (#313) or its file is gone: a new render replaces it.
 
     `MockService._reusable_export_locked`'s answer then.
     """
@@ -6939,6 +7860,7 @@ def _render_caption_options(options: CaptionOptions | None) -> RenderCaptionOpti
         stroke_color=options.stroke_color,
         highlight_color=options.highlight_color,
         placement=options.placement,
+        placement_y=options.placement_y,
     )
 
 
@@ -6998,6 +7920,34 @@ def _with_quantised_crops(request: CreateExportRequest) -> CreateExportRequest:
     if (crop, facecam_crop) == (request.crop, request.facecam_crop):
         return request
     return request.model_copy(update={"crop": crop, "facecam_crop": facecam_crop})
+
+
+def _analyzed_duration_s(result: AnalysisResult) -> float:
+    """The analyzed span's length in seconds: its range when present, else the VOD's."""
+    span = result.analysis_range
+    return span.end_s - span.start_s if span is not None else result.vod.duration_s
+
+
+def _result_with_clip_count(result: AnalysisResult, requested: int | None) -> AnalysisResult:
+    """`result` with its resolved `clip_count` matching `requested` (None = Auto).
+
+    Older results without a `clip_count` are left untouched.
+    """
+    if result.clip_count is None:
+        return result
+    resolved = resolve_clip_count(requested, _analyzed_duration_s(result))
+    if result.clip_count == resolved:
+        return result
+    return result.model_copy(update={"clip_count": resolved})
+
+
+def _effective_clip_count(options: JobOptions, result: AnalysisResult | None, fallback: int) -> int:
+    """How many clips a job shows and renders: its latest choice, else its result, else fallback."""
+    if options.clip_count is not None:
+        return options.clip_count
+    if result is not None and result.clip_count is not None:
+        return result.clip_count
+    return fallback
 
 
 def _key_for(
@@ -7093,6 +8043,9 @@ NO_CHANNEL: Final = "none"
 YOUTUBE_CHANNEL_PREFIX: Final = "yt:"
 """What starts a YouTube channel's `channel` value: Twitch logins and IDs never contain `:`."""
 
+LOGIN_CHANNEL_PREFIX: Final = "login:"
+"""What starts the key of a Twitch row known only by the login `NO_CHANNEL` (§ 3.7a)."""
+
 _YOUTUBE_VIDEO_ID: Final = re.compile(r"yt-[A-Za-z0-9_-]{11}")
 
 
@@ -7105,23 +8058,49 @@ def _channel_key(record: _JobRecord) -> str:
     """The channel a Library row belongs to (§ 3.7a).
 
     Its broadcaster ID, else its login, else `NO_CHANNEL`; a YouTube channel's is ``yt:`` and its
-    ID, so it never equals a Twitch one.
+    ID, so it never equals a Twitch one; a Twitch row known only by the login `NO_CHANNEL` is
+    ``login:`` and that login, so it doesn't join the unknown-channel group.
     """
     ident = record.broadcaster_id or record.broadcaster_login
     if not ident:
         return NO_CHANNEL
-    return f"{YOUTUBE_CHANNEL_PREFIX}{ident}" if _is_youtube(record) else ident
+    if _is_youtube(record):
+        return f"{YOUTUBE_CHANNEL_PREFIX}{ident}"
+    if not record.broadcaster_id and ident.lower() == NO_CHANNEL:
+        return f"{LOGIN_CHANNEL_PREFIX}{ident}"
+    return ident
+
+
+def _channel_keys(rows: Iterable[_JobRecord]) -> dict[str, str]:
+    """Each Library row's channel key (§ 3.7a), by job ID.
+
+    `_channel_key`, except that a Twitch row known only by its login joins the channel of an ID
+    another row has next to that login: a job can know its login before its ID.
+    """
+    rows = list(rows)
+    ids_by_login: dict[str, str] = {}
+    for record in sorted(rows, key=_job_sort_key, reverse=True):  # the newest row's ID wins
+        if record.broadcaster_id and record.broadcaster_login and not _is_youtube(record):
+            ids_by_login.setdefault(record.broadcaster_login.lower(), record.broadcaster_id)
+    keys: dict[str, str] = {}
+    for record in rows:
+        key = _channel_key(record)
+        if not record.broadcaster_id and record.broadcaster_login and not _is_youtube(record):
+            key = ids_by_login.get(record.broadcaster_login.lower(), key)
+        keys[record.job_id] = key
+    return keys
 
 
 def _matches_channel(record: _JobRecord, value: str) -> bool:
     """Whether a job is of the channel a `channel` value names (§ 3.7, #283).
 
     The value is a Twitch channel's broadcaster ID or login (any case), a YouTube channel's
-    ``yt:`` key, or `NO_CHANNEL` for jobs whose channel isn't known.
+    ``yt:`` key, a login-only row's ``login:`` key, or `NO_CHANNEL` for jobs whose channel isn't
+    known.
     """
     if value == NO_CHANNEL:
         return _channel_key(record) == NO_CHANNEL
-    if _is_youtube(record):
+    if _is_youtube(record) or value.startswith(LOGIN_CHANNEL_PREFIX):
         return _channel_key(record) == value
     return record.broadcaster_id == value or (
         record.broadcaster_login is not None and record.broadcaster_login.lower() == value.lower()
@@ -7134,7 +8113,8 @@ def _job_channel(
     """A channel's entry (§ 3.7a) from its rows, newest first.
 
     Each name comes from the newest row that has one; its `channel` value is the Twitch login
-    when known, else its key.
+    when known, else its key. A login that reads `NO_CHANNEL` would name the unknown channel,
+    so that channel's value is its key (its ID, or ``login:none``).
     """
 
     def newest(field: Callable[[_JobRecord], str | None]) -> str | None:
@@ -7142,9 +8122,10 @@ def _job_channel(
 
     youtube = key.startswith(YOUTUBE_CHANNEL_PREFIX)
     login = newest(lambda record: record.broadcaster_login)
+    plain = youtube or key == NO_CHANNEL or login is None or login.lower() == NO_CHANNEL
     return JobChannel(
         key=key,
-        channel=key if youtube or key == NO_CHANNEL or not login else login,
+        channel=key if plain or login is None else login,
         broadcaster_id=newest(lambda record: record.broadcaster_id),
         broadcaster_login=login,
         broadcaster_display_name=newest(lambda record: record.broadcaster_display_name),
@@ -7482,8 +8463,10 @@ def _bounds_message(
 def _ordered(
     segments: list[HighlightsSegment],
     candidates: dict[str, Candidate],
-    order: Literal["chronological", "rank"],
+    order: Literal["chronological", "rank", "custom"],
 ) -> list[HighlightsSegment]:
+    if order == "custom":
+        return list(segments)
     if order == "chronological":
         return sorted(segments, key=lambda s: (s.start_s, s.end_s, candidates[s.candidate_id].rank))
     return sorted(segments, key=lambda s: (candidates[s.candidate_id].rank, s.start_s))

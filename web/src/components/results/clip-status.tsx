@@ -87,7 +87,7 @@ export function ClipStatus({
     ) : (
       <p
         role="status"
-        className="max-w-48 text-center text-sm text-pretty text-white/80"
+        className="max-w-48 text-center text-sm text-pretty break-words text-white/80"
       >
         {clip.message}
       </p>
@@ -125,7 +125,7 @@ export function ClipStatus({
               {reason}
             </p>
           ) : (
-            <p className="max-w-48 text-center text-sm text-pretty text-white/80">
+            <p className="max-w-48 text-center text-sm text-pretty break-words text-white/80">
               {reason}
             </p>
           ))}

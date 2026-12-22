@@ -1,6 +1,7 @@
 """Tests for the SQLite job store, restart recovery, listing and deletion."""
 
 import dataclasses
+import json
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
@@ -10,14 +11,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning, Candidate, ScorerInfo, VodSummary
+from autoclipper.api import store as store_module
 from autoclipper.api.app import create_app
 from autoclipper.api.service import MockService, SampleMedia
 from autoclipper.api.store import (
     DEFAULT_DB_NAME,
     DEFAULT_MOCK_DB_NAME,
     JobStore,
+    RenderFraming,
     StoredJobRecord,
     StoredRenderRecord,
+    _row_to_job,
     read_result_json,
     write_result_json,
 )
@@ -26,7 +30,15 @@ from autoclipper.export.clip import ClipSpec
 from autoclipper.export.highlights import HighlightsRequest, HighlightsResult
 from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ingest.vod import IngestTools
-from autoclipper.schemas import ApiError, CreateExportRequest, HighlightsSegment, Progress
+from autoclipper.schemas import (
+    ApiError,
+    CaptionOptions,
+    CreateExportRequest,
+    FramedPart,
+    HighlightsSegment,
+    JobOptions,
+    Progress,
+)
 
 API = "/api/v1"
 
@@ -917,7 +929,8 @@ def test_list_jobs_filters_by_channel_with_the_other_filters_and_the_cursor(
         # A Twitch login (any case) or broadcaster ID; never the YouTube channel with that handle.
         assert listed(channel="alpha") == twitch_alpha
         assert listed(channel="ALPHA") == twitch_alpha
-        assert listed(channel="111") == [jobs["a3"], jobs["a1"]]
+        # The ID names the same channel, with the job known only by its login.
+        assert listed(channel="111") == twitch_alpha
         assert listed(channel="yt:UCabcdefghijklmnopqrstuv") == [jobs["yt"]]
         assert listed(channel="UCabcdefghijklmnopqrstuv") == []
         assert listed(channel="none") == [jobs["unknown"]]
@@ -941,6 +954,101 @@ def test_list_jobs_filters_by_channel_with_the_other_filters_and_the_cursor(
         too_long = client.get(f"{API}/jobs", params={"channel": "x" * 129})
         assert too_long.status_code == 422
         assert too_long.json()["error"]["code"] == "invalid_request"
+
+
+def test_channel_filter_lists_every_row_its_channel_counts(tmp_path: Path) -> None:
+    """A renamed channel's older rows and its ID-only rows are listed under its login (#283).
+
+    Each channel's `channel` value must list exactly `vod_count` rows, with or without `q`.
+    """
+    service = _make_service(tmp_path, clock=_FakeClock())
+    with TestClient(create_app(service)) as client:
+        jobs: dict[str, str] = {}
+        for index, name in enumerate(("old", "id_only", "login_only", "new", "none_login")):
+            vod = f"93000000{index:02d}"
+            jobs[name] = client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        _set_channel(service, jobs["old"], broadcaster_id="555", login="oldname")
+        _set_channel(service, jobs["id_only"], broadcaster_id="555", login=None)
+        _set_channel(service, jobs["login_only"], broadcaster_id=None, login="oldname")
+        _set_channel(service, jobs["new"], broadcaster_id="555", login="newname", name="New")
+        # A real login "none" mustn't name the unknown channel.
+        _set_channel(service, jobs["none_login"], broadcaster_id="777", login="none")
+
+        def listed(**params: str) -> list[str]:
+            response = client.get(f"{API}/jobs", params=params)
+            assert response.status_code == 200, response.text
+            return [item["job_id"] for item in response.json()["items"]]
+
+        renamed = [jobs["new"], jobs["login_only"], jobs["id_only"], jobs["old"]]
+        assert listed(channel="newname") == renamed
+        assert listed(channel="oldname") == renamed
+        assert listed(channel="555") == renamed
+        assert listed(channel="newname", q="9300000001") == [jobs["id_only"]]
+        assert listed(channel="none") == []
+        assert listed(channel="777") == [jobs["none_login"]]
+
+        body = client.get(f"{API}/jobs/channels").json()
+        entries = [(item["key"], item["channel"], item["vod_count"]) for item in body["items"]]
+        assert entries == [("777", "777", 1), ("555", "newname", 4)]
+        for params in ({}, {"q": "93000000"}, {"q": "9300000002"}):
+            channels = client.get(f"{API}/jobs/channels", params=params).json()
+            for item in channels["items"]:
+                filtered = client.get(
+                    f"{API}/jobs", params={**params, "channel": item["channel"]}
+                ).json()
+                assert filtered["total"] == item["vod_count"], (params, item["channel"])
+
+
+def test_a_reused_login_lists_only_its_newest_account(tmp_path: Path) -> None:
+    """Twitch can reuse a released login: `?channel=<login>` lists only the newest account."""
+    service = _make_service(tmp_path, clock=_FakeClock())
+    with TestClient(create_app(service)) as client:
+        jobs: dict[str, str] = {}
+        for index, name in enumerate(("old1", "old2", "new1", "new2")):
+            vod = f"94000000{index:02d}"
+            jobs[name] = client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for name in ("old1", "old2"):
+            _set_channel(service, jobs[name], broadcaster_id="111", login="foo", name="Old")
+        for name in ("new1", "new2"):
+            _set_channel(service, jobs[name], broadcaster_id="222", login="foo", name="New")
+
+        def listed(channel: str) -> list[str]:
+            response = client.get(f"{API}/jobs", params={"channel": channel})
+            assert response.status_code == 200, response.text
+            return [item["job_id"] for item in response.json()["items"]]
+
+        assert listed("foo") == [jobs["new2"], jobs["new1"]]
+        assert listed("FOO") == [jobs["new2"], jobs["new1"]]
+        assert listed("111") == [jobs["old2"], jobs["old1"]]
+        assert listed("222") == [jobs["new2"], jobs["new1"]]
+
+        body = client.get(f"{API}/jobs/channels").json()
+        entries = [(item["key"], item["vod_count"]) for item in body["items"]]
+        assert entries == [("222", 2), ("111", 2)]
+
+
+def test_a_login_only_none_job_gets_its_own_channel_key(tmp_path: Path) -> None:
+    """A Twitch job known only by the login "none" is not in the unknown-channel group."""
+    service = _make_service(tmp_path, clock=_FakeClock())
+    with TestClient(create_app(service)) as client:
+        jobs: dict[str, str] = {}
+        for index, name in enumerate(("unknown", "none_login")):
+            vod = f"95000000{index:02d}"
+            jobs[name] = client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        _set_channel(service, jobs["unknown"], broadcaster_id=None, login=None)
+        _set_channel(service, jobs["none_login"], broadcaster_id=None, login="none")
+
+        def listed(channel: str) -> list[str]:
+            response = client.get(f"{API}/jobs", params={"channel": channel})
+            assert response.status_code == 200, response.text
+            return [item["job_id"] for item in response.json()["items"]]
+
+        assert listed("none") == [jobs["unknown"]]
+        assert listed("login:none") == [jobs["none_login"]]
+
+        body = client.get(f"{API}/jobs/channels").json()
+        entries = [(item["key"], item["channel"], item["vod_count"]) for item in body["items"]]
+        assert entries == [("login:none", "login:none", 1), ("none", "none", 1)]
 
 
 def test_job_channels_summarize_the_library_by_channel(tmp_path: Path) -> None:
@@ -1809,3 +1917,664 @@ def test_old_warnings_are_read_in_plain_words_without_rewriting_the_files(
     assert served is not None
     assert served.warnings == loaded.warnings
     assert path.read_bytes() == saved
+
+
+# --- JobStore coverage: error, migration and legacy-row paths ----------------------------------
+
+
+def _sample_render(render_id: str = "exp_1", job_id: str = "job_1") -> StoredRenderRecord:
+    now = datetime(2026, 11, 1, 12, 0, 1, tzinfo=UTC)
+    return StoredRenderRecord(
+        render_id=render_id,
+        job_id=job_id,
+        kind="export",
+        video_id="9000000001",
+        captions=False,
+        request=CreateExportRequest(
+            job_id=job_id,
+            candidate_id="c001",
+            start_s=10.0,
+            end_s=35.0,
+            layout="center_crop",
+            captions=False,
+        ),
+        segments=(),
+        order="chronological",
+        state="done",
+        progress=None,
+        error=None,
+        file=None,
+        duration_s=25.0,
+        created_at=now,
+        started_at=now,
+        updated_at=now,
+        finished_at=now,
+    )
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("job_id", ""),
+        ("seq", "not-an-int"),
+        ("runner", "bogus"),
+        ("video_id", ""),
+        ("state", "weird"),
+        ("warnings_json", "{}"),
+        ("created_at", sqlite3.Binary(b"123")),
+        ("created_at", "2026-11-01T12:00:00"),
+        ("title", sqlite3.Binary(b"title")),
+        ("duration_s", "long"),
+        ("duration_s", 0),
+        ("candidate_count", 1.5),
+        ("candidate_count", -1),
+        ("result_path", ""),
+    ],
+    ids=[
+        "empty-job-id",
+        "non-int-seq",
+        "unknown-runner",
+        "empty-video-id",
+        "unknown-state",
+        "non-list-warnings",
+        "non-string-created-at",
+        "naive-created-at",
+        "non-string-title",
+        "non-numeric-duration",
+        "zero-duration",
+        "fractional-candidate-count",
+        "negative-candidate-count",
+        "empty-result-path",
+    ],
+)
+def test_store_skips_job_rows_with_invalid_fields(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    column: str,
+    value: object,
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    store.upsert_job(_sample_job("job_1", seq=1))
+    store.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(f"UPDATE jobs SET {column} = ?", (value,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = JobStore(db_path)
+    try:
+        with caplog.at_level("WARNING"):
+            jobs, renders = reopened.load_all()
+        assert jobs == []
+        assert renders == []
+        assert any("skipping corrupt job row" in rec.message for rec in caplog.records)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("render_id", ""),
+        ("job_id", ""),
+        ("kind", "bogus"),
+        ("video_id", ""),
+        ("state", "weird"),
+        ("sort_order", "sideways"),
+        ("request_json", None),
+        ("segments_json", "{}"),
+        ("duration_s", -1.0),
+        ("caption_style", "sparkly"),
+        ("caption_options_json", sqlite3.Binary(b"{}")),
+    ],
+    ids=[
+        "empty-render-id",
+        "empty-job-id",
+        "unknown-kind",
+        "empty-video-id",
+        "unknown-state",
+        "unknown-order",
+        "export-without-request",
+        "non-list-segments",
+        "negative-duration",
+        "unknown-caption-style",
+        "non-string-caption-options",
+    ],
+)
+def test_store_skips_render_rows_with_invalid_fields(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    column: str,
+    value: object,
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    job = _sample_job("job_1", seq=1)
+    store.upsert_job(job)
+    store.upsert_render(_sample_render("exp_1", "job_1"))
+    store.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(f"UPDATE renders SET {column} = ?", (value,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = JobStore(db_path)
+    try:
+        with caplog.at_level("WARNING"):
+            jobs, renders = reopened.load_all()
+        assert [stored.job_id for stored in jobs] == ["job_1"]
+        assert renders == []
+        assert any("skipping corrupt render row" in rec.message for rec in caplog.records)
+    finally:
+        reopened.close()
+
+
+def test_store_skips_orphan_render_when_its_job_row_is_corrupt(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    store.upsert_job(_sample_job("job_1", seq=1))
+    store.upsert_render(_sample_render("exp_1", "job_1"))
+    store.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("UPDATE jobs SET warnings_json = '{bad' WHERE job_id = 'job_1'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = JobStore(db_path)
+    try:
+        with caplog.at_level("WARNING"):
+            jobs, renders = reopened.load_all()
+        assert jobs == []
+        assert renders == []
+        assert any("skipping corrupt job row" in rec.message for rec in caplog.records)
+        assert any("skipping orphan render row" in rec.message for rec in caplog.records)
+    finally:
+        reopened.close()
+
+
+def test_store_delete_renders_removes_only_listed_rows(tmp_path: Path) -> None:
+    store = JobStore(tmp_path / "artifacts" / DEFAULT_DB_NAME)
+    try:
+        store.upsert_job(_sample_job("job_1", seq=1))
+        for render_id in ("exp_1", "exp_2", "exp_3"):
+            store.upsert_render(_sample_render(render_id))
+        store.delete_renders([])
+        assert sorted(r.render_id for r in store.load_all()[1]) == ["exp_1", "exp_2", "exp_3"]
+
+        store.delete_renders(["exp_1", "exp_3"])
+        assert [r.render_id for r in store.load_all()[1]] == ["exp_2"]
+        assert [j.job_id for j in store.load_all()[0]] == ["job_1"]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[]",
+        '{"parts": "not-a-list"}',
+        42,
+    ],
+    ids=["json-list", "bad-parts", "non-string"],
+)
+def test_unreadable_saved_framing_reads_as_none(
+    caplog: pytest.LogCaptureFixture, raw: object
+) -> None:
+    assert RenderFraming.from_json(None) is None
+    with caplog.at_level("WARNING"):
+        assert RenderFraming.from_json(raw) is None
+    assert any("ignoring an unreadable saved framing" in rec.message for rec in caplog.records)
+
+
+def test_read_result_json_keeps_result_when_missing_chat_check_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    path = tmp_path / "analysis" / "job_1.json"
+    result = AnalysisResult(
+        generated_at=datetime(2026, 11, 1, 12, 0, 0, tzinfo=UTC),
+        vod=VodSummary(
+            video_id="9000000001",
+            title="Synthetic stream",
+            broadcaster_id="9100000001",
+            broadcaster_display_name="user_001",
+            duration_s=360.0,
+            created_at=datetime(2026, 10, 31, 18, 0, 0, tzinfo=UTC),
+        ),
+        scorer=ScorerInfo(kind="mock", name="mock", run_id=None),
+        n_viewer_clips_total=0,
+        candidates=(),
+    )
+    write_result_json(path, result)
+
+    def fail_missing_chat_check(_result: AnalysisResult) -> AnalysisResult:
+        raise RuntimeError("chat table unreadable")
+
+    monkeypatch.setattr(store_module, "mark_missing_chat", fail_missing_chat_check)
+    with caplog.at_level("WARNING"):
+        loaded = read_result_json(path)
+    assert loaded is not None
+    assert loaded.vod.video_id == "9000000001"
+    assert any(
+        "couldn't check saved chat for lost stretches" in rec.message for rec in caplog.records
+    )
+
+
+def test_store_round_trips_render_caption_style_options_and_framing(tmp_path: Path) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    job = _sample_job("job_1", seq=1)
+    request = CreateExportRequest(
+        job_id="job_1",
+        candidate_id="c001",
+        start_s=10.0,
+        end_s=35.0,
+        layout="center_crop",
+        captions=True,
+        caption_style="bold",
+        caption_options=CaptionOptions(text_color="#ff0000", placement="top"),
+    )
+    render = dataclasses.replace(
+        _sample_render("exp_rich", "job_1"),
+        captions=True,
+        request=request,
+        caption_style="bold",
+        caption_options=CaptionOptions(text_color="#FF0000", placement="top"),
+        framing=RenderFraming(
+            fingerprint="fp",
+            note_kind="no_facecam",
+            parts=(FramedPart(start_s=0.0, end_s=10.0, kind="gameplay"),),
+            remembered="vod",
+            layout={"version": 1},
+            facecam_source="detected",
+        ),
+        supersedes="exp_old",
+        superseded_by="exp_new",
+        copy_held=True,
+        copied_to=tmp_path / "Clips" / "clip.mp4",
+        layout_key="center_crop:v2:abc",
+    )
+    store.upsert_job(job)
+    store.upsert_render(render)
+    store.close()
+
+    reopened = JobStore(db_path)
+    try:
+        jobs, renders = reopened.load_all()
+        assert jobs == [job]
+        assert renders == [render]
+    finally:
+        reopened.close()
+
+
+def test_store_reads_saved_default_caption_options_as_none_and_keeps_placement_mark(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    render = dataclasses.replace(
+        _sample_render("exp_1", "job_1"),
+        layout_key="center_crop:v2:abc:placement-bottom",
+    )
+    store.upsert_job(_sample_job("job_1", seq=1))
+    store.upsert_render(render)
+    store.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("UPDATE renders SET caption_options_json = '{}' WHERE render_id = 'exp_1'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = JobStore(db_path)
+    try:
+        _, renders = reopened.load_all()
+        assert renders == [render]
+    finally:
+        reopened.close()
+
+
+def test_store_marks_saved_bottom_placement_on_captioned_renders_only(tmp_path: Path) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    base = _sample_render("exp_bottom", "job_1")
+    request = base.request
+    assert request is not None
+    raw_request = request.model_dump(mode="json")
+    raw_request["caption_options"] = {"placement": "bottom"}
+    request_json = json.dumps(raw_request)
+
+    store = JobStore(db_path)
+    store.upsert_job(_sample_job("job_1", seq=1))
+    store.upsert_render(dataclasses.replace(base, layout_key="minimal:v1:abc"))
+    store.upsert_render(
+        dataclasses.replace(base, render_id="exp_uncaptioned", layout_key="minimal:v1:abc")
+    )
+    store.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE renders SET captions = 1, request_json = ? WHERE render_id = 'exp_bottom'",
+            (request_json,),
+        )
+        conn.execute(
+            "UPDATE renders SET captions = 0, request_json = ? WHERE render_id = 'exp_uncaptioned'",
+            (request_json,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = JobStore(db_path)
+    try:
+        _, renders = reopened.load_all()
+    finally:
+        reopened.close()
+    by_id = {render.render_id: render for render in renders}
+    assert by_id["exp_bottom"].layout_key == "minimal:v1:abc:placement-bottom"
+    assert by_id["exp_uncaptioned"].layout_key == "minimal:v1:abc"
+
+
+def test_store_skips_captioned_render_with_broken_caption_options_json(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    store.upsert_job(_sample_job("job_1", seq=1))
+    store.upsert_render(dataclasses.replace(_sample_render("exp_1", "job_1"), captions=True))
+    store.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE renders SET caption_options_json = '{broken' WHERE render_id = 'exp_1'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = JobStore(db_path)
+    try:
+        with caplog.at_level("WARNING"):
+            jobs, renders = reopened.load_all()
+        assert [stored.job_id for stored in jobs] == ["job_1"]
+        assert renders == []
+        assert any("skipping corrupt render row" in rec.message for rec in caplog.records)
+    finally:
+        reopened.close()
+
+
+def test_store_adds_columns_added_after_the_initial_v2_schema(tmp_path: Path) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    job = _sample_job("job_1", seq=1)
+    render = _sample_render("exp_1", "job_1")
+    store.upsert_job(job)
+    store.upsert_render(render)
+    store.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        for column in (
+            "options_json",
+            "broadcaster_login",
+            "profile_image_url",
+            "renders_tracked",
+            "renders_settled",
+        ):
+            conn.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
+        for column in (
+            "caption_style",
+            "caption_options_json",
+            "automatic",
+            "framing_json",
+            "supersedes",
+            "superseded_by",
+            "copy_held",
+            "copied_to",
+        ):
+            conn.execute(f"ALTER TABLE renders DROP COLUMN {column}")
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = JobStore(db_path)
+    try:
+        jobs, renders = migrated.load_all()
+        assert jobs == [job]
+        assert renders == [render]
+        job_cols = {str(row["name"]) for row in migrated._conn.execute("PRAGMA table_info(jobs)")}
+        render_cols = {
+            str(row["name"]) for row in migrated._conn.execute("PRAGMA table_info(renders)")
+        }
+    finally:
+        migrated.close()
+    assert {
+        "options_json",
+        "broadcaster_login",
+        "profile_image_url",
+        "renders_tracked",
+        "renders_settled",
+    } <= job_cols
+    assert {
+        "caption_style",
+        "caption_options_json",
+        "automatic",
+        "framing_json",
+        "supersedes",
+        "superseded_by",
+        "copy_held",
+        "copied_to",
+    } <= render_cols
+
+
+def test_store_quarantines_unsupported_schema_version(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA user_version = 99")
+        conn.commit()
+    finally:
+        conn.close()
+
+    with caplog.at_level("WARNING"):
+        store = JobStore(db_path)
+    try:
+        assert store.load_all() == ([], [])
+    finally:
+        store.close()
+    assert len(list(db_path.parent.glob(f"{DEFAULT_DB_NAME}.corrupt-*"))) == 1
+    assert any("unsupported job store schema version 99" in rec.message for rec in caplog.records)
+
+
+def test_store_quarantines_corrupt_database_with_sidecar_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.write_bytes(b"definitely not a sqlite database header!!!")
+    wal = Path(f"{db_path}-wal")
+    shm = Path(f"{db_path}-shm")
+    wal.write_bytes(b"wal-bytes")
+    shm.write_bytes(b"shm-bytes")
+
+    original = JobStore._open_and_verify
+    calls = 0
+
+    def corrupt_once(self: JobStore) -> sqlite3.Connection:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.DatabaseError("file is not a database")
+        return original(self)
+
+    monkeypatch.setattr(JobStore, "_open_and_verify", corrupt_once)
+    store = JobStore(db_path)
+    try:
+        assert calls == 2
+        assert store.load_all() == ([], [])
+        store.upsert_job(_sample_job("job_fresh"))
+        assert [j.job_id for j in store.load_all()[0]] == ["job_fresh"]
+    finally:
+        store.close()
+    assert len(list(db_path.parent.glob(f"{DEFAULT_DB_NAME}.corrupt-*"))) == 1
+    assert len(list(db_path.parent.glob(f"{DEFAULT_DB_NAME}-wal.corrupt-*"))) == 1
+    assert len(list(db_path.parent.glob(f"{DEFAULT_DB_NAME}-shm.corrupt-*"))) == 1
+
+
+def test_store_upgrades_version_1_store_that_already_has_the_filename_column(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    job = _sample_job("job_1", seq=1)
+    render = _sample_render("exp_1", "job_1")
+    store.upsert_job(job)
+    store.upsert_render(render)
+    store.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = JobStore(db_path)
+    try:
+        assert reopened.load_all() == ([job], [render])
+        version = reopened._conn.execute("PRAGMA user_version").fetchone()
+        assert version is not None
+        assert int(version[0]) == 2
+    finally:
+        reopened.close()
+
+
+def test_store_recovers_from_corruption_error_reported_before_the_file_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    original = JobStore._open_and_verify
+    calls = 0
+
+    def corrupt_once(self: JobStore) -> sqlite3.Connection:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.DatabaseError("database disk image is corrupt")
+        return original(self)
+
+    monkeypatch.setattr(JobStore, "_open_and_verify", corrupt_once)
+    with caplog.at_level("WARNING"):
+        store = JobStore(db_path)
+    try:
+        assert calls == 2
+        assert store.load_all() == ([], [])
+    finally:
+        store.close()
+    assert db_path.is_file()
+    assert list(db_path.parent.glob(f"{DEFAULT_DB_NAME}.corrupt-*")) == []
+    assert any("job store is corrupt" in rec.message for rec in caplog.records)
+
+
+class _BrokenIntegrityCursor:
+    def fetchone(self) -> tuple[str]:
+        return ("corrupt",)
+
+
+class _IntegrityCheckFailsConnection:
+    def __init__(self, real: sqlite3.Connection) -> None:
+        self.real = real
+        self.row_factory: object = None
+
+    def execute(self, sql: str) -> object:
+        if sql == "PRAGMA quick_check":
+            return _BrokenIntegrityCursor()
+        return self.real.execute(sql)
+
+    def close(self) -> None:
+        self.real.close()
+
+
+def test_store_quarantines_database_whose_integrity_check_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    seed = sqlite3.connect(db_path)
+    seed.execute("CREATE TABLE notes (body TEXT)")
+    seed.commit()
+    seed.close()
+
+    real_connect = sqlite3.connect
+    calls = 0
+
+    def fake_connect(
+        database: str | Path, timeout: float = 5.0, check_same_thread: bool = True
+    ) -> object:
+        nonlocal calls
+        calls += 1
+        real = real_connect(database, timeout=timeout, check_same_thread=check_same_thread)
+        return _IntegrityCheckFailsConnection(real) if calls == 1 else real
+
+    monkeypatch.setattr(store_module.sqlite3, "connect", fake_connect)
+    with caplog.at_level("WARNING"):
+        store = JobStore(db_path)
+    try:
+        assert calls == 2
+        assert store.load_all() == ([], [])
+    finally:
+        store.close()
+    assert len(list(db_path.parent.glob(f"{DEFAULT_DB_NAME}.corrupt-*"))) == 1
+    assert any("integrity check failed: corrupt" in rec.message for rec in caplog.records)
+
+
+def test_row_to_job_defaults_columns_missing_from_older_tables(tmp_path: Path) -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            """CREATE TABLE jobs (
+                job_id TEXT, seq INTEGER, runner TEXT, video_id TEXT, video_path TEXT,
+                state TEXT, title TEXT, broadcaster_id TEXT, broadcaster_display_name TEXT,
+                duration_s REAL, thumbnail_url TEXT, candidate_count INTEGER, result_path TEXT,
+                progress_json TEXT, warnings_json TEXT, error_json TEXT, created_at TEXT,
+                started_at TEXT, updated_at TEXT, finished_at TEXT
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO jobs VALUES (
+                'job_legacy', 1, 'mock', '9000000001', NULL, 'done', 'Old', NULL, NULL, 360.0,
+                NULL, NULL, NULL, NULL, '[]', NULL, '2026-11-01T12:00:00Z', NULL,
+                '2026-11-01T12:00:00Z', NULL
+            )"""
+        )
+        row = conn.execute("SELECT * FROM jobs").fetchone()
+        assert row is not None
+        record = _row_to_job(row, tmp_path)
+    finally:
+        conn.close()
+    assert record.job_id == "job_legacy"
+    assert record.upload_id is None
+    assert record.options == JobOptions()
+    assert record.broadcaster_login is None
+    assert record.profile_image_url is None
+    assert record.renders_tracked is False
+    assert record.renders_settled is None

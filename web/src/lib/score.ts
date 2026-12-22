@@ -53,7 +53,7 @@ function interpolate(
   knots: readonly number[],
   points: readonly number[],
 ): number {
-  if (x <= knots[0]) return points[0];
+  if (Number.isNaN(x) || x <= knots[0]) return points[0];
   for (let i = 1; i < knots.length; i++) {
     if (x <= knots[i]) {
       const t = (x - knots[i - 1]) / (knots[i] - knots[i - 1]);
@@ -333,8 +333,8 @@ type GradedCandidate = Partial<
  * a result saved before them, the approximation above with notes in the same plain words.
  * `context` is the result's (`clipContextOf`), or just its warnings; for older results it tells
  * a family that never arrived from one that wasn't measured here, and measures viewer clips
- * against the VOD's. A YouTube video's moments show Most replayed (when graded) and Audio only:
- * YouTube has no chat replay or viewer clips.
+ * against the VOD's. A YouTube video's moments show Most replayed (when graded), Chat (when a
+ * chat replay was graded) and Audio only: YouTube has no viewer clips.
  */
 export function gradesFor(
   candidate: GradedCandidate,
@@ -343,9 +343,12 @@ export function gradesFor(
   const server = candidate.grades;
   const resolved = contextOf(context);
   if (server && (resolved.youtube || server.most_replayed)) {
-    const shown: ShownFamily[] = server.most_replayed
-      ? ["most_replayed", "audio"]
-      : ["audio"];
+    const shown: ShownFamily[] = [];
+    if (server.most_replayed) shown.push("most_replayed");
+    // A YouTube live replay's chat, when the server graded it; videos without chat keep the
+    // Most replayed + Audio display.
+    if (server.chat?.grade) shown.push("chat");
+    shown.push("audio");
     return shown.map((family) =>
       fromServer(family, server[family] ?? undefined),
     );
@@ -471,7 +474,7 @@ function clipGrade(
   context: ClipContext,
 ): EstimatedGrade {
   const raw = candidate.n_viewer_clips ?? 0;
-  const count = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+  const count = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
   const total = context.n_viewer_clips_total;
   if (count === 0) {
     if (

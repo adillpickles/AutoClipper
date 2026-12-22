@@ -4,7 +4,7 @@ Start with [AGENTS.md](../AGENTS.md) and [project status](project/status.md), th
 
 | Area | Docs |
 |---|---|
-| Using the app | [AutoClipper for Windows](user/windows-app.md) |
+| Using the app | [AutoClipper for Windows](user/windows-app.md) · [Demo runbook](demo.md) |
 | Product | [PRD](product/prd.md) · [Roadmap](product/roadmap.md) |
 | Architecture | [Overview](architecture/overview.md) · [Data model](architecture/data-model.md) · [API contract](architecture/api-contract.md) |
 | Data | [Handling and storage](data/data-governance.md) · [Sources](data/data-sources.md) · [Collection](data/collection-plan.md) · [Pilot report](data/pilot-report.md) · [Labeling](data/labeling.md) |

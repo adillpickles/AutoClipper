@@ -60,6 +60,7 @@ from autoclipper.analyze import (
 from autoclipper.api.mock import JOB_STAGES
 from autoclipper.ingest.catalog import CatalogEntry
 from autoclipper.ingest.vod import LOCAL_FILE_TOOL
+from autoclipper.schemas import is_youtube_video_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,8 +101,10 @@ YOUTUBE_DOWNLOAD_COST: Final = StageCost(5.0, 240.0)
 """``downloading_audio`` for a YouTube video (#376): its audio, then its picture (up to 1080p),
 joined. A guess of a few minutes per video-hour; the measured download speed takes over."""
 
-YOUTUBE_SKIPPED_STAGES: Final = frozenset({"fetching_clips", "downloading_chat"})
-"""The stages a YouTube video passes straight over: it has no viewer clips or chat replay."""
+YOUTUBE_SKIPPED_STAGES: Final = frozenset({"fetching_clips"})
+"""The stages a YouTube video passes straight over: it has no viewer clips. Its chat replay is
+downloaded when the video has one (standard chat cost; an ``unavailable`` catalog row counts as
+cached), and its picture is downloaded in ``downloading_audio``."""
 
 PRIOR_WEIGHT: Final = 0.1
 """The share of a measured stage the plan counts as, as if measured at the planned speed."""
@@ -186,6 +189,12 @@ def cached_stages(
             and (entry.tool == LOCAL_FILE_TOOL) != (local_audio)
         ):
             continue
+        if step == "audio" and not local_audio and is_youtube_video_id(video_id):
+            # A YouTube video's download stage is its audio and then its picture (#376): kept
+            # audio whose picture still has to download (a retry after it failed) isn't done.
+            video = catalog.get(("video", video_id))
+            if video is None or video.status != "ok":
+                continue
         stages.add(stage)
     return frozenset(stages)
 

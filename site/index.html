@@ -6,7 +6,7 @@
     <title>AutoClipper: streams and videos to ranked, ready-to-post clips</title>
     <meta
       name="description"
-      content="Paste a Twitch VOD or YouTube video link. AutoClipper finds the moments that popped and hands back the top 10 as captioned vertical clips."
+      content="Paste a Twitch VOD or YouTube video link. AutoClipper finds the moments that popped and hands back the best ones as captioned vertical clips."
     />
     <meta name="theme-color" content="#0e0e10" />
     <meta name="color-scheme" content="dark" />
@@ -75,6 +75,7 @@
               <a
                 class="nav-icon"
                 href="https://github.com/adillpickles/AutoClipper"
+                data-link="repo"
                 aria-label="AutoClipper on GitHub"
                 title="GitHub"
               >
@@ -536,10 +537,27 @@
               </svg>
               Download for Windows
             </a>
-            <p class="fine">macOS and Linux aren't supported yet.</p>
+            <p class="get-links">
+              <a
+                href="https://github.com/adillpickles/AutoClipper/blob/main/docs/user/windows-app.md"
+                data-link="guide"
+                >Windows guide</a
+              >
+              <a href="https://github.com/adillpickles/AutoClipper/releases" data-link="releases"
+                >All releases</a
+              >
+            </p>
             <p class="fine">
               The installer isn't signed yet. If Windows shows "Windows protected your PC", click
               <strong>More info → Run anyway</strong>.
+            </p>
+            <p class="fine">
+              No macOS or Linux installer yet:
+              <a href="https://tryautoclipper.vercel.app/?tour=1" data-link="sample">try the sample</a>
+              or
+              <a href="https://github.com/adillpickles/AutoClipper#getting-started" data-link="source"
+                >run it from source</a
+              >.
             </p>
           </div>
         </div>
@@ -564,8 +582,14 @@
           </p>
         </div>
         <ul class="footer-links">
-          <li><a href="https://github.com/adillpickles/AutoClipper">Source on GitHub</a></li>
-          <li><a href="https://github.com/adillpickles/AutoClipper/releases">Releases</a></li>
+          <li>
+            <a href="https://github.com/adillpickles/AutoClipper" data-link="repo">Source on GitHub</a>
+          </li>
+          <li>
+            <a href="https://github.com/adillpickles/AutoClipper/releases" data-link="releases"
+              >Releases</a
+            >
+          </li>
           <li><a href="https://github.com/adillpickles/AutoClipper/issues">Issues</a></li>
           <li><a href="https://github.com/adillpickles/AutoClipper/blob/main/LICENSE">MIT License</a></li>
         </ul>

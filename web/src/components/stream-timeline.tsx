@@ -31,6 +31,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { InfoTip } from "@/components/ui/info-tip";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import type { Activity, AnalysisRange, Candidate } from "@/lib/api/types";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 import { formatTime } from "@/lib/format";
 import { titleFor } from "@/lib/reason";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
@@ -79,7 +80,7 @@ import {
 import { useVodSource } from "./timeline/use-vod-source";
 import { VodPlayer, type VodPlayerHandle } from "./timeline/vod-player";
 
-/** Moments drawn as numbered spans, snapped to and listed; the rest are lighter spans. */
+/** Moments drawn as numbered spans, snapped to and listed, when the page doesn't say how many. */
 export const TOP_MOMENTS = 10;
 
 /** Longest the view waits for the player to decide before it scrolls into place. */
@@ -173,6 +174,7 @@ export function StreamTimeline({
   onOpen,
   activity,
   analysisRange = null,
+  topCount = TOP_MOMENTS,
 }: {
   jobId: string;
   durationS: number;
@@ -186,6 +188,8 @@ export function StreamTimeline({
   activity?: Activity | null;
   /** The part of the VOD that was analyzed, when not all of it (contract § 4.1). */
   analysisRange?: AnalysisRange | null;
+  /** How many of the best moments are the analysis's clips; the rest are lighter spans. */
+  topCount?: number;
 }) {
   const hintId = useId();
   const listHeadingId = useId();
@@ -224,7 +228,7 @@ export function StreamTimeline({
     () => [...candidates].sort((a, b) => a.rank - b.rank),
     [candidates],
   );
-  const top = useMemo(() => ranked.slice(0, TOP_MOMENTS), [ranked]);
+  const top = useMemo(() => ranked.slice(0, topCount), [ranked, topCount]);
   // The playhead starts on the moment whose pop-up is open, else on the best moment.
   const [timeS, setTimeS] = useState<number>(
     () =>
@@ -256,6 +260,7 @@ export function StreamTimeline({
     retry: retryPreviews,
   } = usePreviewMedia(jobId, top, duration);
   const vod = useVodSource(jobId);
+  const youtube = isYouTubeVideoId(vod.videoId);
   // Whether the player stopped waiting to decide (see PLAYER_PENDING_TIMEOUT_MS).
   const [gaveUp, setGaveUp] = useState(false);
   // Bumped by "Try again", so the previews are asked for again.
@@ -351,7 +356,11 @@ export function StreamTimeline({
       <EmptyState
         heading="h3"
         title="No moments on this timeline"
-        description="This analysis did not find any moments to plot across the stream."
+        description={
+          youtube
+            ? "This analysis did not find any moments to plot across the video."
+            : "This analysis did not find any moments to plot across the stream."
+        }
       />
     );
   }
@@ -614,7 +623,7 @@ export function StreamTimeline({
           `before:` strip fills the few pixels between it and the top bar, so nothing scrolling
           under them shows through there. */}
       <section
-        aria-label="VOD player"
+        aria-label={youtube ? "Video player" : "VOD player"}
         className="sticky top-12 z-20 flex min-w-0 flex-col gap-2 bg-surface-canvas pb-2 before:absolute before:inset-x-0 before:-top-3 before:h-3 before:bg-surface-canvas sm:static sm:pb-0 sm:before:hidden lg:col-start-1 lg:row-start-1"
       >
         <VodPlayer
@@ -731,7 +740,10 @@ export function StreamTimeline({
                     value: "range",
                     label: `Analyzed ${formatTime(range.startS)}–${formatTime(range.endS)}`,
                   },
-                  { value: "whole", label: "Whole VOD" },
+                  {
+                    value: "whole",
+                    label: youtube ? "Whole video" : "Whole VOD",
+                  },
                 ]}
               />
             )}
@@ -739,9 +751,10 @@ export function StreamTimeline({
               The stream over time, with its chat and loudness; the numbered
               spans are the top moments (#1 is the best). Click or drag along it
               to move the player: dragging snaps to a top moment when it comes
-              close. With the keyboard, arrows move through the stream, Page Up
-              and Page Down jump between top moments, Space plays and pauses,
-              and Enter opens the clip under the playhead.
+              close. With the keyboard, arrows move through the{" "}
+              {youtube ? "video" : "stream"}, Page Up and Page Down jump between
+              top moments, Space plays and pauses, and Enter opens the clip
+              under the playhead.
             </InfoTip>
           </div>
         </div>
@@ -993,9 +1006,10 @@ export function StreamTimeline({
             </div>
           </div>
           <p id={hintId} className="sr-only">
-            Left and Right arrows move through the stream, Page Up and Page Down
-            jump between top moments, Space plays and pauses, and Enter opens
-            the clip under the playhead.
+            Left and Right arrows move through the{" "}
+            {youtube ? "video" : "stream"}, Page Up and Page Down jump between
+            top moments, Space plays and pauses, and Enter opens the clip under
+            the playhead.
           </p>
         </div>
       </section>

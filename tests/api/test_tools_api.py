@@ -1,5 +1,6 @@
 """API tests for ``GET`` and ``POST /api/v1/tools/setup`` (`autoclipper.api.tools`)."""
 
+import logging
 import threading
 import time
 from pathlib import Path
@@ -11,15 +12,25 @@ from autoclipper.api.app import API_PREFIX, create_app
 from autoclipper.api.service import MockService, SampleMedia
 from autoclipper.api.tools import ToolSetupManager
 from autoclipper.config import Settings
+from autoclipper.disk_space import InsufficientDiskSpaceError
 from autoclipper.schemas import ToolSetupStatus
+from autoclipper.tools.discovery import ConfiguredToolError, ResolvedTool, ToolName
 from autoclipper.tools.installer import (
     ChecksumMismatchError,
     InstallProgress,
     ProgressCallback,
+    ToolArchiveError,
     ToolDownloadError,
+    ToolInstallError,
     ToolInstallOutcome,
 )
-from autoclipper.tools.manifest import ToolGroup, UnsupportedPlatformError
+from autoclipper.tools.manifest import (
+    PlatformKey,
+    ToolGroup,
+    ToolSpec,
+    UnsupportedPlatformError,
+    get_tool_spec,
+)
 
 
 def _dummy_service(tmp_path: Path) -> MockService:
@@ -191,6 +202,14 @@ def test_partial_platform_failure_still_installs_supported_tool_and_hides_paths(
             "checksum_mismatch",
         ),
         (ToolDownloadError("network down /secret/local/path"), "download_failed"),
+        (
+            InsufficientDiskSpaceError(
+                what="install FFmpeg & FFprobe",
+                needed_bytes=600_000_000,
+                free_bytes=300_000_000,
+            ),
+            "insufficient_disk_space",
+        ),
     ],
 )
 def test_installer_errors_map_to_sanitized_api_error_codes(
@@ -367,3 +386,429 @@ def test_a_missing_javascript_runtime_puts_deno_in_the_default_setup(
 
     monkeypatch.setattr(api_tools, "youtube_runtime", lambda _s: object())
     assert "deno" not in missing_tools(Settings())
+
+
+def _installed_outcome(tool: ToolGroup, tools_dir: Path) -> ToolInstallOutcome:
+    label = {
+        "ffmpeg": "FFmpeg & FFprobe",
+        "twitch_downloader": "TwitchDownloaderCLI",
+        "deno": "Deno",
+    }[tool]
+    version = {"ffmpeg": "9.0.2", "twitch_downloader": "1.56.6", "deno": "2.9.8"}[tool]
+    return ToolInstallOutcome(
+        tool=tool,
+        label=label,
+        version=version,
+        status="installed",
+        source_name="Fake",
+        license="MIT",
+        binaries=(tools_dir / "bin" / tool,),
+    )
+
+
+def _join_worker(manager: ToolSetupManager, timeout_s: float = 5.0) -> None:
+    worker = manager._worker  # pyright: ignore[reportPrivateUsage]
+    assert worker is not None
+    worker.join(timeout_s)
+    assert not worker.is_alive()
+
+
+def _start_and_wait(manager: ToolSetupManager) -> ToolSetupStatus:
+    status, started = manager.start()
+    assert started
+    assert status.state == "running"
+    _join_worker(manager)
+    return manager.status()
+
+
+def test_default_missing_tools_reports_each_missing_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.api import tools as api_tools
+
+    checked: list[str] = []
+
+    def fake_resolve(name: str, *, settings: Settings) -> None:
+        del settings
+        checked.append(name)
+        return None
+
+    monkeypatch.setattr(api_tools, "resolve_tool", fake_resolve)
+    monkeypatch.setattr(api_tools, "youtube_runtime", lambda _settings: None)
+
+    missing = api_tools._default_missing_tools(Settings())  # pyright: ignore[reportPrivateUsage]
+
+    assert missing == ("ffmpeg", "twitch_downloader", "deno")
+    assert checked == ["ffmpeg", "ffprobe", "twitch_downloader"]
+
+
+def test_default_missing_tools_honors_explicit_config_and_present_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.api import tools as api_tools
+
+    monkeypatch.setattr(api_tools, "youtube_runtime", lambda _settings: object())
+    checked: list[str] = []
+
+    def resolve_with_ffmpeg_error(name: ToolName, *, settings: Settings) -> ResolvedTool:
+        del settings
+        checked.append(name)
+        if name == "ffmpeg":
+            raise ConfiguredToolError(
+                "ffmpeg", "AUTOCLIPPER_FFMPEG_PATH", Path("secret"), reason="does not exist"
+            )
+        return ResolvedTool(name=name, path=Path("tool"), source="path")
+
+    monkeypatch.setattr(api_tools, "resolve_tool", resolve_with_ffmpeg_error)
+    assert api_tools._default_missing_tools(Settings()) == ()  # pyright: ignore[reportPrivateUsage]
+    assert checked == ["ffmpeg", "twitch_downloader"]
+
+    checked.clear()
+
+    def resolve_with_twitch_error(name: ToolName, *, settings: Settings) -> ResolvedTool:
+        del settings
+        checked.append(name)
+        if name == "twitch_downloader":
+            raise ConfiguredToolError(
+                "twitch_downloader",
+                "AUTOCLIPPER_TWITCH_DOWNLOADER_PATH",
+                Path("secret"),
+                reason="does not exist",
+            )
+        return ResolvedTool(name=name, path=Path("tool"), source="path")
+
+    monkeypatch.setattr(api_tools, "resolve_tool", resolve_with_twitch_error)
+    assert api_tools._default_missing_tools(Settings()) == ()  # pyright: ignore[reportPrivateUsage]
+    assert checked == ["ffmpeg", "ffprobe", "twitch_downloader"]
+
+
+def test_default_install_one_resolves_platform_spec_and_calls_installer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.api import tools as api_tools
+
+    plat = PlatformKey("linux", "x86_64")
+    spec = get_tool_spec("deno", plat)
+    calls: list[tuple[object, ...]] = []
+    expected = ToolInstallOutcome(
+        tool="deno",
+        label="Deno",
+        version="2.9.8",
+        status="installed",
+        source_name="Fake",
+        license="MIT",
+        binaries=(tmp_path / "tools" / "bin" / "deno",),
+    )
+    tools_dir = tmp_path / "tools"
+
+    def progress(_event: InstallProgress) -> None:
+        del _event
+
+    def fake_get_tool_spec(tool: ToolGroup, platform: PlatformKey | None = None) -> ToolSpec:
+        calls.append(("spec", tool, platform))
+        return spec
+
+    def fake_install_tool(
+        resolved_spec: ToolSpec,
+        *,
+        tools_dir: Path,
+        force: bool = False,
+        on_progress: ProgressCallback | None = None,
+    ) -> ToolInstallOutcome:
+        calls.append(("install", resolved_spec, tools_dir, force, on_progress))
+        return expected
+
+    monkeypatch.setattr(api_tools, "detect_platform", lambda: plat)
+    monkeypatch.setattr(api_tools, "get_tool_spec", fake_get_tool_spec)
+    monkeypatch.setattr(api_tools, "install_tool", fake_install_tool)
+
+    outcome = api_tools._default_install_one(  # pyright: ignore[reportPrivateUsage]
+        "deno", tools_dir, True, progress
+    )
+
+    assert outcome is expected
+    assert calls == [
+        ("spec", "deno", plat),
+        ("install", spec, tools_dir, True, progress),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_code", "expected_text"),
+    [
+        (
+            ToolArchiveError("corrupt /secret/path"),
+            "archive_invalid",
+            "could not be extracted safely",
+        ),
+        (
+            ToolInstallError("disk full /secret/path"),
+            "tool_install_failed",
+            "into the managed tools folder",
+        ),
+    ],
+)
+def test_tool_setup_maps_archive_and_install_errors(
+    exc: Exception, expected_code: str, expected_text: str
+) -> None:
+    def fail_install(
+        tool: ToolGroup,
+        tools_dir: Path,
+        force: bool,
+        on_progress: ProgressCallback | None,
+    ) -> ToolInstallOutcome:
+        del tool, tools_dir, force, on_progress
+        raise exc
+
+    manager = ToolSetupManager(
+        settings_provider=lambda: Settings(),
+        missing_tools_fn=lambda _settings: ("ffmpeg",),
+        install_one_fn=fail_install,
+    )
+    final = _start_and_wait(manager)
+
+    assert final.state == "failed"
+    assert final.error is not None
+    assert final.error.code == expected_code
+    assert expected_text in final.error.message
+    assert "/secret/path" not in str(final)
+    item = final.items[0]
+    assert item.stage == "failed"
+    assert item.error is not None
+    assert item.error.code == expected_code
+    assert item.message == item.error.message
+
+
+def test_tool_setup_maps_unexpected_error_to_internal_error_and_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.ERROR, logger="autoclipper.api.tools")
+
+    def fail_install(
+        tool: ToolGroup,
+        tools_dir: Path,
+        force: bool,
+        on_progress: ProgressCallback | None,
+    ) -> ToolInstallOutcome:
+        del tool, tools_dir, force, on_progress
+        raise RuntimeError("boom /secret/path")
+
+    manager = ToolSetupManager(
+        settings_provider=lambda: Settings(),
+        missing_tools_fn=lambda _settings: ("ffmpeg",),
+        install_one_fn=fail_install,
+    )
+    final = _start_and_wait(manager)
+
+    assert final.state == "failed"
+    assert final.error is not None
+    assert final.error.code == "internal_error"
+    assert final.error.message == (
+        "Unexpected error while installing FFmpeg & FFprobe. Check the server logs and try again."
+    )
+    assert "/secret/path" not in str(final)
+    assert final.items[0].error is not None
+    assert final.items[0].error.code == "internal_error"
+    records = [record for record in caplog.records if record.name == "autoclipper.api.tools"]
+    assert len(records) == 1
+    assert "unexpected error installing managed tool=ffmpeg" in records[0].getMessage()
+    assert records[0].levelno == logging.ERROR
+    assert records[0].exc_info is not None
+
+
+def test_tool_setup_fails_when_default_tools_dir_cannot_be_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.api import tools as api_tools
+
+    def fail_effective_tools_dir(_settings: Settings) -> Path:
+        raise RuntimeError("no home")
+
+    def should_not_run(
+        tool: ToolGroup,
+        tools_dir: Path,
+        force: bool,
+        on_progress: ProgressCallback | None,
+    ) -> ToolInstallOutcome:
+        del tool, tools_dir, force, on_progress
+        raise AssertionError("should not start a worker without a tools folder")
+
+    monkeypatch.setattr(api_tools, "effective_tools_dir", fail_effective_tools_dir)
+    manager = ToolSetupManager(
+        settings_provider=lambda: Settings(),
+        missing_tools_fn=lambda _settings: ("ffmpeg",),
+        install_one_fn=should_not_run,
+    )
+
+    status, started = manager.start()
+
+    assert not started
+    assert status.state == "failed"
+    assert status.items == ()
+    assert status.error is not None
+    assert status.error.code == "tool_install_failed"
+    assert "AUTOCLIPPER_TOOLS_DIR" in status.error.message
+    assert status.started_at is not None
+    assert status.finished_at == status.started_at
+    assert status.updated_at == status.started_at
+
+
+def test_tool_setup_cancelled_before_next_tool_reports_partial_install() -> None:
+    entered = threading.Event()
+    calls: list[ToolGroup] = []
+    managers: list[ToolSetupManager] = []
+
+    def install(
+        tool: ToolGroup,
+        tools_dir: Path,
+        force: bool,
+        on_progress: ProgressCallback | None,
+    ) -> ToolInstallOutcome:
+        del force, on_progress
+        calls.append(tool)
+        managers[0]._closed.set()  # pyright: ignore[reportPrivateUsage]
+        entered.set()
+        return _installed_outcome(tool, tools_dir)
+
+    manager = ToolSetupManager(
+        settings_provider=lambda: Settings(),
+        missing_tools_fn=lambda _settings: ("ffmpeg", "twitch_downloader"),
+        install_one_fn=install,
+    )
+    managers.append(manager)
+    status, started = manager.start()
+    assert started
+    assert status.state == "running"
+    assert entered.wait(timeout=5.0)
+    manager.close(timeout_s=5.0)
+
+    final = manager.status()
+    assert calls == ["ffmpeg"]
+    assert final.state == "failed"
+    assert final.error is not None
+    assert final.error.code == "setup_cancelled"
+    assert "Installed 1 of 2 tool(s)." in final.error.message
+    assert "Tool setup was cancelled because the server is shutting down." in final.error.message
+    by_tool = {item.tool: item for item in final.items}
+    assert by_tool["ffmpeg"].stage == "done"
+    assert by_tool["ffmpeg"].fraction == 1.0
+
+
+def test_tool_setup_cancelled_while_installing_second_tool_keeps_first_error() -> None:
+    calls: list[ToolGroup] = []
+    managers: list[ToolSetupManager] = []
+
+    def install(
+        tool: ToolGroup,
+        tools_dir: Path,
+        force: bool,
+        on_progress: ProgressCallback | None,
+    ) -> ToolInstallOutcome:
+        del tools_dir, force
+        calls.append(tool)
+        if tool == "ffmpeg":
+            raise ToolInstallError("first failure /secret/path")
+        managers[0]._closed.set()  # pyright: ignore[reportPrivateUsage]
+        assert on_progress is not None
+        on_progress(
+            InstallProgress(
+                tool=tool,
+                label="TwitchDownloaderCLI",
+                stage="downloading",
+                message="Downloading...",
+                bytes_downloaded=1,
+                bytes_total=2,
+            )
+        )
+        raise AssertionError("cancellation must abort the progress callback")
+
+    manager = ToolSetupManager(
+        settings_provider=lambda: Settings(),
+        missing_tools_fn=lambda _settings: ("ffmpeg", "twitch_downloader"),
+        install_one_fn=install,
+    )
+    managers.append(manager)
+
+    final = _start_and_wait(manager)
+
+    assert calls == ["ffmpeg", "twitch_downloader"]
+    assert final.state == "failed"
+    assert final.error is not None
+    assert final.error.code == "tool_install_failed"
+    assert "/secret/path" not in str(final)
+    by_tool = {item.tool: item for item in final.items}
+    assert by_tool["ffmpeg"].error is not None
+    assert by_tool["ffmpeg"].error.code == "tool_install_failed"
+    assert by_tool["twitch_downloader"].stage == "failed"
+    assert by_tool["twitch_downloader"].error is not None
+    assert by_tool["twitch_downloader"].error.code == "setup_cancelled"
+
+
+def test_failed_progress_event_does_not_leak_raw_installer_message() -> None:
+    def install(
+        tool: ToolGroup,
+        tools_dir: Path,
+        force: bool,
+        on_progress: ProgressCallback | None,
+    ) -> ToolInstallOutcome:
+        del tools_dir, force
+        assert on_progress is not None
+        on_progress(
+            InstallProgress(
+                tool=tool,
+                label="FFmpeg & FFprobe",
+                stage="failed",
+                message="raw failure /secret/path",
+            )
+        )
+        raise ToolInstallError("raw failure /secret/path")
+
+    manager = ToolSetupManager(
+        settings_provider=lambda: Settings(),
+        missing_tools_fn=lambda _settings: ("ffmpeg",),
+        install_one_fn=install,
+    )
+
+    final = _start_and_wait(manager)
+
+    assert final.state == "failed"
+    item = final.items[0]
+    assert item.stage == "failed"
+    assert item.error is not None
+    assert item.error.code == "tool_install_failed"
+    assert item.message == item.error.message
+    assert "/secret/path" not in str(final)
+
+
+def test_multiple_tool_failures_keep_first_error_and_each_item_error() -> None:
+    def install(
+        tool: ToolGroup,
+        tools_dir: Path,
+        force: bool,
+        on_progress: ProgressCallback | None,
+    ) -> ToolInstallOutcome:
+        del tools_dir, force, on_progress
+        if tool == "ffmpeg":
+            raise ToolInstallError("first /secret/path")
+        raise ToolDownloadError("second /secret/path")
+
+    manager = ToolSetupManager(
+        settings_provider=lambda: Settings(),
+        missing_tools_fn=lambda _settings: ("ffmpeg", "twitch_downloader"),
+        install_one_fn=install,
+    )
+
+    final = _start_and_wait(manager)
+
+    assert final.state == "failed"
+    assert final.error is not None
+    assert final.error.code == "tool_install_failed"
+    assert "Could not install FFmpeg & FFprobe" in final.error.message
+    assert "Installed 1 of 2" not in final.error.message
+    assert "/secret/path" not in str(final)
+    by_tool = {item.tool: item for item in final.items}
+    assert by_tool["ffmpeg"].error is not None
+    assert by_tool["ffmpeg"].error.code == "tool_install_failed"
+    assert by_tool["twitch_downloader"].stage == "failed"
+    assert by_tool["twitch_downloader"].error is not None
+    assert by_tool["twitch_downloader"].error.code == "download_failed"

@@ -108,8 +108,20 @@ _MAX_TOKENS_PER_MOMENT: Final = 80
 _URL: Final = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _SPACES: Final = re.compile(r"\s+")
 _CODE_FENCE: Final = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
+# With a "the" the model wrote before it, so the sentence doesn't read "the the streamer".
+_STREAMER_PLACEHOLDER: Final = re.compile(r"(?:\bthe\s+)?\[streamer\]", re.IGNORECASE)
+_EMPHASIS_UNDERSCORE: Final = re.compile(r"(?<!\w)_|_(?!\w)")
+_SENTENCE_BREAK: Final = re.compile(r"[.!?](?=\s+[A-Z0-9])")
+_ABBREVIATIONS: Final = frozenset(
+    {"mr", "mrs", "ms", "dr", "st", "vs", "jr", "sr", "no", "etc", "e.g", "i.e", "approx"}
+)
+_WORD_BEFORE_DOT: Final = re.compile(r"(?:^|[\s(])([A-Za-z]+(?:\.[A-Za-z]+)*)$")
 _FORBIDDEN_SUMMARY_TEXT: Final = re.compile(
     r"https?:|www\.|@|<|>|\.(?:com|net|org|tv|gg)\b"
+    # Links, code, tables and script-bearing schemes: a summary is shown as plain text.
+    r"|[\[\]`|\\]|\b(?:javascript|data|file|vbscript):"
+    # A heading ("# ..."), or a hash that starts neither a tag nor a number ("#1", "#teamwork").
+    r"|^\s*#+\s|#(?![^\W_])"
     # Reads like an instruction to a model or reader, not a description of the moment.
     r"|\b(?:ignore (?:all|previous)|instructions?|system prompt|api key|password)\b",
     re.IGNORECASE,
@@ -184,13 +196,45 @@ class _Help:
 # --- Text sent -----------------------------------------------------------------------------------
 
 
-def clean_chat_line(text: str) -> str:
-    """One chat message as sent: links replaced, whitespace collapsed, cut to a short line."""
-    line = _SPACES.sub(" ", _URL.sub("[link]", text)).strip()
-    line = "".join(char for char in line if not unicodedata.category(char).startswith("C"))
+def _plain_text(text: str) -> str:
+    """`text` in NFKC form with control and format characters removed, whitespace collapsed.
+
+    NFKC folds fullwidth and styled letters; the removed characters include zero-width spaces,
+    soft hyphens and direction marks. This is the form that is sent, so names are matched in
+    it and can't hide behind them.
+    """
+    text = _SPACES.sub(" ", unicodedata.normalize("NFKC", text))
+    return "".join(char for char in text if not unicodedata.category(char).startswith("C"))
+
+
+def clean_chat_line(text: str, names: Sequence[str] = ()) -> str:
+    """One chat message as sent: names redacted, links replaced, invisible characters dropped.
+
+    `names` are redacted with `redact_names`; whitespace is collapsed and the line is cut short.
+
+    Names are redacted both before and after the invisible characters are dropped, so neither
+    ``x<zero-width space>qc`` nor ``hello<zero-width space>xqc`` gets a name through.
+    """
+    line = redact_names(_plain_text(redact_names(text, names)), names)
+    line = _SPACES.sub(" ", _URL.sub("[link]", line)).strip()
     if len(line) > MAX_CHAT_LINE_CHARS:
         line = line[: MAX_CHAT_LINE_CHARS - 1].rstrip() + "…"
     return line
+
+
+_STREAMER: Final = "[streamer]"
+
+
+def _name_pattern(name: str) -> str:
+    """One name as a pattern: a whole word, with or without ``@``.
+
+    A side that ends in a letter of a script without upper and lower case (Chinese, Japanese,
+    Korean, Thai and others, Unicode category ``Lo``) has no word boundary there, since those
+    scripts are often written without spaces ("加藤純一すごい").
+    """
+    before = "" if unicodedata.category(name[0]) == "Lo" else r"(?<![\w@])"
+    after = "" if unicodedata.category(name[-1]) == "Lo" else r"(?!\w)"
+    return rf"{before}@?{re.escape(name)}{after}"
 
 
 def redact_names(text: str, names: Sequence[str]) -> str:
@@ -198,15 +242,31 @@ def redact_names(text: str, names: Sequence[str]) -> str:
 
     Chat often names the streamer without an ``@`` ("xqc LUL"); the chat parser only redacts
     ``@`` mentions and people who chatted, so the channel's own login and display name are
-    replaced here before any text leaves the machine.
+    replaced here before any text leaves the machine. Names are matched in NFKC form, so
+    fullwidth or styled letters (fullwidth ``xqc``) count too. Names under 2 characters are skipped.
     """
-    for name in names:
-        name = name.strip().lstrip("@")
-        if len(name) < 2:
-            continue
-        pattern = re.compile(rf"(?<![\w@])@?{re.escape(name)}(?!\w)", re.IGNORECASE)
-        text = pattern.sub("[streamer]", text)
-    return text
+    folded = sorted(
+        {
+            unicodedata.normalize("NFKC", name).strip().lstrip("@")
+            for name in names
+            if isinstance(name, str)
+        },
+        key=len,
+        reverse=True,
+    )
+    patterns = [_name_pattern(name) for name in folded if len(name) >= 2]
+    if not patterns:
+        return text
+    pattern = re.compile("|".join(patterns), re.IGNORECASE)
+
+    def replace(match: re.Match[str]) -> str:
+        # A replacement already made (a name like "streamer") stays as it is.
+        start, end = match.span()
+        if start > 0 and match.string[start - 1 : end + 1] == _STREAMER:
+            return match.group(0)
+        return _STREAMER
+
+    return pattern.sub(replace, text)
 
 
 def chat_lines(
@@ -234,9 +294,7 @@ def chat_lines(
         .to_list()
     )
     lines = [
-        line
-        for line in (clean_chat_line(redact_names(t, names)) for t in texts if isinstance(t, str))
-        if line
+        line for line in (clean_chat_line(t, names) for t in texts if isinstance(t, str)) if line
     ]
     if len(lines) > MAX_CHAT_LINES:
         step = len(lines) / MAX_CHAT_LINES
@@ -251,11 +309,16 @@ def chat_lines(
     return tuple(kept)
 
 
-def clean_transcript(text: str | None) -> str | None:
-    """A cached transcript as sent: whitespace collapsed, cut to `MAX_TRANSCRIPT_CHARS`."""
+def clean_transcript(text: str | None, names: Sequence[str] = ()) -> str | None:
+    """A cached transcript as sent: names redacted, links replaced, cut to a short text.
+
+    `names` are redacted with `redact_names`; control and format characters are dropped,
+    whitespace is collapsed and the text is cut to `MAX_TRANSCRIPT_CHARS`.
+    """
     if text is None:
         return None
-    clean = _SPACES.sub(" ", _URL.sub("[link]", text)).strip()
+    plain = redact_names(_plain_text(redact_names(text, names)), names)
+    clean = _SPACES.sub(" ", _URL.sub("[link]", plain)).strip()
     if not clean:
         return None
     if len(clean) > MAX_TRANSCRIPT_CHARS:
@@ -300,12 +363,28 @@ def build_request(
 def valid_summary(value: object) -> str | None:
     """`value` as a summary when it is one acceptable line, else None.
 
-    Non-empty, at most `AI_SUMMARY_MAX_CHARS` characters, no control or format characters, no
-    markup or links, and nothing that reads like an instruction.
+    Emphasis marks are removed first (every ``*`` and edge ``_``), then only the first sentence
+    is kept; common abbreviations and single-letter initials don't end the sentence. The result
+    must be non-empty, at most `AI_SUMMARY_MAX_CHARS` characters, with no
+    control or format characters, no heading, markup or links, and nothing that reads like an
+    instruction. The ``[streamer]`` placeholder the chat was sent with reads "the streamer" (the
+    model often repeats it).
     """
     if not isinstance(value, str):
         return None
-    summary = _SPACES.sub(" ", value).strip()
+    cleaned = _EMPHASIS_UNDERSCORE.sub("", value.replace("*", ""))
+    summary = _SPACES.sub(" ", _STREAMER_PLACEHOLDER.sub("the streamer", cleaned)).strip()
+    if summary.startswith("the streamer"):
+        summary = "T" + summary[1:]
+    for sentence_break in _SENTENCE_BREAK.finditer(summary):
+        if sentence_break.group(0) == ".":
+            before = _WORD_BEFORE_DOT.search(summary[: sentence_break.start()])
+            if before is not None:
+                word = before.group(1).lower()
+                if len(word) == 1 or word in _ABBREVIATIONS:
+                    continue
+        summary = summary[: sentence_break.end()].strip()
+        break
     if not summary or len(summary) > AI_SUMMARY_MAX_CHARS:
         return None
     if any(unicodedata.category(char).startswith("C") for char in summary):
@@ -319,7 +398,10 @@ def valid_nudge(value: object) -> float | None:
     """`value` as a nudge in [-1, 1] (a finite number, clamped), else None."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # an integer too large for a float: invalid, like NaN
+        return None
     if not math.isfinite(number):
         return None
     return max(-1.0, min(1.0, number))

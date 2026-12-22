@@ -6,6 +6,7 @@ import {
   looksAbsolute,
   parseVod,
   videoPageUrl,
+  videoFallbackTitle,
   vodInputMessage,
   watchPage,
   YOUTUBE_SHORTS_MESSAGE,
@@ -120,6 +121,10 @@ describe("YouTube video IDs", () => {
     expect(watchPage("yt-AbCdEfGhIjK")?.site).toBe("YouTube");
     expect(watchPage("9000000001")?.site).toBe("Twitch");
     expect(watchPage("mock-vod")).toBeNull();
+    expect(videoFallbackTitle("yt-AbCdEfGhIjK")).toBe(
+      "YouTube video AbCdEfGhIjK",
+    );
+    expect(videoFallbackTitle("9000000001")).toBe("VOD 9000000001");
   });
 });
 

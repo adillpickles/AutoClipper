@@ -10,6 +10,7 @@ import {
   type UnsavedProfiles,
 } from "@/components/settings/profile-autosave";
 import { ProfilesSection } from "@/components/settings/profiles-section";
+import { StorageSection } from "@/components/settings/storage-section";
 import { TwitchKeysSection } from "@/components/settings/twitch-keys-section";
 import { TWITCH_KEYS_SETTINGS_ID } from "@/components/setup/credentials-help";
 import {
@@ -30,6 +31,7 @@ import type {
   AiHelperSettings,
   AppSettings,
   ProfileSettings,
+  StorageUsage,
 } from "@/lib/api/types";
 import { onboardingAvailable } from "@/lib/onboarding";
 import {
@@ -50,6 +52,11 @@ type Load =
       profiles: ProfileSettings | null;
       /** Null on a server without the AI helper (#385), and in the sample. */
       aiHelper: AiHelperSettings | null;
+      /**
+       * "checking" while a slow disk holds the sizes up, "failed" when they couldn't be read; null
+       * without `/storage` and in the sample.
+       */
+      storage: StorageUsage | "checking" | "failed" | null;
       /** Edits the last visit to Settings couldn't save. */
       unsaved: UnsavedProfiles | null;
       capabilities: ServerCapabilities;
@@ -119,14 +126,21 @@ function SettingsSkeleton() {
   );
 }
 
+/** How long the page waits for the Storage sizes before it opens without them. */
+const STORAGE_HEAD_START_MS = 1000;
+
 const PROFILES: SettingsGroup = { id: "profiles", label: "Profiles" };
 const FOLDER: SettingsGroup = { id: "output-folder", label: "Output folder" };
+const STORAGE: SettingsGroup = { id: "storage", label: "Storage" };
 const TWITCH: SettingsGroup = {
   id: TWITCH_KEYS_SETTINGS_ID,
   label: "Twitch keys",
 };
 const AI: SettingsGroup = { id: "ai-helper", label: "AI helper" };
 const HELP: SettingsGroup = { id: "help", label: "Help" };
+const GROUP_IDS = new Set(
+  [PROFILES, FOLDER, STORAGE, TWITCH, AI, HELP].map((group) => group.id),
+);
 
 /** A group's place on the page: the target of its link, clear of the sticky top bar. */
 const GROUP_CLASS = "scroll-mt-16 outline-none";
@@ -146,6 +160,13 @@ export function SettingsView() {
   useEffect(() => {
     let cancelled = false;
     const client = getApiClient();
+    const storageLoad = sample
+      ? Promise.resolve(null)
+      : client
+          .getStorage()
+          .catch((error: unknown) =>
+            noProfilesEndpoint(error) ? null : ("failed" as const),
+          );
     Promise.all([
       client.getSettings(),
       // Coming back right after leaving: the save sent on the way out comes first.
@@ -162,8 +183,16 @@ export function SettingsView() {
             if (noProfilesEndpoint(error)) return null;
             throw error;
           }),
+      // Sizes usually arrive with the rest. A slow disk (an output folder on a network share
+      // that's off) holds up only the Storage group.
+      Promise.race([
+        storageLoad,
+        new Promise<"checking">((resolve) =>
+          setTimeout(() => resolve("checking"), STORAGE_HEAD_START_MS),
+        ),
+      ]),
     ])
-      .then(([settings, profiles, health, aiHelper]) => {
+      .then(([settings, profiles, health, aiHelper, storage]) => {
         if (cancelled) return;
         const capabilities = serverCapabilities(health);
         const unsaved = profiles ? takeUnsavedProfiles() : null;
@@ -172,12 +201,20 @@ export function SettingsView() {
           settings,
           profiles: profiles && editableProfiles(profiles, capabilities),
           aiHelper,
+          storage,
           unsaved: unsaved && {
             ...unsaved,
             settings: editableProfiles(unsaved.settings, capabilities),
           },
           capabilities,
           welcome: onboardingAvailable(health),
+        });
+        if (storage !== "checking") return;
+        void storageLoad.then((sizes) => {
+          if (cancelled) return;
+          setLoad((current) =>
+            current.kind === "ready" ? { ...current, storage: sizes } : current,
+          );
         });
       })
       .catch((reason: unknown) => {
@@ -188,6 +225,18 @@ export function SettingsView() {
       cancelled = true;
     };
   }, [attempt, sample]);
+
+  // Deep links like /settings#twitch-keys arrive while the skeleton is still on screen, so
+  // scroll and move focus once the sections mount.
+  useEffect(() => {
+    if (load.kind !== "ready") return;
+    const id = window.location.hash.slice(1);
+    if (!GROUP_IDS.has(id)) return;
+    const target = document.getElementById(id);
+    if (!target) return;
+    target.scrollIntoView?.({ block: "start" });
+    target.focus({ preventScroll: true });
+  }, [load.kind]);
 
   return (
     // The whole column: the profile list beside its editor, then the output folder under a
@@ -216,12 +265,14 @@ export function SettingsView() {
       )}
 
       {load.kind === "ready" && (
-        <div className="flex flex-col gap-6 md:grid md:grid-cols-[10rem_minmax(0,1fr)] md:items-start md:gap-10">
+        <div className="flex flex-col gap-6 md:grid md:grid-cols-[12rem_minmax(0,1fr)] md:items-start md:gap-8">
           <SettingsNav
             groups={[
               ...(load.profiles ? [PROFILES] : []),
               // The output folder needs the app on a PC: the sample leaves it out.
               ...(sample ? [] : [FOLDER]),
+              // Storage needs the local backend; an older server without it leaves it out.
+              ...(load.storage ? [STORAGE] : []),
               // The Twitch keys are saved on a server: not in the browser mock or the sample.
               ...(keys ? [TWITCH] : []),
               ...(load.aiHelper ? [AI] : []),
@@ -246,6 +297,15 @@ export function SettingsView() {
                 className={`${GROUP_CLASS} ${load.profiles ? "border-t border-border-subtle pt-8" : ""}`}
               >
                 <OutputFolder initial={load.settings} mock={isMockMode()} />
+              </div>
+            )}
+            {load.storage && !sample && (
+              <div
+                id={STORAGE.id}
+                tabIndex={-1}
+                className={`${GROUP_CLASS} border-t border-border-subtle pt-8`}
+              >
+                <StorageSection initial={load.storage} mock={isMockMode()} />
               </div>
             )}
             {keys && (

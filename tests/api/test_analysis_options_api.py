@@ -7,6 +7,8 @@ synthetic dataset, which is an ingested data dir, so no network is involved.
 """
 
 import json
+import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +27,7 @@ from autoclipper.features.chat import load_lexicon
 from autoclipper.ingest.media import VideoSegment
 from autoclipper.ingest.twitch_api import Broadcaster
 from autoclipper.ingest.vod import IngestTools
-from autoclipper.schemas import VodInfo
+from autoclipper.schemas import CreateJobRequest, VodInfo
 from autoclipper.synthetic import generate_dataset
 
 API = "/api/v1"
@@ -42,10 +44,15 @@ class FakeAnalysis:
     """Stands in for `analyze_vod`: records what it was asked and returns a scenario result."""
 
     def __init__(
-        self, *, broadcaster: Broadcaster | None = None, error: AnalyzeError | None = None
+        self,
+        *,
+        broadcaster: Broadcaster | None = None,
+        error: AnalyzeError | None = None,
+        result: AnalysisResult | None = None,
     ) -> None:
         self.broadcaster = broadcaster
         self.error = error
+        self.result = result
         self.calls: list[dict[str, object]] = []
 
     def __call__(
@@ -62,7 +69,8 @@ class FakeAnalysis:
             raise self.error
         if self.broadcaster is not None:
             on_broadcaster(self.broadcaster)
-        result = mock.scenario_for("9000000001").result
+        branching = self.result
+        result = branching if branching is not None else mock.scenario_for("9000000001").result
         assert result is not None
         return result.model_copy(
             update={"vod": result.vod.model_copy(update={"video_id": video_id})}
@@ -125,6 +133,7 @@ def test_the_job_s_range_and_clip_length_reach_the_analysis(
             "range_start_s": 600.0004,
             "range_end_s": 1800,
             "clip_length": "short",
+            "clip_count": 12,
         },
     )
     plain = client.post(f"{API}/jobs", json={"vod": "9000000002"})
@@ -135,8 +144,26 @@ def test_the_job_s_range_and_clip_length_reach_the_analysis(
     # The options as the job stores them: rounded to milliseconds (§ 3.1).
     assert (first["range_start_s"], first["range_end_s"]) == (600.0, 1800.0)
     assert first["clip_length"] == "short"
+    assert first["clip_count"] == 12
     assert (second["range_start_s"], second["range_end_s"]) == (None, None)
     assert second["clip_length"] == "auto"
+    assert second["clip_count"] is None
+
+
+@pytest.mark.parametrize("value", [0, 21, -1, "3", True, 2.5])
+def test_an_invalid_clip_count_is_rejected_with_invalid_request(
+    make: Callable[..., tuple[TestClient, MockService]], value: object
+) -> None:
+    analysis = FakeAnalysis()
+    client, _ = make(analyze=analysis)
+
+    response = client.post(f"{API}/jobs", json={"vod": "9000000001", "clip_count": value})
+
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "invalid_request"
+    assert error["details"]["fields"] == ["clip_count"]
+    assert analysis.calls == []
 
 
 def test_an_invalid_range_from_the_analysis_fails_the_job_with_its_code(
@@ -255,6 +282,7 @@ def test_a_pipeline_job_analyzes_only_its_range_at_its_clip_length(
             "range_start_s": 100,
             "range_end_s": 10_000,  # past the VOD's end: clamped to its 256 s
             "clip_length": "medium",
+            "clip_count": 2,
         },
     ).json()
 
@@ -262,6 +290,7 @@ def test_a_pipeline_job_analyzes_only_its_range_at_its_clip_length(
     assert job["state"] == "done", job["error"]
     result = client.get(f"{API}/jobs/{job['job_id']}/result").json()
     assert result["analysis_range"] == {"start_s": 100.0, "end_s": 256.0}
+    assert result["clip_count"] == 2
     assert result["candidates"]
     for candidate in result["candidates"]:
         assert 100.0 <= candidate["start_s"] < candidate["end_s"] <= 256.0
@@ -271,6 +300,89 @@ def test_a_pipeline_job_analyzes_only_its_range_at_its_clip_length(
     summary = _summary(client, job["job_id"])
     assert summary["broadcaster_login"] is not None
     assert summary["profile_image_url"] is None
+
+
+def test_a_reuse_during_the_final_result_write_keeps_the_latest_clip_count(
+    make: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.api import service as service_module
+
+    base = mock.scenario_for("9000000001").result
+    assert base is not None
+    base = base.model_copy(update={"clip_count": 2})
+    client, service = make(analyze=FakeAnalysis(result=base))
+    original_write = service_module.write_result_json
+    triggered = threading.Event()
+    reuse_threads: list[threading.Thread] = []
+
+    def write_triggering_reuse(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        if not triggered.is_set():
+            triggered.set()
+
+            def reuse() -> None:
+                service.create_job(CreateJobRequest(vod=VIDEO_ID, clip_count=7))
+
+            thread = threading.Thread(target=reuse)
+            reuse_threads.append(thread)
+            thread.start()
+            time.sleep(0.2)
+        original_write(*args, **kwargs)
+
+    monkeypatch.setattr(service_module, "write_result_json", write_triggering_reuse)
+
+    job = client.post(f"{API}/jobs", json={"vod": VIDEO_ID, "clip_count": 2}).json()
+    job = client.get(f"{API}/jobs/{job['job_id']}").json()
+    assert job["state"] == "done", job["error"]
+    for thread in reuse_threads:
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    result = client.get(f"{API}/jobs/{job['job_id']}/result").json()
+    assert result["clip_count"] == 7
+
+
+def test_a_different_clip_count_reuses_the_analysis_and_updates_the_job_choice(
+    make: Callable[..., tuple[TestClient, MockService]], synthetic: Path
+) -> None:
+    client, _ = make(data_dir=synthetic)
+
+    first = client.post(f"{API}/jobs", json={"vod": VIDEO_ID, "clip_count": 2}).json()
+    assert first["options"]["clip_count"] == 2
+    assert client.get(f"{API}/jobs/{first['job_id']}").json()["state"] == "done"
+
+    same = client.post(f"{API}/jobs", json={"vod": VIDEO_ID, "clip_count": 7})
+    assert same.status_code == 200, same.text
+    assert same.json()["job_id"] == first["job_id"]
+    assert same.json()["options"]["clip_count"] == 7
+    result = client.get(f"{API}/jobs/{first['job_id']}/result").json()
+    assert result["clip_count"] == 7
+
+    auto = client.post(f"{API}/jobs", json={"vod": VIDEO_ID})
+    assert auto.status_code == 200, auto.text
+    assert auto.json()["job_id"] == first["job_id"]
+    assert auto.json()["options"]["clip_count"] is None
+    assert client.get(f"{API}/jobs/{first['job_id']}/result").json()["clip_count"] == 5
+
+
+def test_a_new_clip_count_applies_even_when_it_cannot_be_saved(
+    make: Callable[..., tuple[TestClient, MockService]],
+    synthetic: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.api import service as service_module
+
+    client, _ = make(data_dir=synthetic)
+    first = client.post(f"{API}/jobs", json={"vod": VIDEO_ID, "clip_count": 2}).json()
+
+    def full_disk(*args: object, **kwargs: object) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(service_module, "write_result_json", full_disk)
+    again = client.post(f"{API}/jobs", json={"vod": VIDEO_ID, "clip_count": 7})
+
+    assert again.status_code == 200, again.text
+    assert again.json()["options"]["clip_count"] == 7
+    assert client.get(f"{API}/jobs/{first['job_id']}/result").json()["clip_count"] == 7
 
 
 @pytest.mark.parametrize("start", [200, 256, 400])

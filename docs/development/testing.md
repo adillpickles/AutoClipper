@@ -14,7 +14,7 @@ Tests protect the parts where bugs are **silent**: a label shifted by 10 seconds
 | Type | What | Where | Network? | Runs in CI |
 |---|---|---|---|---|
 | **Unit** | Pure functions: parsing, moment merging, windowing, features, metrics | `tests/<module>/` | ❌ never | ✅ always |
-| **Contract** | A stage's output matches [data model](../architecture/data-model.md) (columns, dtypes, keys) | `tests/contracts/` | ❌ | ✅ |
+| **Contract** | A stage's output matches [data model](../architecture/data-model.md) (columns, dtypes, keys) | `tests/<module>/` (schema checks) | ❌ | ✅ |
 | **Integration** | Several stages chained on a tiny synthetic VOD (generated audio + fake chat + fake clips) | `tests/integration/` | ❌ | ✅ |
 | **Live API** | Real Twitch API / tool calls | `tests/live/`, marked `@pytest.mark.live` and excluded by default | ✅ | ❌ (manual, needs `.env`) |
 | **Web unit** | Components and the API client (Vitest, jsdom) | `web/src/**/*.test.ts(x)` | ❌ | ✅ (`web.yml`) |
@@ -116,6 +116,8 @@ Each worker is a separate process collecting the whole suite, so:
 - **Module and session fixtures** run once per worker that needs them, not once per run. Keep them cheap or deterministic; never rely on one running first.
 - **pytester sessions** (`tests/test_pytest_config.py`) run without the outer worker's `PYTEST_XDIST_*` variables. They use `-n 0` by default, and the temp retention check also runs with two workers.
 
+Windows launcher and packaging tests (`tests/scripts/test_package_windows.py`) run the real C# launcher and the compiled stub browsers off-screen and without taking focus: `_launcher_env` sets `AUTOCLIPPER_LAUNCHER_QUIET=1`, which makes the launcher's windows open off-screen with no taskbar button and skips its focus calls. Never set that variable outside tests. Each C# program is compiled once per test process (`_compile` caches `csc` output by arguments and input files).
+
 ## FFmpeg tests
 
 FFmpeg is a system binary ([tooling](../decisions/0002-language-and-tooling.md)), and every call to it goes through `autoclipper.ffmpeg`. Tests come in two kinds:
@@ -130,7 +132,7 @@ When `ffmpeg` or `ffprobe` is not on `PATH`, `tests/conftest.py` decides what ha
 | Locally | unset, or anything other than `true`/`1` | **Skipped**, with the reason in the `-ra` summary |
 | CI | `true` or `1`, case-insensitive (GitHub Actions sets `CI=true`) | **Error**, so CI can't go green by skipping them |
 
-CI installs FFmpeg on Ubuntu and Windows (`.github/workflows/ci.yml`) and prints its version. Locally, `CI=true uv run pytest` gives the CI behavior, and `uv run pytest -m "not live and not ffmpeg"` leaves FFmpeg tests out (a `-m` on the command line replaces the default `-m "not live"`, so keep `not live` in it).
+CI installs FFmpeg on Ubuntu and Windows (`.github/workflows/ci.yml`) and prints its version. Locally, `CI=true uv run pytest` gives the CI behavior, and `uv run pytest -m "not ffmpeg"` leaves FFmpeg tests out (the hook in `tests/conftest.py` still adds `and not live` to any `-m` expression that doesn't name `live`).
 
 `make_test_media` returns a function that generates a small file in the test's `tmp_path` from FFmpeg's `testsrc2` test pattern (H.264) and a constant `sine` tone. Annotate the fixture as `Callable[..., Path]`:
 

@@ -37,11 +37,16 @@ export type HighlightsRender =
       video: HighlightsVideo;
       request: CreateHighlightsRequest | null;
     }
-  /** `request`: what the failed render was asked for, so Try again asks for it once more. */
+  /**
+   * `request`: what the failed render was asked for, so Try again asks for it once more;
+   * `highlightsId`: the render's ID when it is known, so a failed first status call can still
+   * recover that request from the render record.
+   */
   | {
       phase: "failed";
       message: string;
       request: CreateHighlightsRequest | null;
+      highlightsId: string | null;
     };
 
 export interface HighlightsRenderControl {
@@ -119,8 +124,14 @@ export function useHighlightsRender(): HighlightsRenderControl {
       const client = getApiClient();
       const stopped = () => !alive.current || generation.current !== mine;
       void (async () => {
+        let effectiveRequest = request;
+        let knownId = highlightsId;
         try {
           let current = await first();
+          knownId = current.highlights_id;
+          // A render picked up by ID has no request yet: its record tells what it was asked
+          // for, so a later failure (or Try again) never falls back to the picker's defaults.
+          effectiveRequest ??= requestOf(current);
           while (
             !stopped() &&
             current.state !== "done" &&
@@ -128,26 +139,36 @@ export function useHighlightsRender(): HighlightsRenderControl {
           ) {
             inFlight.current = {
               highlightsId: current.highlights_id,
-              request,
+              request: effectiveRequest,
             };
-            setRender({ phase: "following", video: current, request });
+            setRender({
+              phase: "following",
+              video: current,
+              request: effectiveRequest,
+            });
             await polls.wait(POLL_INTERVAL_MS);
             if (stopped()) return;
             current = await client.getHighlights(current.highlights_id);
           }
           if (stopped()) return;
           inFlight.current = null;
+          knownId = current.highlights_id;
           if (current.state === "failed") {
             setRender({
               phase: "failed",
               message:
                 current.error?.message ??
                 "Rendering the highlights video failed.",
-              request: request ?? requestOf(current),
+              request: effectiveRequest ?? requestOf(current),
+              highlightsId: knownId,
             });
             return;
           }
-          setRender({ phase: "following", video: current, request });
+          setRender({
+            phase: "following",
+            video: current,
+            request: effectiveRequest,
+          });
         } catch (error) {
           if (stopped()) return;
           inFlight.current = null;
@@ -155,7 +176,12 @@ export function useHighlightsRender(): HighlightsRenderControl {
             error instanceof ApiRequestError
               ? error.error.message
               : SERVER_UNREACHABLE_MESSAGE;
-          setRender({ phase: "failed", message, request });
+          setRender({
+            phase: "failed",
+            message,
+            request: effectiveRequest,
+            highlightsId: knownId,
+          });
         } finally {
           if (generation.current === mine) running.current = false;
         }

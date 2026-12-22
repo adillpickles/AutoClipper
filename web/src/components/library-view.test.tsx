@@ -565,6 +565,33 @@ describe("LibraryView", () => {
     expect(state.listJobs).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps polling a channel's row saved under an older login without reloading the page", async () => {
+    vi.useFakeTimers();
+    // The server lists a renamed channel's older rows under its new login (§ 3.7).
+    state.searchParams = new URLSearchParams("channel=new_name");
+    const running = makeSummary({
+      job_id: "job_old_login",
+      state: "running",
+      broadcaster_id: "555",
+      broadcaster_login: "old_name",
+      result_available: false,
+    });
+    state.listJobs.mockResolvedValueOnce(page([running]));
+    state.getJobStatuses
+      .mockResolvedValueOnce([running])
+      .mockResolvedValueOnce([{ ...running, state: "done" as const }]);
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    await tickPoll();
+    await tickPoll();
+    expect(state.getJobStatuses).toHaveBeenCalledTimes(2);
+    // Updated in place: the row's older login doesn't count as leaving the channel.
+    expect(state.listJobs).toHaveBeenCalledTimes(1);
+    expect(statusOf(link("Synthetic stream 1"))).toBe("Done");
+  });
+
   it.each([
     ["paged", ""],
     ["channel", "state=running&channel=user_001"],
@@ -732,10 +759,10 @@ describe("LibraryView", () => {
     );
     expect(text).not.toContain("older analysis");
     expect(text).toContain(
-      "The rendered videos stay in your output folder unless you tick the box.",
+      "The finished clips and highlights are kept unless you tick the box.",
     );
     expect(text).toContain(
-      "Downloaded chat and audio are kept, and the VOD on Twitch isn't touched, nor your video file my_stream.mp4.",
+      "Downloaded chat and audio are kept, and the original video isn't touched, nor your video file my_stream.mp4.",
     );
     expect(text).not.toMatch(/index|JSON|MP4/);
     const checkbox = dialog.getByRole("checkbox", {
@@ -1236,7 +1263,7 @@ describe("LibraryView", () => {
       screen.getByRole("button", { name: "Re-analyze Synthetic stream 1" }),
     );
     const dialog = within(
-      screen.getByRole("dialog", { name: "Analyze this VOD again?" }),
+      screen.getByRole("dialog", { name: "Analyze this video again?" }),
     );
     await act(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "Re-analyze" }));
@@ -1262,7 +1289,7 @@ describe("LibraryView", () => {
     ).toBeNull();
     openMenu("Synthetic stream 1", "Re-analyze");
     const dialog = within(
-      screen.getByRole("dialog", { name: "Analyze this VOD again?" }),
+      screen.getByRole("dialog", { name: "Analyze this video again?" }),
     );
     await act(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "Re-analyze" }));
@@ -2404,5 +2431,55 @@ describe("LibraryView after review", () => {
       expect(tile?.firstElementChild?.className).toContain("outline-accent"),
     );
     expect(scrolled.mock.contexts).toContain(tile);
+  });
+
+  it("keeps other query params when switching views, and leaves history entries alone on Back/Forward", async () => {
+    const running = channelJob("j1", {
+      state: "running",
+      title: "Running stream",
+      progress: {
+        stage: "fetching_clips",
+        stage_index: 2,
+        stage_count: 6,
+        stage_fraction: null,
+        message: "Fetching viewer clips",
+      },
+    });
+    const done = channelJob("j2", { state: "done", title: "Done stream" });
+    serveLibrary([running, done]);
+    state.searchParams = new URLSearchParams("state=running&channel=user_002");
+    window.history.replaceState(
+      null,
+      "",
+      "/library?state=running&channel=user_002",
+    );
+
+    const { rerender } = render(<LibraryView />);
+    await screen.findByText("Running stream");
+
+    // A user layout switch clears only the channel; the state filter stays in the URL.
+    await act(async () => {
+      fireEvent.click(viewOption("By channel"));
+    });
+    await waitFor(() => expect(state.listJobChannels).toHaveBeenCalled());
+    expect(window.location.search).toBe("?state=running");
+
+    // Back/Forward to a history entry with its own state and channel: the URL entry keeps its
+    // query params and the list follows the URL's filter, not the one left on screen.
+    state.searchParams = new URLSearchParams("state=done&channel=user_002");
+    window.history.replaceState(
+      null,
+      "",
+      "/library?state=done&channel=user_002",
+    );
+    await act(async () => {
+      rerender(<LibraryView />);
+    });
+    await waitFor(() =>
+      expect(state.listJobs).toHaveBeenLastCalledWith(
+        expect.objectContaining({ state: "done", channel: "user_002" }),
+      ),
+    );
+    expect(window.location.search).toBe("?state=done&channel=user_002");
   });
 });

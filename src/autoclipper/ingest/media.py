@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Protocol
 
+from autoclipper.disk_space import check_free_space
 from autoclipper.ffmpeg import (
     TIMELINE_AUDIO_FILTER,
     TIMELINE_OPTIONS,
@@ -161,6 +162,15 @@ _ADTS_SCAN_BATCH_BYTES: Final = 1 << 16
 SAMPLE_RATE_HZ: Final = 16_000
 CHANNELS: Final = 1
 CODEC: Final = "pcm_s16le"
+
+# Disk-space estimates before writing media (`autoclipper.disk_space`). An audio-only stream is
+# at most about 256 kbit/s; the normalized WAV (16 kHz mono 16-bit PCM) is 32,000 B/s, and both
+# files exist together while normalizing.
+AUDIO_BYTES_PER_S: Final = 32_000
+WAV_BYTES_PER_S: Final = SAMPLE_RATE_HZ * CHANNELS * 2
+AUDIO_UNKNOWN_DURATION_BYTES: Final = 1024 * 1024 * 1024
+# A 1080p H.264 video segment is at most about 12 Mbit/s.
+VIDEO_SEGMENT_BYTES_PER_S: Final = 1_500_000
 
 # Decoding and resampling run far faster than real time; an hour covers multi-day VODs on slow
 # machines.
@@ -405,6 +415,12 @@ _UNAVAILABLE: Final = re.compile(
     r"|not available from your location",
     re.IGNORECASE,
 )
+# YouTube (#376) puts its "Video unavailable" heading over temporary refusals too: a session that
+# asked for too many videos (yt-dlp adds the rate-limit advice) or a captcha. A retry later works,
+# so these are network errors, checked before `_RESTRICTED` and `_UNAVAILABLE`.
+_TEMPORARY_REFUSAL: Final = re.compile(
+    r"isn.t available, try again later|rate-limited by youtube|captcha challenge", re.IGNORECASE
+)
 _NO_AUDIO_FORMAT: Final = re.compile(r"requested format is not available", re.IGNORECASE)
 # "[download] Got error: ... Giving up after N retries" is how yt-dlp's downloaders report
 # requests that failed on every retry; the HTTP error itself isn't attached.
@@ -558,6 +574,8 @@ def classify_download_error(
     exception in ``exc_info``, ``cause``, ``__cause__`` or ``__context__``. All of them are
     examined, first matching rule wins:
 
+    0. `DownloadNetworkError`: YouTube refused for now (rate-limited or a captcha), even under
+       its "Video unavailable" heading.
     1. `VodAccessRestrictedError`: a message mentions subscriber-only content, logging in or
        Twitch's restriction error codes.
     2. `VodUnavailableError`: a message says the video does not exist, was deleted or is
@@ -588,6 +606,8 @@ def classify_download_error(
     chain = _exception_chain(exc)
     messages = " | ".join(str(error) for error in chain)
     detail = str(exc) or type(exc).__name__
+    if _TEMPORARY_REFUSAL.search(messages):
+        return DownloadNetworkError(video_id, detail)
     if _RESTRICTED.search(messages):
         return VodAccessRestrictedError(video_id, detail)
     if _UNAVAILABLE.search(messages) or any(
@@ -908,7 +928,7 @@ class YtDlpDownloader:
             # A copied context keeps the FFmpeg location set in `_extract` inside this call.
             info = contextvars.copy_context().run(_extract, request, options)
         except BaseException as exc:
-            _release_failed_download(exc, request)
+            release_failed_download(exc, request.output_dir, request.stem)
             raise
         # After post-processing, the final path of each downloaded format is in
         # info["requested_downloads"][i]["filepath"] (YoutubeDL.process_video_result).
@@ -982,20 +1002,21 @@ def _delete_staging_files(directory: Path, stem: str) -> None:
             path.unlink(missing_ok=True)
 
 
-def _release_failed_download(exc: BaseException, request: DownloadRequest) -> None:
-    """Close what a failed yt-dlp call left open, so a retry can use its files.
+def release_failed_download(exc: BaseException, directory: Path, stem: str) -> None:
+    """Close what a failed yt-dlp call left open on `directory`'s ``<stem>.*`` files.
 
     When a fragment request fails for good, yt-dlp 2026.08.19 raises without closing its
     ``.part`` stream (the HTTP downloader's error skips the fragment downloader's cleanup) or the
     HTTP error responses it kept for retrying. Both stay open while the exception's traceback is
-    referenced, and on Windows an open file can't be renamed or deleted, so a retry would fail.
+    referenced, and on Windows an open file can't be renamed or deleted, so a retry would fail
+    and a file that must go (a raw chat replay) would stay.
 
     The ``.part`` stream is closed explicitly. Then the frames in the exception's tracebacks are
     cleared (the traceback keeps file and line numbers) and garbage is collected, which frees the
     rest now instead of whenever the caller drops the exception. Their ResourceWarnings, about
     yt-dlp's leak rather than this code, are ignored while that happens.
     """
-    _close_files_left_open(request.output_dir, request.stem)
+    _close_files_left_open(directory, stem)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ResourceWarning)
         for error in _exception_chain(exc):
@@ -1040,6 +1061,30 @@ def _close_files_left_open(directory: Path, stem: str) -> None:
             log.warning("could not close a file yt-dlp left open path=%s error=%s", name, exc)
 
 
+def audio_download_estimate_bytes(duration_s: float | None) -> int:
+    """Estimated room for the downloaded audio and the normalized WAV together."""
+    if duration_s is None or duration_s <= 0:
+        return AUDIO_UNKNOWN_DURATION_BYTES
+    return math.ceil(duration_s * (AUDIO_BYTES_PER_S + WAV_BYTES_PER_S))
+
+
+def check_audio_download_space(data_dir: Path, duration_s: float | None) -> None:
+    """Check the drive has room for a VOD's audio download and its normalized WAV."""
+    check_free_space(
+        raw_audio_dir(data_dir),
+        audio_download_estimate_bytes(duration_s),
+        what="download this video's audio",
+    )
+
+
+def _check_wav_space(output: Path, played_s: float) -> None:
+    check_free_space(
+        output.parent,
+        math.ceil(played_s * WAV_BYTES_PER_S),
+        what="convert this video's audio",
+    )
+
+
 def download_audio(
     video_id: str,
     *,
@@ -1047,15 +1092,18 @@ def download_audio(
     downloader: Downloader | None = None,
     runner: Runner | None = None,
     on_progress: Callable[[float], None] | None = None,
+    duration_s: float | None = None,
 ) -> Path:
     """Download a VOD's audio to ``<data_dir>/raw/audio/<key>.<ext>``, resuming if needed.
 
     ``<key>`` is `video_path_key`: the Twitch ID, or a case-safe form of the YouTube one.
 
     Returns at once if a complete download exists (see the module docstring for how partial and
-    complete downloads are told apart). A new download is checked before it is kept: it must
-    have an audio stream, no more than `MAX_DECODE_ERROR_RATE` of damaged bytes (`_byte_damage`)
-    and, when the source reports a duration, play for that long within
+    complete downloads are told apart). Before downloading, checks that the drive has room for
+    the estimated audio download and WAV conversion plus a safety margin
+    (`autoclipper.disk_space.InsufficientDiskSpaceError`). A new download is checked before it
+    is kept: it must have an audio stream, no more than `MAX_DECODE_ERROR_RATE` of damaged bytes
+    (`_byte_damage`) and, when the source reports a duration, play for that long within
     `DOWNLOAD_DURATION_TOLERANCE_S` or `DOWNLOAD_DURATION_TOLERANCE_FRACTION`, whichever is
     larger.
 
@@ -1069,12 +1117,15 @@ def download_audio(
         on_progress: Called with the fraction downloaded while a download runs (#287), as the
             downloader reports it (`DownloadRequest.on_progress`). Not called when the audio is
             already downloaded.
+        duration_s: The VOD's length in seconds, for the free-space estimate; None uses a fixed
+            fallback estimate.
 
     Returns:
         The path of the complete download.
 
     Raises:
         InvalidVideoIdError: `video_id` is not a Twitch video ID. Checked before anything else.
+        InsufficientDiskSpaceError: The drive hasn't room for the download and its WAV.
         VodUnavailableError, VodAccessRestrictedError, NoAudioOnlyFormatError,
             DownloadNetworkError, DownloadToolError: The download failed; see
             `classify_download_error`.
@@ -1094,6 +1145,7 @@ def download_audio(
         log.info("audio already downloaded video_id=%s path=%s", video_id, existing[0])
         return existing[0]
 
+    check_audio_download_space(data_dir, duration_s)
     audio_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{key}{_STAGING_SUFFIX}"
     request = DownloadRequest(
@@ -1266,6 +1318,7 @@ def download_video_segment(
 
     Raises:
         InvalidVideoIdError: `video_id` is not a Twitch video ID. Checked before anything else.
+        InsufficientDiskSpaceError: The drive hasn't room for the requested segment.
         ValueError: `begin_s` or `end_s` is not a finite ``0 <= begin < end`` range, or one
             that rounds to empty whole seconds.
         VodUnavailableError, VodAccessRestrictedError: Twitch refused the VOD permanently
@@ -1289,7 +1342,6 @@ def download_video_segment(
         raise ValueError(f"the segment range rounds empty: {begin_s!r}-{end_s!r}")
     requested_s = end - begin
     name = f"segment-{begin:g}-{end:g}"
-    output_dir.mkdir(parents=True, exist_ok=True)
     # Only a final ``<name>.<ext>`` is complete; staging files carry an extra extension
     # (``segment-<b>-<e>.download.mp4``, its ``.part``/``.ytdl``) and must not pass.
     complete = [path for path in sorted(output_dir.glob(f"{name}.*")) if path.name.count(".") == 1]
@@ -1307,6 +1359,11 @@ def download_video_segment(
             raise MissingDownloadToolError(video_id, str(exc), tool=exc.program) from exc
         return VideoSegment(complete[0], float(begin), begin + info.duration_s)
 
+    check_free_space(
+        output_dir,
+        math.ceil(requested_s * VIDEO_SEGMENT_BYTES_PER_S),
+        what="download this part of the video",
+    )
     from autoclipper.tools.discovery import ConfiguredToolError, resolve_tool
 
     try:
@@ -1317,6 +1374,7 @@ def download_video_segment(
         resolved_ffmpeg = resolve_tool("ffmpeg")
     except ConfiguredToolError as exc:
         raise DownloadToolError(video_id, str(exc)) from exc
+    output_dir.mkdir(parents=True, exist_ok=True)
     staging = output_dir / f"{name}{_STAGING_SUFFIX}.mp4"
     staging.unlink(missing_ok=True)  # the tool doesn't resume; a leftover restarts cleanly
     command = build_videodownload_command(
@@ -1830,6 +1888,7 @@ def normalize_audio(
     Raises:
         InvalidVideoIdError: `video_id` is not a Twitch video ID.
         FileNotFoundError: `source` is not an existing file.
+        InsufficientDiskSpaceError: The drive hasn't room for the WAV before writing it.
         FFmpegError: FFmpeg or FFprobe failed (as for `autoclipper.ffmpeg.run_command` and
             `probe`); `FFmpegOutputError` if `source` has no audio stream, more than
             `MAX_DECODE_ERROR_RATE` of it can't be decoded (frames FFmpeg fails to decode, or
@@ -1866,6 +1925,7 @@ def normalize_audio(
             log.info("audio already normalized video_id=%s path=%s", video_id, output)
             return NormalizedAudio(output, info.duration_s)
 
+    _check_wav_space(output, played_s)
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = output.with_name(f"{output.name}.part")
     command = ffmpeg_command(
@@ -1944,6 +2004,23 @@ def _check_normalized(info: MediaInfo, source: MediaInfo, played_s: float) -> Me
     return info
 
 
+def check_audio_conversion_space(
+    source: Path, video_id: str, *, data_dir: Path, runner: Runner | None = None
+) -> None:
+    """Check the drive has room for the WAV `normalize_audio` will write from `source`.
+
+    Probes `source` read-only (no write or delete) so callers can check before touching a
+    cached WAV or its source metadata.
+    """
+    if not source.is_file():
+        raise FileNotFoundError(f"audio file not found: {source}")
+    source_info = probe(source, runner=runner)
+    if not source_info.audio_streams:
+        raise FFmpegOutputError(f"{source} has no audio stream")
+    played_s = _played_duration_s(source, runner)
+    _check_wav_space(normalized_audio_path(data_dir, video_id), played_s)
+
+
 def prepare_vod_audio(
     video_id: str,
     *,
@@ -1951,16 +2028,23 @@ def prepare_vod_audio(
     downloader: Downloader | None = None,
     runner: Runner | None = None,
     on_progress: Callable[[float], None] | None = None,
+    duration_s: float | None = None,
 ) -> NormalizedAudio:
     """Download a VOD's audio (`download_audio`) and normalize it (`normalize_audio`).
 
     Both steps skip work that is already done, so running this again after a failure resumes.
-    `on_progress` gets the download's fraction done (`download_audio`).
+    `on_progress` gets the download's fraction done (`download_audio`). `duration_s` is the
+    VOD's length for the download's free-space estimate.
 
     Raises:
         The exceptions of `download_audio` and `normalize_audio`.
     """
     source = download_audio(
-        video_id, data_dir=data_dir, downloader=downloader, runner=runner, on_progress=on_progress
+        video_id,
+        data_dir=data_dir,
+        downloader=downloader,
+        runner=runner,
+        on_progress=on_progress,
+        duration_s=duration_s,
     )
     return normalize_audio(source, video_id, data_dir=data_dir, runner=runner)

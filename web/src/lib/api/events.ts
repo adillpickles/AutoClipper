@@ -19,6 +19,7 @@ export function notifyJobsChanged(): void {
 
 /** Calls `onChange` whenever jobs change; returns the unsubscribe function. */
 export function onJobsChanged(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
   window.addEventListener(JOBS_CHANGED_EVENT, onChange);
   return () => window.removeEventListener(JOBS_CHANGED_EVENT, onChange);
 }

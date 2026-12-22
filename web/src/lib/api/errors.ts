@@ -39,7 +39,7 @@ export function isDesktopApp(): boolean {
 
 /** The plain-words body of a `twitch_credentials_missing` error; the setting names go behind an (i). */
 export const TWITCH_CREDENTIALS_MESSAGE =
-  "AutoClipper needs your Twitch app's Client ID and Secret to read from Twitch. Add them, restart AutoClipper, then try again.";
+  "AutoClipper needs your Twitch app's Client ID and Secret to read from Twitch. Add them in Settings > Twitch keys, then try again.";
 
 /** The settings a `twitch_credentials_missing` error names (its `details.missing`). */
 export function missingCredentials(

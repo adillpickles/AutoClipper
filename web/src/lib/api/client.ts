@@ -49,6 +49,9 @@ import type {
   PreflightReport,
   ProfileSettings,
   SaveTwitchKeysRequest,
+  StorageCleanupRequest,
+  StorageCleanupResult,
+  StorageUsage,
   ToolSetupRequest,
   ToolSetupStatus,
   UpdateProfilesRequest,
@@ -75,6 +78,13 @@ export interface ApiClient {
   getSettings(): Promise<AppSettings>;
   /** `PUT /settings`: set or clear the output folder (422 `invalid_output_folder`). */
   updateSettings(request: UpdateSettingsRequest): Promise<AppSettings>;
+  /** `GET /storage`: disk use by group, per-VOD source media and free space (§ 9.13). */
+  getStorage(): Promise<StorageUsage>;
+  /**
+   * `POST /storage/cleanup`: remove one safe group or one VOD's downloaded media (§ 9.13;
+   * 409 `storage_in_use` while work uses it).
+   */
+  cleanupStorage(request: StorageCleanupRequest): Promise<StorageCleanupResult>;
   /**
    * `PUT /settings/twitch`: check the Twitch keys with Twitch and save them, then return fresh
    * setup checks (§ 9.12; 422 `twitch_keys_rejected`, 502 `upstream_unavailable`).

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CaptionPlacement, Profile } from "@/lib/api/types";
+import { autoClipCount } from "@/lib/clip-count";
 import { BUILTIN_PROFILES, serverCapabilities } from "@/lib/profiles";
 
 import {
@@ -8,6 +9,8 @@ import {
   draftFromProfile,
   draftOptions,
   draftTone,
+  analyzedRangeS,
+  autoClipCountFor,
   formatClock,
   formatSpan,
   hasOutput,
@@ -16,6 +19,8 @@ import {
   parseClock,
   rangeEditable,
   rangeReadout,
+  withClipCount,
+  withClipCountStep,
   withRangeEnd,
   withRangeMoved,
   withRangeStart,
@@ -42,6 +47,7 @@ describe("draftFromProfile", () => {
       clips: true,
       highlights: true,
       clipLength: "auto",
+      clipCount: null,
       layout: "stacked",
       captions: true,
       captionStyle: "classic",
@@ -229,6 +235,64 @@ describe("clock fields", () => {
   });
 });
 
+describe("clip count", () => {
+  const base = draftFromProfile(CLIPS, FULL, 3 * HOUR);
+
+  it("starts automatic and follows the analyzed range", () => {
+    expect(analyzedRangeS(base, 3 * HOUR)).toBe(3 * HOUR);
+    expect(autoClipCountFor(base, 3 * HOUR)).toBe(12);
+    const ranged = withRangeEnd(
+      withRangeStart(base, 0, 3 * HOUR),
+      3600,
+      3 * HOUR,
+    );
+    expect(analyzedRangeS(ranged, 3 * HOUR)).toBe(HOUR);
+    expect(autoClipCountFor(ranged, 3 * HOUR)).toBe(8);
+  });
+
+  it("uses the exact analyzed duration for the Auto preview, like the backend formula", () => {
+    const fractional = draftFromProfile(CLIPS, FULL, 1224.6);
+    expect(analyzedRangeS(fractional, 1224.6)).toBe(1224.6);
+    expect(autoClipCountFor(fractional, 1224.6)).toBe(autoClipCount(1224.6));
+    expect(autoClipCountFor(fractional, 1224.6)).toBe(5);
+  });
+
+  it("steps from the shown Auto value into an explicit 1-20 count, and back", () => {
+    const down = withClipCountStep(base, -1, 3 * HOUR);
+    expect(down.clipCount).toBe(11);
+    expect(
+      withClipCountStep(withClipCount(base, 1), -1, 3 * HOUR).clipCount,
+    ).toBe(1);
+    expect(
+      withClipCountStep(withClipCount(base, 20), 1, 3 * HOUR).clipCount,
+    ).toBe(20);
+    expect(withClipCount(base, 99).clipCount).toBe(20);
+    expect(withClipCount(base, 0).clipCount).toBe(1);
+    expect(withClipCount(base, null).clipCount).toBeNull();
+  });
+
+  it("sends clip_count only when chosen explicitly", () => {
+    const auto = draftOptions(base, 3 * HOUR);
+    expect(auto).not.toHaveProperty("clip_count");
+    expect(draftOptions(withClipCount(base, 7), 3 * HOUR).clip_count).toBe(7);
+  });
+
+  it("leaves a hidden clip count out of a highlights-only job", () => {
+    const highlightsOnly = withTone(withClipCount(base, 2), "highlights");
+    expect(draftOptions(highlightsOnly, 3 * HOUR)).not.toHaveProperty(
+      "clip_count",
+    );
+  });
+
+  it("shows the count in the folded summary", () => {
+    expect(customiseSummary(base, 3 * HOUR)).toContain("12 clips");
+    expect(customiseSummary(withClipCount(base, 7), 3 * HOUR)).toContain(
+      "7 clips",
+    );
+    expect(customiseSummary(base)).toContain("Auto clips");
+  });
+});
+
 describe("request", () => {
   it("sends an open range as nulls so equal analyses are reused", () => {
     const draft = draftFromProfile(BOTH, FULL, 360);
@@ -319,18 +383,21 @@ describe("request", () => {
 });
 
 describe("customiseSummary", () => {
-  it("sums up the layout, captions and clip length", () => {
-    expect(customiseSummary(draftFromProfile(BOTH, FULL, HOUR))).toBe(
-      "Split facecam, Classic captions, 20–45s clips",
+  it("sums up the layout, captions, clip length and clip count", () => {
+    expect(customiseSummary(draftFromProfile(BOTH, FULL, HOUR), HOUR)).toBe(
+      "8 clips, 20–45s, Split facecam, Classic captions",
     );
     expect(
-      customiseSummary({
-        ...draftFromProfile(CLIPS, FULL, HOUR),
-        captions: false,
-        clipLength: "long",
-        layout: "fit",
-      }),
-    ).toMatch(/^(Gameplay|Full frame), No captions, 60–90s clips$/);
+      customiseSummary(
+        {
+          ...draftFromProfile(CLIPS, FULL, HOUR),
+          captions: false,
+          clipLength: "long",
+          layout: "fit",
+        },
+        HOUR,
+      ),
+    ).toMatch(/^8 clips, 60–90s, (Gameplay|Full frame), No captions$/);
   });
 
   it("leaves out the clip options without clips", () => {

@@ -1007,6 +1007,43 @@ describe("ResultsScreen for a job that made no clips (#268)", () => {
     expect(await screen.findByText("No video")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Render clip 1" })).toBeNull();
   });
+
+  it("stops polling a clip's preparing preview once a render is requested", async () => {
+    api.getCandidateMedia.mockResolvedValue({
+      ...STACKED_MEDIA,
+      preview: {
+        status: "preparing",
+        kind: null,
+        url: null,
+        media_start_s: null,
+        media_end_s: null,
+        reason: null,
+        message: "Fetching the video for this moment…",
+      },
+    });
+
+    render(<ResultsScreen />);
+    const renderButton = await screen.findByRole("button", {
+      name: "Render clip 1",
+    });
+    await vi.waitFor(() =>
+      expect(api.getCandidateMedia.mock.calls.length).toBeGreaterThan(1),
+    );
+
+    fireEvent.click(renderButton);
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+    // Let the click's own media request, and any pending idle tick, settle.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    const before = api.getCandidateMedia.mock.calls.length;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+    expect(
+      api.getCandidateMedia.mock.calls.length - before,
+    ).toBeLessThanOrEqual(1);
+  });
 });
 
 describe("ResultsScreen shows why a finished clip fell back (#268)", () => {
@@ -1097,7 +1134,7 @@ describe("ResultsScreen re-analyze", () => {
   /** The header's "Re-analyze" (one click, on the page): the confirm dialog. */
   function openReanalyze() {
     fireEvent.click(screen.getByRole("button", { name: "Re-analyze" }));
-    return screen.getByRole("dialog", { name: "Analyze this VOD again?" });
+    return screen.getByRole("dialog", { name: "Analyze this video again?" });
   }
 
   it("starts a fresh analysis after a confirm and opens its results", async () => {
@@ -1169,7 +1206,7 @@ describe("ResultsScreen re-analyze", () => {
     expect(reanalyze.className).toContain("bg-primary");
     fireEvent.click(reanalyze);
     const confirm = screen.getByRole("dialog", {
-      name: "Analyze this VOD again?",
+      name: "Analyze this video again?",
     });
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
 
@@ -1337,6 +1374,43 @@ describe("ResultsScreen views and the clip pop-up", () => {
         { export_id: exportId },
       );
     });
+  });
+
+  it("shows and exports only the job's resolved clip count", async () => {
+    api.getResult.mockResolvedValue({ ...THREE, clip_count: 2 });
+    render(<ResultsScreen />);
+    await findReady(2);
+
+    expect(screen.getAllByTestId("clip-tile")).toHaveLength(2);
+    expect(api.createExport).toHaveBeenCalledTimes(2);
+    expect(
+      api.createExport.mock.calls.map(
+        ([req]) => (req as CreateExportRequest).candidate_id,
+      ),
+    ).toEqual(["c001", "c002"]);
+  });
+
+  it("uses the job's latest chosen clip count over the result's resolved count", async () => {
+    const options: JobOptions = {
+      range_start_s: null,
+      range_end_s: null,
+      clip_length: "auto",
+      clip_count: 1,
+      outputs: { clips: true, highlights: false },
+      layout: null,
+      caption_style: null,
+      captions: null,
+    };
+    api.getJob.mockResolvedValue(makeJob({ options }));
+    api.getResult.mockResolvedValue({ ...THREE, clip_count: 2 });
+    render(<ResultsScreen />);
+    await findReady(1);
+
+    expect(screen.getAllByTestId("clip-tile")).toHaveLength(1);
+    expect(api.createExport).toHaveBeenCalledTimes(1);
+    expect(api.createExport).toHaveBeenCalledWith(
+      expect.objectContaining({ candidate_id: "c001" }),
+    );
   });
 
   it("shows a grid with each score in its cover's corner and the rank before the title", async () => {
@@ -1974,6 +2048,34 @@ describe("ResultsScreen while the analysis runs", () => {
       within(slot).getByRole("link", { name: "Library" }).getAttribute("href"),
     ).toBe("/library");
     await act(async () => undefined);
+  });
+
+  it("uses copy that is true in the Re-analyze dialog when the result file is missing", async () => {
+    const { ApiRequestError } = await import("@/lib/api/errors");
+    api.getJob.mockResolvedValue(makeJob({ state: "done" }));
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({ state: "done", result_available: false }),
+    ]);
+    api.getResult.mockRejectedValue(
+      new ApiRequestError(404, {
+        code: "result_file_missing",
+        message:
+          "The saved result for this analysis is missing from disk. Analyze the VOD again.",
+        details: null,
+      }),
+    );
+    render(<ResultsScreen />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Result missing" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Re-analyze" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Analyze this video again?",
+    });
+    const text = dialog.textContent ?? "";
+    expect(text).not.toMatch(/stay on disk/i);
+    expect(text).toContain("This analyzes the video again.");
   });
 
   it("names the VOD in the page only, with the top bar leading back to the Library", async () => {

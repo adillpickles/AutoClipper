@@ -1,22 +1,13 @@
 name: CI
 
 on:
-  # Pull requests that change only docs, the landing page or the web app skip this workflow. The
-  # web app has web.yml and e2e.yml; the landing page has site.yml, which runs tests/test_site.py
-  # (the only test that reads site/). Every push to main runs this workflow.
-  # If these jobs ever become required status checks, docs-only PRs would wait forever for them:
-  # replace this filter with a job that always reports (e.g. a paths check inside the job).
+  # Every pull request runs this workflow so its result job (`CI result`) can be a required status
+  # check. The `changes` job applies the old paths-ignore list inside the workflow: when a PR
+  # changes only docs, the landing page, the web app or the other ignored paths, the heavy jobs
+  # are skipped and `CI result` still reports success. The web app has web.yml and e2e.yml; the
+  # landing page and the docs have site.yml, which runs the few tests that read them.
+  # Every push to main runs this workflow.
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-      - "site/**"
-      - "web/**"
-      - ".github/workflows/e2e.yml"
-      - ".github/workflows/pages.yml"
-      - ".github/workflows/web.yml"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/pull_request_template.md"
   push:
     branches: [main]
 
@@ -32,8 +23,59 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Check changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.diff.outputs.run }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Same semantics as the removed paths-ignore filter: run unless every changed file matches
+      # one of these patterns. Translations to grep -E:
+      #   docs/**                            -> ^docs/.*$
+      #   **/*.md                            -> ^(.*/)?[^/]*\.md$
+      #   site/**                            -> ^site/.*$
+      #   web/**                             -> ^web/.*$
+      #   .github/workflows/e2e.yml          -> ^\.github/workflows/e2e\.yml$
+      #   .github/workflows/pages.yml        -> ^\.github/workflows/pages\.yml$
+      #   .github/workflows/web.yml          -> ^\.github/workflows/web\.yml$
+      #   .github/ISSUE_TEMPLATE/**          -> ^\.github/ISSUE_TEMPLATE/.*$
+      #   .github/pull_request_template.md   -> ^\.github/pull_request_template\.md$
+      - name: Check whether relevant files changed
+        id: diff
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Both sides of a move count (--no-renames), and a failed diff fails this job.
+          files=$(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")
+          run=false
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            # The Python tests read the web app's example results.
+            case "$file" in web/src/lib/api/fixtures/*) run=true ;; esac
+            if ! printf '%s\n' "$file" | grep -Eq '^docs/.*$|^(.*/)?[^/]*\.md$|^site/.*$|^web/.*$|^\.github/workflows/e2e\.yml$|^\.github/workflows/pages\.yml$|^\.github/workflows/web\.yml$|^\.github/ISSUE_TEMPLATE/.*$|^\.github/pull_request_template\.md$'; then
+              run=true
+            fi
+          done <<< "$files"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   python:
     name: Python (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -106,3 +148,23 @@ jobs:
       # Live tests are deselected by the pytest config in pyproject.toml.
       - name: Test (pytest)
         run: uv run pytest
+
+  # Always reports, so branch protection can require this single check. Passes when the heavy
+  # jobs were skipped and fails when any of them failed or was cancelled.
+  ci-result:
+    name: CI result
+    needs: [changes, python]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check job results
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          if printf '%s\n' "$NEEDS" | grep -Eq '"(failure|cancelled)"'; then
+            echo "A needed job failed or was cancelled."
+            exit 1
+          fi
+          echo "All needed jobs passed or were skipped."

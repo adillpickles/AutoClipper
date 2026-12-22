@@ -22,7 +22,7 @@ import {
 import { MediaChip } from "@/components/ui/media-tile";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { VodSummary } from "@/lib/api/types";
-import { watchPage } from "@/lib/api/vod";
+import { videoFallbackTitle, watchPage } from "@/lib/api/vod";
 import { formatBroadcastDate, formatTime } from "@/lib/format";
 import { vodTimestampUrl } from "@/lib/share";
 
@@ -81,10 +81,10 @@ export function ResultsHeader({
   onDismissReused: () => void;
 }) {
   const twitch = vodTimestampUrl(vod.video_id);
-  const watchLabel =
-    watchPage(vod.video_id)?.site === "YouTube"
-      ? "Watch the video on YouTube"
-      : "Watch the VOD on Twitch";
+  const youtube = watchPage(vod.video_id)?.site === "YouTube";
+  const watchLabel = youtube
+    ? "Watch the video on YouTube"
+    : "Watch the VOD on Twitch";
   const channel = vod.broadcaster_display_name;
   const channelHref = channelLibraryHref(channelValue);
   const channelName = channel && (
@@ -129,7 +129,7 @@ export function ResultsHeader({
         />
         <div className="flex min-w-0 flex-col items-center gap-3 text-center md:items-start md:text-left">
           <h1 className="line-clamp-3 text-[1.375rem] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary max-md:px-2 md:text-[1.75rem]">
-            {vod.title || `VOD ${vod.video_id}`}
+            {vod.title || videoFallbackTitle(vod.video_id)}
           </h1>
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-ink-secondary md:justify-start">
             {channelName &&
@@ -149,7 +149,9 @@ export function ResultsHeader({
               ))}
             {vod.created_at && (
               <span className="tabular-nums">
-                <span className="sr-only">Streamed </span>
+                <span className="sr-only">
+                  {youtube ? "Uploaded " : "Streamed "}
+                </span>
                 {formatBroadcastDate(vod.created_at)}
               </span>
             )}
@@ -174,7 +176,8 @@ export function ResultsHeader({
               className="flex items-center gap-1 rounded-pill bg-accent-soft py-1 pr-1 pl-3 text-left text-sm text-accent-soft-ink"
             >
               <span>
-                These are the clips from your earlier analysis of this VOD.
+                These are the clips from your earlier analysis of this{" "}
+                {youtube ? "video" : "VOD"}.
               </span>
               <IconButton
                 label="Dismiss"

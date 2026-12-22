@@ -74,11 +74,11 @@ export interface WalkthroughStep {
   /** What moves the step on besides Next (any of them). */
   advanceOn?: AdvanceTrigger | readonly AdvanceTrigger[];
   /**
-   * When an `advanceOn` trigger fires, the next card shows at once as a skeleton, so the visitor
-   * sees what they did, and its text follows (`REST_MS` by default). `ms` makes that longer
-   * (watching a clip), `endsEarly` ends it sooner once it holds (the clip paused), and
-   * `keepSpotlight` keeps this step's spotlight meanwhile, so what they watch stays lit while the
-   * rest stays dim.
+   * When an `advanceOn` trigger fires, the card stays on the step just done for a calm pause,
+   * with a thin accent fill across its bottom, so the visitor sees what they did; the next step
+   * shows after that (`REST_MS` by default). `ms` makes that longer (watching a clip), `endsEarly`
+   * ends it sooner once it holds (the clip paused), and `keepSpotlight` keeps this step's
+   * spotlight meanwhile, so what they watch stays lit while the rest stays dim.
    */
   restAfter?: {
     ms: number;
@@ -107,8 +107,8 @@ export interface WalkthroughStep {
 export const DEFAULT_WAIT_MS = 2500;
 
 /**
- * How long the next card stays a skeleton after the visitor does what a step asked (a trigger
- * moved it on, or the step's target changed to what that opened), before its text shows.
+ * How long the card stays on the step the visitor just did (with its pause fill across the bottom)
+ * before the next step shows.
  */
 export const REST_MS = 900;
 

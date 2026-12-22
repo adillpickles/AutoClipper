@@ -33,6 +33,7 @@ import type {
   Export,
   Filmstrip,
   Framing,
+  HighlightsOrder,
   HighlightsSegment,
   HighlightsVideo,
   Job,
@@ -51,6 +52,8 @@ import type {
   Rect,
   SaveTwitchKeysRequest,
   State,
+  StorageCleanupResult,
+  StorageUsage,
   UpdateAiHelperRequest,
   UpdateProfilesRequest,
   UploadVideoOptions,
@@ -71,8 +74,9 @@ import {
 } from "@/lib/api/types";
 import { INVALID_CHANNEL_MESSAGE, parseChannel } from "@/lib/api/channel";
 import {
+  channelFilter,
+  channelKeyer,
   jobChannels,
-  matchesChannel,
   MAX_JOBS_PER_CHANNEL,
 } from "@/lib/api/job-channels";
 import {
@@ -93,6 +97,7 @@ import {
   deduplicateFilename,
 } from "@/lib/filenames";
 import { MIN_TRIM_DURATION_S } from "@/lib/trim";
+import { MAX_CLIP_COUNT, MIN_CLIP_COUNT } from "@/lib/clip-count";
 import {
   automaticExportRequest,
   automaticHighlightsRequest,
@@ -284,19 +289,69 @@ let memory: Store = {
   profiles: null,
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+function storedRecord<T>(
+  value: unknown,
+  strings: readonly string[],
+  numbers: readonly string[],
+  nested?: string,
+): Record<string, T> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(([, entry]) => {
+      if (!isRecord(entry)) return false;
+      if (!strings.every((key) => typeof entry[key] === "string")) return false;
+      if (!numbers.every((key) => isFiniteNumber(entry[key]))) return false;
+      return nested === undefined || isRecord(entry[nested]);
+    }),
+  ) as Record<string, T>;
+}
+
 function load(): Store {
   try {
     const text = window.localStorage.getItem(STORAGE_KEY);
     if (text) {
-      const parsed = JSON.parse(text) as Partial<Store>;
-      memory = {
-        jobs: parsed.jobs ?? {},
-        uploads: parsed.uploads ?? {},
-        exports: parsed.exports ?? {},
-        highlights: parsed.highlights ?? {},
-        next_seq: parsed.next_seq ?? 0,
-        profiles: parsed.profiles ?? null,
-      };
+      const parsed: unknown = JSON.parse(text);
+      if (isRecord(parsed)) {
+        const profiles = parsed.profiles;
+        memory = {
+          jobs: storedRecord<StoredJob>(
+            parsed.jobs,
+            ["job_id", "video_id"],
+            ["created_ms"],
+          ),
+          uploads: storedRecord<StoredUpload>(
+            parsed.uploads,
+            ["upload_id", "filename"],
+            ["size_bytes"],
+          ),
+          exports: storedRecord<StoredExport>(
+            parsed.exports,
+            [],
+            ["created_ms"],
+            "export",
+          ),
+          highlights: storedRecord<StoredHighlights>(
+            parsed.highlights,
+            [],
+            ["created_ms"],
+            "highlights",
+          ),
+          next_seq: isFiniteNumber(parsed.next_seq) ? parsed.next_seq : 0,
+          profiles:
+            isRecord(profiles) &&
+            Array.isArray(profiles.profiles) &&
+            typeof profiles.default_profile_id === "string"
+              ? (profiles as unknown as ProfileSettings)
+              : null,
+        };
+      }
     }
   } catch {
     // No localStorage (blocked, server render): keep the in-memory copy.
@@ -417,7 +472,7 @@ export function jobAt(
     video_path: stored.video_path,
     video_source: videoSource(stored),
     created_at: iso(stored.created_ms),
-    options: stored.options ?? DEFAULT_JOB_OPTIONS,
+    options: { ...DEFAULT_JOB_OPTIONS, ...(stored.options ?? {}) },
     queue_position: null,
   };
   // The estimate assumes the whole job runs, as a real server's would (#259).
@@ -620,7 +675,9 @@ function doneJob(
       details: { state: job.state },
     });
   }
-  const result = scenarioFor(stored.video_id).result as AnalysisResult;
+  const result = structuredClone(
+    scenarioFor(stored.video_id).result as AnalysisResult,
+  );
   return {
     stored,
     result: { ...result, generated_at: job.finished_at ?? result.generated_at },
@@ -1234,7 +1291,7 @@ function insertJob(store: Store, source: JobSource, at: number): Job {
 }
 
 /** At most this many automatic renders wait at a time (§ 6.1a); the oldest are dropped. */
-export const MAX_QUEUED_AUTO_RENDERS = 20;
+export const MAX_QUEUED_AUTO_RENDERS = 63;
 
 /** A new export record, as `createExport` stores it. */
 function storedExport(
@@ -1269,7 +1326,7 @@ function storedHighlights(
   jobId: string,
   videoId: string,
   segments: HighlightsSegment[],
-  order: "chronological" | "rank",
+  order: HighlightsOrder,
   captions: boolean,
   captionStyle: CaptionStyle | null,
   at: number,
@@ -1313,7 +1370,8 @@ function queueAutomaticOutputs(
   if (!result) return store;
   const options = stored.options ?? DEFAULT_JOB_OPTIONS;
   const look = automaticLook(options, true, CAPTION_STYLES);
-  const candidates = result.candidates.slice(0, top);
+  const limit = options.clip_count ?? top;
+  const candidates = result.candidates.slice(0, limit);
   const availability = (candidate: Candidate) =>
     mediaFor(stored, result, candidate.candidate_id).export;
   let seq = store.next_seq ?? 0;
@@ -1690,6 +1748,30 @@ export function createMockClient(
       });
     },
 
+    async getStorage(): Promise<StorageUsage> {
+      // The in-browser mock has no disk to measure; Settings shows its backend note instead.
+      return {
+        groups: [
+          { id: "source_media", bytes: 0, deletable: true },
+          { id: "renders", bytes: 0, deletable: true },
+          { id: "working", bytes: 0, deletable: true },
+          { id: "kept", bytes: 0, deletable: false },
+          { id: "output_folder", bytes: 0, deletable: false },
+        ],
+        vods: [],
+        free_bytes: null,
+        busy: false,
+      };
+    },
+
+    async cleanupStorage(): Promise<StorageCleanupResult> {
+      throw new ApiRequestError(409, {
+        code: "settings_backend_required",
+        message: "Connect to the local backend to see and free up disk space.",
+        details: null,
+      });
+    },
+
     async saveTwitchKeys(request: SaveTwitchKeysRequest) {
       // A pretend check: "bad" in either key plays Twitch saying no.
       const keys = `${request.client_id} ${request.client_secret}`;
@@ -1788,7 +1870,7 @@ export function createMockClient(
         throw new ApiRequestError(503, {
           code: "twitch_credentials_missing",
           message:
-            "Twitch API credentials aren't configured on this server. Set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env to browse channel VODs.",
+            "Twitch API credentials aren't configured on this server. Add your Twitch keys in Settings, or set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env, to browse channel VODs.",
           details: { missing: ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"] },
         });
       }
@@ -1938,6 +2020,21 @@ export function createMockClient(
             .filter((id) => Object.hasOwn(store.jobs, id))
             .map((id) => store.jobs[id])
         : rows;
+      const channelFields = (stored: StoredJob) => {
+        const vod = mockVodInfo(stored.video_id);
+        return {
+          video_id: stored.video_id,
+          broadcaster_id: vod?.broadcaster_id ?? null,
+          broadcaster_login: vod?.broadcaster_login ?? null,
+        };
+      };
+      // Every row of the channel the value names, as the server's filter (§ 3.7).
+      const inChannel = channel
+        ? channelFilter(
+            [...rows].sort(compareJobsNewestFirst).map(channelFields),
+            channel,
+          )
+        : null;
       for (const stored of jobs) {
         const job = jobAt(
           stored,
@@ -1947,15 +2044,7 @@ export function createMockClient(
           positions.get(stored.job_id) ?? null,
         );
         if (stateFilter !== undefined && job.state !== stateFilter) continue;
-        if (channel) {
-          const vod = mockVodInfo(stored.video_id);
-          const fields = {
-            video_id: stored.video_id,
-            broadcaster_id: vod?.broadcaster_id ?? null,
-            broadcaster_login: vod?.broadcaster_login ?? null,
-          };
-          if (!matchesChannel(fields, channel)) continue;
-        }
+        if (inChannel && !inChannel(channelFields(stored))) continue;
         const result =
           job.state === "done"
             ? (scenarioFor(stored.video_id).result ?? null)
@@ -2110,7 +2199,7 @@ export function createMockClient(
         has_more: hasMore,
         next_cursor:
           hasMore && tail
-            ? `${iso(tail.created_ms)}|${tail.seq ?? 0}|${tail.job_id}`
+            ? `${new Date(tail.created_ms).toISOString()}|${tail.seq ?? 0}|${tail.job_id}`
             : null,
       };
     },
@@ -2142,19 +2231,23 @@ export function createMockClient(
           details: { fields: ["query.jobs_per_channel"] },
         });
       }
-      const rows: JobSummary[] = [];
-      let before: string | undefined;
-      do {
-        const page = await client.listJobs({
-          q: params?.q,
-          state: params?.state,
-          limit: 100,
-          before,
-        });
-        rows.push(...page.items);
-        before = page.next_cursor ?? undefined;
-      } while (before);
-      return jobChannels(rows, perChannel);
+      async function allRows(filters?: ListJobsParams): Promise<JobSummary[]> {
+        const rows: JobSummary[] = [];
+        let before: string | undefined;
+        do {
+          const page = await client.listJobs({
+            ...filters,
+            limit: 100,
+            before,
+          });
+          rows.push(...page.items);
+          before = page.next_cursor ?? undefined;
+        } while (before);
+        return rows;
+      }
+      const rows = await allRows({ q: params?.q, state: params?.state });
+      // Channels are keyed from the whole Library, before the filters, as on the server.
+      return jobChannels(rows, perChannel, channelKeyer(await allRows()));
     },
 
     async getJobStatuses(jobIds: string[]): Promise<JobSummary[]> {
@@ -2267,39 +2360,51 @@ export function createMockClient(
         request.reanalyze ?? false,
       );
       if (reusable) {
-        // The analysis is shared; outputs asked for now are added to the job's (#259).
+        // The analysis is shared; outputs asked for now are added to the job's and the latest
+        // clip count is kept (#259, § 3.1).
         const kept = reusable.stored.options ?? DEFAULT_JOB_OPTIONS;
         const outputs = {
           clips: kept.outputs.clips || options.outputs.clips,
           highlights: kept.outputs.highlights || options.outputs.highlights,
         };
-        let next = store;
-        if (
+        const clipCountChanged =
+          (kept.clip_count ?? null) !== (options.clip_count ?? null);
+        const outputsChanged =
           outputs.clips !== kept.outputs.clips ||
-          outputs.highlights !== kept.outputs.highlights
-        ) {
+          outputs.highlights !== kept.outputs.highlights;
+        let next = store;
+        if (outputsChanged || clipCountChanged) {
           const updated = {
             ...reusable.stored,
-            options: { ...kept, outputs },
+            options: {
+              ...kept,
+              outputs,
+              clip_count: options.clip_count ?? null,
+            },
           };
           next = {
             ...store,
             jobs: { ...store.jobs, [updated.job_id]: updated },
           };
-          // A finished job queues the outputs it gained now (#268); a queued or running one
-          // makes them all when it finishes.
+          // A finished job queues the outputs it gained or the clips its new count needs now
+          // (#268); a queued or running one makes everything when it finishes.
           if (reusable.state === "done" && autoExportTop > 0) {
-            next = queueAutomaticOutputs(
-              next,
-              updated,
-              at,
-              autoExportTop,
-              {
-                clips: outputs.clips && !kept.outputs.clips,
-                highlights: outputs.highlights && !kept.outputs.highlights,
-              },
-              maxQueuedAutoRenders,
-            );
+            const queueClips =
+              (outputs.clips && !kept.outputs.clips) ||
+              (clipCountChanged && outputs.clips);
+            const queueHighlights =
+              (outputs.highlights && !kept.outputs.highlights) ||
+              (clipCountChanged && outputs.highlights);
+            if (queueClips || queueHighlights) {
+              next = queueAutomaticOutputs(
+                next,
+                updated,
+                at,
+                autoExportTop,
+                { clips: queueClips, highlights: queueHighlights },
+                maxQueuedAutoRenders,
+              );
+            }
           }
           save(next);
         }
@@ -2613,16 +2718,30 @@ export function createMockClient(
         request.caption_options,
         "caption_options",
       );
-      const { stored, result } = doneJob(request.job_id, now());
-      const order = request.order ?? "chronological";
-      const count = request.count ?? 10;
-      if (count < 1 || count > 20) {
+      const order =
+        optionalEnum<HighlightsOrder>(
+          request.order,
+          ["chronological", "rank", "custom"],
+          "order",
+        ) ?? "chronological";
+      if (
+        request.count != null &&
+        (!Number.isInteger(request.count) ||
+          request.count < MIN_CLIP_COUNT ||
+          request.count > MAX_CLIP_COUNT)
+      ) {
         throw new ApiRequestError(422, {
           code: "invalid_request",
           message: "The request is invalid: count must be between 1 and 20.",
           details: { fields: ["count"] },
         });
       }
+      const { stored, result } = doneJob(request.job_id, now());
+      const count =
+        request.count ??
+        (stored.options ?? DEFAULT_JOB_OPTIONS).clip_count ??
+        result.clip_count ??
+        10;
       let segments: HighlightsSegment[];
       if (request.segments != null) {
         if (request.segments.length === 0) {
@@ -2684,13 +2803,17 @@ export function createMockClient(
       checkCaptionStyle(request.caption_style);
       const rank = (id: string) =>
         byId.get(id)?.rank ?? Number.MAX_SAFE_INTEGER;
-      segments.sort((a, b) =>
-        order === "rank"
-          ? rank(a.candidate_id) - rank(b.candidate_id) || a.start_s - b.start_s
-          : a.start_s - b.start_s ||
-            a.end_s - b.end_s ||
-            rank(a.candidate_id) - rank(b.candidate_id),
-      );
+      // `custom` keeps the segments in the order they were sent (§ 7.1).
+      if (order !== "custom") {
+        segments.sort((a, b) =>
+          order === "rank"
+            ? rank(a.candidate_id) - rank(b.candidate_id) ||
+              a.start_s - b.start_s
+            : a.start_s - b.start_s ||
+              a.end_s - b.end_s ||
+              rank(a.candidate_id) - rank(b.candidate_id),
+        );
+      }
       for (const [index, segment] of segments.entries()) {
         const media = mediaFor(stored, result, segment.candidate_id).export;
         const min = media.min_start_s ?? 0;
@@ -3024,6 +3147,7 @@ export const DEFAULT_JOB_OPTIONS: JobOptions = {
   range_start_s: null,
   range_end_s: null,
   clip_length: "auto",
+  clip_count: null,
   outputs: { clips: true, highlights: false },
   layout: null,
   caption_style: null,
@@ -3109,6 +3233,22 @@ function roundMs(value: number | null): number | null {
   return value === null ? null : Math.round(value * 1000) / 1000;
 }
 
+function clipCountFrom(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < MIN_CLIP_COUNT ||
+    value > MAX_CLIP_COUNT
+  ) {
+    throw invalidRequest(
+      "clip_count",
+      `clip_count must be an integer from ${MIN_CLIP_COUNT} to ${MAX_CLIP_COUNT}`,
+    );
+  }
+  return value;
+}
+
 /** The job options a create request asks for, checked like the server (§ 3.1). */
 function jobOptionsFrom(request: CreateJobRequest): JobOptions {
   const start = optionalNumber(request.range_start_s, "range_start_s");
@@ -3124,6 +3264,7 @@ function jobOptionsFrom(request: CreateJobRequest): JobOptions {
         Object.keys(CLIP_LENGTHS_S),
         "clip_length",
       ) ?? "auto",
+    clip_count: clipCountFrom(request.clip_count),
     outputs: outputsFrom(request.outputs, "outputs"),
     layout: optionalEnum(request.layout, LAYOUTS, "layout"),
     caption_style: optionalEnum(
@@ -3166,13 +3307,14 @@ const CAPTION_OPTION_FIELDS: readonly (keyof CaptionOptions)[] = [
   "stroke_color",
   "highlight_color",
   "placement",
+  "placement_y",
 ];
 
 /**
  * Caption options checked and normalized like the server's (§ 6.6a, #302): `#RRGGBB` colours
- * upper-cased, a placement from `CAPTION_PLACEMENTS` (`bottom`, from before #353, is none), and
- * null when nothing is set. A bad value is `422 invalid_request` naming e.g.
- * `caption_options.text_color`.
+ * upper-cased, a placement from `CAPTION_PLACEMENTS` (`bottom`, from before #353, is none),
+ * `placement_y` a number from 0 to 1, and null when nothing is set. A bad value is `422
+ * invalid_request` naming e.g. `caption_options.text_color`.
  */
 export function captionOptionsFrom(
   value: unknown,
@@ -3202,6 +3344,22 @@ export function captionOptionsFrom(
     }
     return given.toUpperCase();
   };
+  const placementY = raw.placement_y;
+  let placementYValue: number | null = null;
+  if (placementY !== undefined && placementY !== null) {
+    if (
+      typeof placementY !== "number" ||
+      !Number.isFinite(placementY) ||
+      placementY < 0 ||
+      placementY > 1
+    ) {
+      throw invalidRequest(
+        `${field}.placement_y`,
+        `${field}.placement_y must be a number from 0 to 1`,
+      );
+    }
+    placementYValue = placementY;
+  }
   const options: CaptionOptions = {
     text_color: color("text_color"),
     stroke_color: color("stroke_color"),
@@ -3212,6 +3370,7 @@ export function captionOptionsFrom(
       CAPTION_PLACEMENTS,
       `${field}.placement`,
     ),
+    placement_y: placementYValue,
   };
   return CAPTION_OPTION_FIELDS.every((key) => options[key] === null)
     ? null
@@ -3409,7 +3568,7 @@ const LOOKUP_FAILURES: Readonly<
     error: {
       code: "twitch_credentials_missing",
       message:
-        "Twitch API credentials aren't configured on this server. Set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env to look up VODs.",
+        "Twitch API credentials aren't configured on this server. Add your Twitch keys in Settings, or set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env, to look up VODs.",
       details: { missing: ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"] },
     },
   },

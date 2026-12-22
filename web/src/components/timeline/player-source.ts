@@ -11,6 +11,9 @@
 //   saying why. Only then are they asked for (`wantsPreviews`).
 // - If nothing has been decided after `PLAYER_PENDING_TIMEOUT_MS`, it stops waiting (`gaveUp`)
 //   and says what it has; "Try again" starts over.
+// - A YouTube video (#376) only ever plays from the copy its analysis downloaded. While the
+//   server prepares that copy for playback the player keeps loading; if that takes longer than
+//   the wait above it says the video is taking long, and plays it as soon as it's ready.
 //
 // Mock data (the browser mock or a `--jobs mock` server) never loads Twitch: its VOD IDs are made
 // up, and tests must not load third-party scripts. Neither does sample mode (#347): its analyses
@@ -188,7 +191,12 @@ export function playerMode(inputs: PlayerInputs): PlayerMode {
     if (videoId) return { kind: "twitch", videoId };
     if (videoIdPending && !gaveUp) return { kind: "pending" };
   }
-  const shown = reason ?? TWITCH_REASONS.slow;
+  // A YouTube video's copy the server hasn't offered or refused yet is still being prepared
+  // (`use-preview-media.ts` keeps asking): slow, not unplayable.
+  const shown =
+    reason === null || (reason === TWITCH_REASONS.youtube && !previewsAnswered)
+      ? TWITCH_REASONS.slow
+      : reason;
   if (hasMoments) return { kind: "file", note: why(shown, true) };
   if (waitForPreviews) return { kind: "pending" };
   return { kind: "none", note: why(shown, false) };

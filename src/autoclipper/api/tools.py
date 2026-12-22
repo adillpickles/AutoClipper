@@ -16,6 +16,7 @@ from fastapi import APIRouter, Request, Response
 
 from autoclipper.api.origins import OriginCheck, origin_forbidden
 from autoclipper.config import Settings, get_settings
+from autoclipper.disk_space import InsufficientDiskSpaceError
 from autoclipper.schemas import (
     ApiError,
     ToolSetupItem,
@@ -111,6 +112,8 @@ def _default_install_one(
 def _api_error_for(tool: ToolSetupName, exc: Exception) -> ApiError:
     """Turn an installer exception into a path-free `ApiError` safe for HTTP responses."""
     label = _TOOL_LABELS[tool]
+    if isinstance(exc, InsufficientDiskSpaceError):
+        return ApiError(code="insufficient_disk_space", message=exc.message)
     if isinstance(exc, UnsupportedPlatformError):
         return ApiError(code="unsupported_platform", message=str(exc))
     if isinstance(exc, ChecksumMismatchError):
@@ -434,9 +437,10 @@ def create_tools_router(
 ) -> APIRouter:
     """Create the FastAPI router exposing ``GET`` and ``POST /api/v1/tools/setup``.
 
-    When ``allowed_origins`` is non-empty, ``POST /tools/setup`` rejects browser requests whose
-    ``Origin`` header is not in the allowlist (preventing unpreflighted cross-origin POSTs from
-    triggering downloads). Requests without an ``Origin`` header (CLI/local tools) are allowed.
+    ``POST /tools/setup`` rejects browser requests whose ``Origin`` header is not in the
+    allowlist (preventing unpreflighted cross-origin POSTs from triggering downloads), and an
+    empty allowlist rejects every present ``Origin``. Requests without an ``Origin`` header
+    (CLI/local tools) are allowed.
     """
     origins = OriginCheck(allowed_origins)
     router = APIRouter(prefix=prefix)

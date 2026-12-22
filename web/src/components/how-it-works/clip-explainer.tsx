@@ -82,6 +82,8 @@ function scoreLine(
     return `A random score: ${fixed(pick.rankScore)}.`;
   if (e.scoredFrom === "most_replayed")
     return `How often YouTube viewers replayed it: ${fixed(pick.rankScore)} (1 is the most replayed part).`;
+  if (e.scoredFrom === "no_signals")
+    return "No chat or audio was available; listed in stream order from viewer clips.";
   if (e.trainedModel)
     return `A trained model scored it ${fixed(math?.base ?? pick.rankScore)}.`;
   return `It scored ${fixed(pick.rankScore)}.`;
@@ -101,7 +103,12 @@ function ruleLines(pick: ClipPick, math: PieceMath | null): string[] {
   return lines;
 }
 
-function rankLine(rank: number): string {
+function rankLine(rank: number, scoredFrom: Explanation["scoredFrom"]): string {
+  if (scoredFrom === "no_signals") {
+    return rank === 1
+      ? "#1: first in stream order"
+      : `#${rank}: later in stream order`;
+  }
   if (rank === 1) return "#1: highest score";
   const higher = rank - 1;
   return `#${rank}: ${higher} scored higher`;
@@ -121,7 +128,7 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
     steps.push({
       key: "moment",
       title: `At ${formatTime(pick.startS)}`,
-      body: `${pickWhy(pick)}.`,
+      body: `${pickWhy(pick, e.scoredFrom)}.`,
     });
     steps.push({
       key: "score",
@@ -145,7 +152,7 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
   }
   steps.push({
     key: "rank",
-    title: rankLine(pick.rank),
+    title: rankLine(pick.rank, e.scoredFrom),
     body: <Ladder picks={e.picks} rank={pick.rank} />,
   });
   return steps;

@@ -7,10 +7,11 @@
 // welcome card after a beat: "Take the tour" starts it, "Maybe later" leaves a slim bar at the
 // top until they take it or close it. Settings → Help → "Restart the tour" starts it over. The
 // steps that ask the visitor to do something wait for it (Next stays off; Skip always works); once
-// done, the next card's skeleton shows at once and its text a moment later (the clip plays for
-// two seconds, still lit). While it runs, the pages it leads to replace the history entry, so
-// browser Back leaves the tour for where the visitor was before it. It works across the Grid,
-// List and Timeline views, suspends off its supported routes, and reconciles navigation on reload.
+// done, the card stays for a calm pause with a thin fill across its bottom (the clip plays for
+// two seconds, still lit) before the next step shows. While it runs, the pages it leads to
+// replace the history entry, so browser Back leaves the tour for where the visitor was before it.
+// It works across the Grid, List and Timeline views, suspends off its supported routes, and
+// reconciles navigation on reload.
 // A link to an analysis the sample doesn't have goes to the Library and offers the tour there.
 // Built on the generic `Walkthrough`.
 
@@ -53,16 +54,24 @@ import { SampleTourBanner, SampleWelcome } from "./sample-welcome";
 const RESULTS_PATH = /^\/jobs\/([^/]+)\/results\/?$/;
 const EDITOR_PATH = /^\/jobs\/([^/]+)\/results\/([^/]+)\/?$/;
 
+function safeDecode(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
 /** The job a results or editor URL is about, or null. */
 export function jobIdOf(pathname: string): string | null {
   const match = RESULTS_PATH.exec(pathname) ?? EDITOR_PATH.exec(pathname);
-  return match ? decodeURIComponent(match[1]) : null;
+  return match ? safeDecode(match[1]) : null;
 }
 
 /** The candidate in an editor URL, or null. */
 function editorCandidateOf(pathname: string): string | null {
   const match = EDITOR_PATH.exec(pathname);
-  return match ? decodeURIComponent(match[2]) : null;
+  return match ? safeDecode(match[2]) : null;
 }
 
 const clipOpen = (location: WalkthroughLocation) =>
@@ -623,7 +632,9 @@ export function SampleTour() {
       } else if (firstCheck && idx === STEP_INDEX.openFirst) {
         dispatch({ type: "goTo", index: STEP_INDEX.why });
       }
-    } else if (onEditor && idx < STEP_INDEX.captions) {
+    } else if (onEditor && idx < STEP_INDEX.openEditor) {
+      // From earlier steps (a reload or Back): jump ahead. From Open the editor itself, that
+      // step's page trigger moves on after the calm pause, so leave that pause to hold.
       dispatch({ type: "goTo", index: STEP_INDEX.captions });
     }
   }, [

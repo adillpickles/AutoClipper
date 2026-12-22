@@ -27,8 +27,9 @@ log = logging.getLogger(__name__)
 
 FILE_NAME: Final = "ai-helper.json"
 _VERSION: Final = 1
-# Printable ASCII without spaces: every provider key we know looks like this.
-KEY_PATTERN: Final = re.compile(r"^[\x21-\x7e]{8,512}$")
+# Printable ASCII without spaces: every provider key we know looks like this. ``\Z``, not ``$``,
+# which would also accept a trailing newline (a key that then breaks the Authorization header).
+KEY_PATTERN: Final = re.compile(r"^[\x21-\x7e]{8,512}\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +77,7 @@ def load(path: Path) -> SavedAiHelper:
     if not isinstance(provider, str) or provider not in PROVIDERS:
         provider = DEFAULT_PROVIDER
         enabled = False
-    api_key = SecretStr(key) if isinstance(key, str) and KEY_PATTERN.match(key) else None
+    api_key = SecretStr(key) if isinstance(key, str) and KEY_PATTERN.fullmatch(key) else None
     return SavedAiHelper(
         enabled=enabled and api_key is not None, provider=provider, api_key=api_key
     )
@@ -86,13 +87,18 @@ def save(path: Path, saved: SavedAiHelper) -> None:
     """Write the settings atomically (a temporary file renamed into place), owner-only on POSIX.
 
     Raises:
+        ValueError: The saved key isn't 8-512 printable ASCII characters with no spaces.
         OSError: The folder can't be written.
     """
+    api_key = saved.api_key.get_secret_value() if saved.api_key is not None else None
+    if api_key is not None and not KEY_PATTERN.fullmatch(api_key):
+        # The message never repeats the key.
+        raise ValueError("API key must be 8-512 printable ASCII characters with no spaces")
     body = {
         "version": _VERSION,
         "enabled": saved.enabled,
         "provider": saved.provider,
-        "api_key": saved.api_key.get_secret_value() if saved.api_key is not None else None,
+        "api_key": api_key,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".ai-helper-", suffix=".tmp", dir=path.parent)

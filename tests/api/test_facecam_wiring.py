@@ -345,6 +345,7 @@ def test_opening_the_results_of_a_job_with_caption_options_renders_nothing_again
         "stroke_color": None,
         "highlight_color": None,
         "placement": "top",
+        "placement_y": None,
     }
     # The automatic renders applied them (#313).
     assert {spec.caption_options for spec in renderer.specs} == {
@@ -416,6 +417,7 @@ def test_exports_saved_with_caption_options_before_they_rendered_render_again(
     assert again_styled["caption_options"] == {
         **{k: v.upper() for k, v in STYLED.items()},
         "placement": None,
+        "placement_y": None,
     }
     # Without options nothing changed, so the render is still reused.
     assert (status_plain, again_plain["export_id"]) == (200, old_plain["export_id"])

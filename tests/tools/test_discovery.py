@@ -363,12 +363,12 @@ def test_deno_version_reads_the_first_line(tmp_path: Path, monkeypatch: pytest.M
         return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    tool_discovery._deno_version.cache_clear()  # pyright: ignore[reportPrivateUsage]
+    tool_discovery.clear_runtime_cache()
     try:
         version = tool_discovery._deno_version(tmp_path / "deno")  # pyright: ignore[reportPrivateUsage]
         assert version == (2, 9, 8)
     finally:
-        tool_discovery._deno_version.cache_clear()  # pyright: ignore[reportPrivateUsage]
+        tool_discovery.clear_runtime_cache()
 
 
 def test_a_broken_deno_setting_counts_as_no_runtime(
@@ -395,8 +395,126 @@ def test_node_major_reads_the_version_line(tmp_path: Path, monkeypatch: pytest.M
         return subprocess.CompletedProcess(args, 0, stdout="v22.11.0\n", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    tool_discovery._node_major.cache_clear()  # pyright: ignore[reportPrivateUsage]
+    tool_discovery.clear_runtime_cache()
     try:
         assert tool_discovery._node_major(tmp_path / "node") == 22  # pyright: ignore[reportPrivateUsage]
     finally:
-        tool_discovery._node_major.cache_clear()  # pyright: ignore[reportPrivateUsage]
+        tool_discovery.clear_runtime_cache()
+
+
+def test_existing_path_that_is_not_a_regular_file_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = tmp_path / "fake-device"
+    candidate.write_bytes(b"data")
+    real_is_file = Path.is_file
+
+    def fake_is_file(self: Path) -> bool:
+        if self == candidate:
+            return False
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    with pytest.raises(ConfiguredToolError, match="is not a regular file") as excinfo:
+        resolve_tool("ffmpeg", explicit_path=candidate, platform="linux")
+    assert excinfo.value.safe_message == "AUTOCLIPPER_FFMPEG_PATH is not a regular file."
+
+
+def test_posix_executable_check_honors_os_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.tools import discovery as tool_discovery
+
+    candidate = tmp_path / "ffmpeg"
+    candidate.write_bytes(b"#!/bin/sh\nexit 0\n")
+    monkeypatch.setattr(tool_discovery.os, "access", lambda *_args: False)
+    with pytest.raises(ConfiguredToolError, match="not executable") as excinfo:
+        resolve_tool("ffmpeg", explicit_path=candidate, platform="linux")
+    assert excinfo.value.safe_message == "AUTOCLIPPER_FFMPEG_PATH is not executable."
+
+    monkeypatch.setattr(tool_discovery.os, "access", lambda *_args: True)
+    resolved = resolve_tool("ffmpeg", explicit_path=candidate, platform="linux")
+    assert resolved is not None
+    assert (resolved.name, resolved.path, resolved.source) == (
+        "ffmpeg",
+        candidate,
+        "config",
+    )
+
+
+@pytest.mark.parametrize("failure", ["oserror", "timeout"])
+def test_node_major_returns_none_when_the_probe_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    import subprocess
+
+    from autoclipper.tools import discovery as tool_discovery
+
+    def fake_run(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, 1)
+        raise OSError("cannot run")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tool_discovery.clear_runtime_cache()
+    try:
+        assert tool_discovery._node_major(tmp_path / "node") is None  # pyright: ignore[reportPrivateUsage]
+    finally:
+        tool_discovery.clear_runtime_cache()
+
+
+def test_node_major_returns_none_for_unexpected_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from autoclipper.tools import discovery as tool_discovery
+
+    def fake_run(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, stdout="not-a-version\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tool_discovery.clear_runtime_cache()
+    try:
+        assert tool_discovery._node_major(tmp_path / "node") is None  # pyright: ignore[reportPrivateUsage]
+    finally:
+        tool_discovery.clear_runtime_cache()
+
+
+@pytest.mark.parametrize("failure", ["oserror", "timeout"])
+def test_deno_version_returns_none_when_the_probe_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    import subprocess
+
+    from autoclipper.tools import discovery as tool_discovery
+
+    def fake_run(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, 1)
+        raise OSError("cannot run")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tool_discovery.clear_runtime_cache()
+    try:
+        assert tool_discovery._deno_version(tmp_path / "deno") is None  # pyright: ignore[reportPrivateUsage]
+    finally:
+        tool_discovery.clear_runtime_cache()
+
+
+def test_deno_version_returns_none_for_unexpected_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from autoclipper.tools import discovery as tool_discovery
+
+    def fake_run(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, stdout="node 22.11.0\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tool_discovery.clear_runtime_cache()
+    try:
+        assert tool_discovery._deno_version(tmp_path / "deno") is None  # pyright: ignore[reportPrivateUsage]
+    finally:
+        tool_discovery.clear_runtime_cache()

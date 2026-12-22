@@ -212,6 +212,43 @@ describe("HTTP API client", () => {
     });
   });
 
+  it("reads storage with GET and cleans up with POST /storage/cleanup", async () => {
+    const usage = {
+      groups: [
+        { id: "source_media", bytes: 10, deletable: true },
+        { id: "renders", bytes: 0, deletable: true },
+        { id: "working", bytes: 0, deletable: true },
+        { id: "kept", bytes: 0, deletable: false },
+        { id: "output_folder", bytes: 0, deletable: false },
+      ],
+      vods: [],
+      free_bytes: 100,
+      busy: false,
+    };
+    const cleaned = {
+      target: "working",
+      video_id: null,
+      freed_bytes: 0,
+      deleted_files: 0,
+      failed_files: 0,
+      usage,
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => jsonResponse(cleaned));
+    const client = createHttpClient("http://127.0.0.1:8000", fetchMock);
+
+    expect(await client.getStorage()).toEqual(cleaned);
+    expect(await client.cleanupStorage({ target: "working" })).toEqual(cleaned);
+
+    const [[getUrl, getInit], [postUrl, postInit]] = fetchMock.mock.calls;
+    expect(getUrl).toBe("http://127.0.0.1:8000/api/v1/storage");
+    expect(getInit?.method ?? "GET").toBe("GET");
+    expect(postUrl).toBe("http://127.0.0.1:8000/api/v1/storage/cleanup");
+    expect(postInit?.method).toBe("POST");
+    expect(JSON.parse(String(postInit?.body))).toEqual({ target: "working" });
+  });
+
   it("hits every GET endpoint with URL-encoded IDs", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

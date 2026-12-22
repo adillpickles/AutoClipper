@@ -524,3 +524,351 @@ def test_real_yamnet_model_scores_synthetic_clip(tmp_path: Path) -> None:
         val = frame[col][0]
         assert isinstance(val, float)
         assert 0.0 <= val <= 1.0
+
+
+# --- Coverage edge paths ---------------------------------------------------------------------
+
+
+class _FakeSession:
+    """Minimal ONNX session double for score_frames tests."""
+
+    def __init__(
+        self,
+        outputs: list[npt.NDArray[np.float32]] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.outputs = outputs
+        self.error = error
+        self.calls: list[tuple[list[str], dict[str, npt.NDArray[np.float32]]]] = []
+
+    def run(
+        self, output_names: list[str], inputs: dict[str, npt.NDArray[np.float32]]
+    ) -> list[npt.NDArray[np.float32]]:
+        self.calls.append((output_names, inputs))
+        if self.error is not None:
+            raise self.error
+        assert self.outputs is not None
+        return self.outputs
+
+
+class _Named:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class _FakeSessionOptions:
+    def __init__(self) -> None:
+        self.intra_op_num_threads = 0
+
+
+class _FakeInferenceSession:
+    def __init__(
+        self,
+        owner: "_FakeOrtModule",
+        path: str,
+        sess_options: _FakeSessionOptions,
+        providers: list[str],
+    ) -> None:
+        if owner.fail_load:
+            raise RuntimeError("bad onnx graph")
+        self.path = path
+        self.sess_options = sess_options
+        self.providers = providers
+        owner.sessions.append(self)
+
+    def get_inputs(self) -> list[_Named]:
+        return [_Named("audio")]
+
+    def get_outputs(self) -> list[_Named]:
+        return [_Named("scores")]
+
+
+class _FakeOrtModule:
+    def __init__(self, *, fail_load: bool = False) -> None:
+        self.fail_load = fail_load
+        self.imports = 0
+        self.sessions: list[_FakeInferenceSession] = []
+        self.SessionOptions = _FakeSessionOptions
+
+    def InferenceSession(
+        self,
+        path: str,
+        *,
+        sess_options: _FakeSessionOptions,
+        providers: list[str],
+    ) -> _FakeInferenceSession:
+        return _FakeInferenceSession(self, path, sess_options, providers)
+
+
+def _patch_onnxruntime(monkeypatch: pytest.MonkeyPatch, fake_ort: _FakeOrtModule) -> None:
+    real_import = importlib.import_module
+
+    def fake_import(name: str, package: str | None = None) -> object:
+        if name == "onnxruntime":
+            fake_ort.imports += 1
+            return fake_ort
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+
+
+def test_default_cache_dir_is_relative_without_artifacts_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert audio_events.default_cache_dir() == Path("artifacts/cache/audio_events")
+    explicit = tmp_path / "artifacts"
+    assert audio_events.default_cache_dir(explicit) == explicit / "cache" / "audio_events"
+
+
+def test_ensure_yamnet_model_wraps_http_errors_and_cleans_temp_file(tmp_path: Path) -> None:
+    def connect_error(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    cache = tmp_path / "cache"
+    with (
+        httpx.Client(transport=httpx.MockTransport(connect_error)) as client,
+        pytest.raises(AudioEventsError, match="failed to download YAMNet model"),
+    ):
+        ensure_yamnet_model(
+            cache,
+            url="https://example.test/yamnet.onnx",
+            expected_sha256="0" * 64,
+            client=client,
+        )
+    assert not (cache / YAMNET_MODEL_FILENAME).exists()
+    assert list(cache.glob("*.tmp")) == []
+
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(404)),
+        ) as client,
+        pytest.raises(AudioEventsError, match="failed to download YAMNet model"),
+    ):
+        ensure_yamnet_model(
+            cache,
+            url="https://example.test/yamnet.onnx",
+            expected_sha256="0" * 64,
+            client=client,
+        )
+    assert list(cache.glob("*.tmp")) == []
+
+
+def test_ensure_yamnet_model_owns_and_closes_default_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = b"fake-onnx-model-bytes"
+    digest = hashlib.sha256(payload).hexdigest()
+    real_client = httpx.Client
+    created: list[httpx.Client] = []
+    constructor_calls: list[tuple[bool, float]] = []
+
+    def fake_client(*, follow_redirects: bool, timeout: float) -> httpx.Client:
+        constructor_calls.append((follow_redirects, timeout))
+        client = real_client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=payload)),
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(audio_events.httpx, "Client", fake_client)
+    target = ensure_yamnet_model(
+        tmp_path / "cache",
+        url="https://example.test/yamnet.onnx",
+        expected_sha256=digest,
+        timeout_s=12.5,
+    )
+    assert target.read_bytes() == payload
+    assert constructor_calls == [(True, 12.5)]
+    assert len(created) == 1
+    assert created[0].is_closed
+
+
+def test_score_frames_validates_waveform_shape_and_wraps_session_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    detector = YamnetEventDetector(model_path=tmp_path / "unused.onnx")
+    with pytest.raises(ValueError, match="must be 1D"):
+        detector.score_frames(np.zeros((2, RATE), dtype=np.float32))
+
+    expected = np.zeros((2, YAMNET_NUM_CLASSES), dtype=np.float32)
+    expected[1, 13] = 0.5
+    session = _FakeSession(outputs=[expected])
+    monkeypatch.setattr(detector, "_load", lambda: session)
+    waveform = np.linspace(-0.5, 0.5, RATE, dtype=np.float32)
+
+    scores = detector.score_frames(waveform)
+
+    assert np.array_equal(scores, expected)
+    assert session.calls[0][0] == ["output_0"]
+    assert list(session.calls[0][1]) == ["waveform"]
+    assert np.array_equal(session.calls[0][1]["waveform"], waveform)
+
+    failing = _FakeSession(error=RuntimeError("ort exploded"))
+    monkeypatch.setattr(detector, "_load", lambda: failing)
+    with pytest.raises(AudioEventsError, match="YAMNet inference failed: ort exploded"):
+        detector.score_frames(waveform)
+
+    for bad in (np.zeros((2, 10), dtype=np.float32), np.zeros((2,), dtype=np.float32)):
+        bad_session = _FakeSession(outputs=[bad])
+        monkeypatch.setattr(detector, "_load", lambda s=bad_session: s)
+        with pytest.raises(AudioEventsError, match="unexpected YAMNet output shape"):
+            detector.score_frames(waveform)
+
+
+def test_yamnet_load_uses_model_path_threads_and_caches_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    weights = tmp_path / "yamnet.onnx"
+    weights.write_bytes(b"fake")
+    fake_ort = _FakeOrtModule()
+    _patch_onnxruntime(monkeypatch, fake_ort)
+
+    detector = YamnetEventDetector(model_path=weights, intra_op_num_threads=2)
+    loaded = detector._load()
+
+    assert isinstance(loaded, _FakeInferenceSession)
+    assert detector._load() is loaded
+    assert fake_ort.imports == 1
+    assert detector._input_name == "audio"
+    assert detector._output_name == "scores"
+    assert len(fake_ort.sessions) == 1
+    assert loaded.path == str(weights)
+    assert loaded.providers == ["CPUExecutionProvider"]
+    assert loaded.sess_options.intra_op_num_threads == 2
+
+    default_detector = YamnetEventDetector(model_path=weights)
+    default_detector._load()
+    assert fake_ort.imports == 2
+    assert fake_ort.sessions[1].sess_options.intra_op_num_threads == 0
+
+
+def test_yamnet_load_rejects_missing_model_and_wraps_load_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_ort = _FakeOrtModule()
+    _patch_onnxruntime(monkeypatch, fake_ort)
+
+    with pytest.raises(AudioEventsError, match="model file not found"):
+        YamnetEventDetector(model_path=tmp_path / "missing.onnx")._load()
+
+    weights = tmp_path / "yamnet.onnx"
+    weights.write_bytes(b"fake")
+    fake_ort.fail_load = True
+    with pytest.raises(AudioEventsError, match="failed to load YAMNet ONNX model"):
+        YamnetEventDetector(model_path=weights)._load()
+
+
+def test_yamnet_load_resolves_model_from_cache_when_no_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    weights = tmp_path / "yamnet.onnx"
+    weights.write_bytes(b"fake")
+    requested: list[Path] = []
+
+    def fake_ensure(cache_dir: Path) -> Path:
+        requested.append(cache_dir)
+        return weights
+
+    monkeypatch.setattr(audio_events, "ensure_yamnet_model", fake_ensure)
+    fake_ort = _FakeOrtModule()
+    _patch_onnxruntime(monkeypatch, fake_ort)
+
+    explicit = tmp_path / "custom-cache"
+    loaded = YamnetEventDetector(cache_dir=explicit)._load()
+    assert isinstance(loaded, _FakeInferenceSession)
+    assert requested == [explicit]
+
+    monkeypatch.chdir(tmp_path)
+    default_loaded = YamnetEventDetector()._load()
+    assert isinstance(default_loaded, _FakeInferenceSession)
+    assert requested[-1] == Path("artifacts/cache/audio_events")
+    assert len(fake_ort.sessions) == 2
+
+
+def test_extract_validates_window_column_types_and_timestamps(tmp_path: Path) -> None:
+    wav = write_wav(tmp_path / "v.wav", np.full(10 * RATE, 0.3, dtype=np.float32))
+    base = make_windows("v", 10.0)
+    detector = FakeDetector()
+
+    bad_id = pl.DataFrame(
+        {
+            "window_id": [0],
+            "video_id": ["v"],
+            "index": [0],
+            "start_s": [0.0],
+            "end_s": [10.0],
+            "is_muted": [False],
+        }
+    )
+    with pytest.raises(ValueError, match="'window_id' must be String, got Int64"):
+        compute_audio_event_features(bad_id, wav, detector=detector)
+
+    with pytest.raises(ValueError, match="missing columns: end_s"):
+        compute_audio_event_features(base.drop("end_s"), wav, detector=detector)
+
+    null_end = base.with_columns(pl.lit(None, dtype=pl.Float64).alias("end_s"))
+    with pytest.raises(ValueError, match="nulls in: end_s"):
+        compute_audio_event_features(null_end, wav, detector=detector)
+
+    negative = base.with_columns(pl.lit(-0.5).alias("start_s"))
+    with pytest.raises(ValueError, match="must be >= 0"):
+        compute_audio_event_features(negative, wav, detector=detector)
+    assert detector.calls == []
+
+
+def test_select_top_windows_validates_windows_and_scores_frame_inputs() -> None:
+    windows = make_windows("v", 20.0)
+
+    with pytest.raises(ValueError, match="missing columns: start_s"):
+        select_top_windows(pl.DataFrame({"window_id": ["v:0"]}), [1.0], top_k=1)
+
+    null_start = windows.with_columns(pl.lit(None, dtype=pl.Float64).alias("start_s"))
+    with pytest.raises(ValueError, match="nulls in window_id or start_s"):
+        select_top_windows(null_start, [1.0, 2.0], top_k=1)
+
+    duplicate = windows.with_columns(pl.lit("v:0").alias("window_id"))
+    with pytest.raises(ValueError, match="more than once"):
+        select_top_windows(duplicate, [1.0, 2.0], top_k=1)
+
+    int_ids = pl.DataFrame({"window_id": [0, 1], "start_s": [0.0, 10.0]})
+    with pytest.raises(ValueError, match="'window_id' must be String"):
+        select_top_windows(int_ids, [1.0, 2.0], top_k=1)
+
+    str_starts = pl.DataFrame({"window_id": ["v:0", "v:1"], "start_s": ["0.0", "10.0"]})
+    with pytest.raises(ValueError, match="'start_s' must be numeric"):
+        select_top_windows(str_starts, [1.0, 2.0], top_k=1)
+
+    with pytest.raises(ValueError, match="scores DataFrame is missing columns: score"):
+        select_top_windows(windows, pl.DataFrame({"window_id": ["v:0"]}), top_k=1)
+
+    null_score = pl.DataFrame(
+        {"window_id": ["v:0"], "score": [None]},
+        schema={"window_id": pl.String, "score": pl.Float64},
+    )
+    with pytest.raises(ValueError, match="nulls in window_id or score"):
+        select_top_windows(windows, null_score, top_k=1)
+
+    int_score_ids = pl.DataFrame({"window_id": [0], "score": [1.0]})
+    with pytest.raises(ValueError, match="'window_id' must be String"):
+        select_top_windows(windows, int_score_ids, top_k=1)
+
+    duplicate_scores = pl.DataFrame({"window_id": ["v:0", "v:0"], "score": [1.0, 2.0]})
+    with pytest.raises(ValueError, match="more than once"):
+        select_top_windows(windows, duplicate_scores, top_k=1)
+
+    with pytest.raises(ValueError, match="scores must be numeric"):
+        select_top_windows(windows, pl.Series("score", ["high", "low"]), top_k=1)
+
+
+def test_select_top_windows_returns_empty_for_empty_windows_and_scores() -> None:
+    assert select_top_windows(make_windows("v", 2.0), [], top_k=1) == []
+
+
+def test_truncated_wav_raises_audio_format_error(tmp_path: Path) -> None:
+    wav = write_wav(tmp_path / "cut.wav", np.full(10 * RATE, 0.3, dtype=np.float32))
+    wav.write_bytes(wav.read_bytes()[: 44 + 2 * RATE])
+    with pytest.raises(AudioFormatError, match="ended early"):
+        compute_audio_event_features(make_windows("v", 10.0), wav, detector=FakeDetector())

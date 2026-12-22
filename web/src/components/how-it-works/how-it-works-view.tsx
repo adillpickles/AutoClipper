@@ -127,7 +127,10 @@ export function HowItWorksView() {
 
   const [jobsLoad, setJobsLoad] = useState<JobsLoad>({ kind: "loading" });
   const [loadingMore, setLoadingMore] = useState(false);
-  const [pickedJobId, setPickedJobId] = useState<string | null>(null);
+  const [picked, setPicked] = useState<{
+    jobId: string;
+    from: string | null;
+  } | null>(null);
   const [resultLoad, setResultLoad] = useState<ResultLoad | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -152,6 +155,11 @@ export function HowItWorksView() {
   }, [attempt]);
 
   const jobs = jobsLoad.kind === "ready" ? jobsLoad.jobs : [];
+  const pickedJobId =
+    picked &&
+    (picked.from === requestedJobId || picked.jobId === requestedJobId)
+      ? picked.jobId
+      : null;
   const selectedJobId =
     pickedJobId ?? requestedJobId ?? jobs[0]?.job_id ?? null;
 
@@ -192,7 +200,7 @@ export function HowItWorksView() {
   }
 
   function selectJob(jobId: string) {
-    setPickedJobId(jobId);
+    setPicked({ jobId, from: requestedJobId });
     router.replace(`/how-it-works?job=${encodeURIComponent(jobId)}`, {
       scroll: false,
     });
@@ -260,7 +268,9 @@ export function HowItWorksView() {
           id="hiw-example"
           className="text-title font-semibold text-ink-primary"
         >
-          See it on a real stream
+          {explanation?.scoredFrom === "most_replayed"
+            ? "See it on a real video"
+            : "See it on a real stream"}
         </h2>
 
         {waitingForJobs && <Skeleton className="h-96 w-full rounded-large" />}

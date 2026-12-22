@@ -92,7 +92,7 @@ describe("RunningState", () => {
       "Chat The chat replay, done",
       "Audio Downloading the stream's audio 42%, in progress",
       "Analyze Chat and audio, every few seconds, not started",
-      "Render Your top 10 clips, not started",
+      "Render Your top 5 clips, not started",
     ]);
     const current = screen
       .getAllByRole("listitem")
@@ -450,7 +450,7 @@ describe("RunningState", () => {
       exports: [render_("running"), render_("queued")],
     };
     render(<RunningState job={running("ranking")} summary={summary} />);
-    expect(steps()[4]).toBe("Render Your top 10 clips, not started");
+    expect(steps()[4]).toBe("Render Your top 5 clips, not started");
   });
 });
 

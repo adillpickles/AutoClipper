@@ -960,6 +960,23 @@ def test_public_result_keeps_whether_the_number_is_a_model_rating() -> None:
     es.assert_public(rated, "rated")
 
 
+def test_public_options_and_result_carry_clip_count_when_present() -> None:
+    assert es.public_options({"clip_count": 12, "clip_length": "auto"}) == {
+        "clip_count": 12,
+        "clip_length": "auto",
+    }
+    assert es.public_options({"clip_count": None, "clip_length": "auto"}) == {
+        "clip_count": None,
+        "clip_length": "auto",
+    }
+    fixture_path = es.REPO_ROOT / "tests" / "fixtures" / "result-example-360.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    assert "clip_count" not in es.public_result(fixture, keep=["c001"], warnings=[])
+    counted = es.public_result({**fixture, "clip_count": 5}, keep=["c001"], warnings=[])
+    assert counted["clip_count"] == 5
+    es.assert_public(counted, "counted")
+
+
 def test_public_result_keeps_what_each_window_score_is_made_from() -> None:
     """#360's score trace (base scores, rules, chat and loudness) ships; unknown keys don't."""
     fixture_path = es.REPO_ROOT / "tests" / "fixtures" / "result-example-360.json"

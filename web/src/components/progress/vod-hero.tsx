@@ -17,7 +17,7 @@ import { FilmIcon, PlayIcon } from "@/components/ui/icons";
 import { MediaChip } from "@/components/ui/media-tile";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { JobSummary } from "@/lib/api/types";
-import { isYouTubeVideoId, watchPage } from "@/lib/api/vod";
+import { isYouTubeVideoId, videoFallbackTitle, watchPage } from "@/lib/api/vod";
 import { formatTime } from "@/lib/format";
 import { libraryUrl, YOUTUBE_CHANNEL_PREFIX } from "@/lib/library";
 
@@ -179,7 +179,7 @@ function VodHeading({
   summary: HeroSummary;
   range: string | null;
 }) {
-  const title = summary?.title || `VOD ${videoId}`;
+  const title = summary?.title || videoFallbackTitle(videoId);
   const channel = summary?.broadcaster_display_name ?? null;
   // The library narrows to a channel by its login or broadcaster ID (`?channel=`); a YouTube
   // channel by its `yt:` key, so it never matches a Twitch login (#376).

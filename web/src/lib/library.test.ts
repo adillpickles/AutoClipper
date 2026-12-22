@@ -131,6 +131,20 @@ describe("titles and links", () => {
     expect(jobDisplayTitle(job({ title: " " }))).toBe("VOD 9000000001");
   });
 
+  it("names an untitled YouTube video without its yt- prefix", () => {
+    expect(
+      jobDisplayTitle(
+        job({ title: null, video_path: null, video_id: "yt-AbCdEfGhIjK" }),
+      ),
+    ).toBe("YouTube video AbCdEfGhIjK");
+  });
+
+  it("falls back to the VOD ID for an untitled Twitch job", () => {
+    expect(
+      jobDisplayTitle(job({ title: null, video_path: null, video_id: "123" })),
+    ).toBe("VOD 123");
+  });
+
   it("opens every job on its job page: results, progress or the error", () => {
     expect(jobHref(job())).toBe("/jobs/job_1/results");
     expect(jobHref(job({ result_available: false }))).toBe(

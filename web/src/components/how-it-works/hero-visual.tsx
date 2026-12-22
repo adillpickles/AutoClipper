@@ -75,7 +75,7 @@ function useHeroData(explanation: Explanation | null) {
       const peaks: HeroPeak[] = explanation.picks.map((p) => ({
         rank: p.rank,
         x: xOf(p.peakS, span),
-        label: `${pickWhy(p)} → clip ${p.rank}`,
+        label: `${pickWhy(p, explanation.scoredFrom)} → clip ${p.rank}`,
         time: formatTime(p.startS),
         fromViewers: p.fromViewers,
       }));
@@ -137,8 +137,12 @@ export function HeroVisual({
   // After the intro, hover changes shouldn't wait for the intro's delays.
   const [settled, setSettled] = useState(false);
   const { ref: chartRef, width } = useElementWidth<HTMLDivElement>();
+  const clampX = (raw: number) =>
+    width > MARKER_PX
+      ? Math.min(Math.max(raw, MARKER_PX / 2), width - MARKER_PX / 2)
+      : raw;
   const rows = markerRows(
-    peaks.map((p) => (p.x / 1000) * width),
+    peaks.map((p) => clampX((p.x / 1000) * width)),
     MARKER_PX + 2,
   );
   const rowCount = rows.length > 0 ? Math.max(...rows) + 1 : 1;
@@ -146,7 +150,7 @@ export function HeroVisual({
   const stripPx = MARKER_TOP_PX + (rowCount - 1) * MARKER_PX + 12;
   const drawnMarkers: DrawnMarker[] = peaks.map((p, i) => ({
     rank: p.rank,
-    xPx: (p.x / 1000) * width,
+    xPx: clampX((p.x / 1000) * width),
     yPx: MARKER_TOP_PX + rows[i] * MARKER_PX + MARKER_PX / 2,
   }));
 
@@ -303,7 +307,8 @@ export function HeroVisual({
           className="relative flex-1 ease-out"
           style={{
             minHeight: HERO_PLOT_MIN_PX,
-            clipPath: revealed ? "inset(0 0 0 0)" : "inset(0 100% 0 0)",
+            clipPath:
+              revealed || reduced ? "inset(0 0 0 0)" : "inset(0 100% 0 0)",
             transition: transition ?? `clip-path ${LINE_MS}ms`,
           }}
           data-testid="hero-plot"
@@ -343,9 +348,9 @@ export function HeroVisual({
               aria-hidden="true"
               className="pointer-events-none absolute bottom-0 flex -translate-x-1/2 flex-col items-center"
               style={{
-                left: `${p.x / 10}%`,
+                left: `clamp(${MARKER_PX / 2}px, ${p.x / 10}%, calc(100% - ${MARKER_PX / 2}px))`,
                 top: MARKER_TOP_PX + rows[i] * MARKER_PX,
-                opacity: revealed ? 1 : 0,
+                opacity: revealed || reduced ? 1 : 0,
                 transition: transition ?? `opacity 300ms ${delay(i)}ms`,
               }}
             >
@@ -411,8 +416,8 @@ export function HeroVisual({
                 key={p.rank}
                 className="flex"
                 style={{
-                  opacity: revealed ? 1 : 0,
-                  transform: revealed ? "none" : "translateY(8px)",
+                  opacity: revealed || reduced ? 1 : 0,
+                  transform: revealed || reduced ? "none" : "translateY(8px)",
                   transition: reduced
                     ? "none"
                     : `opacity ${settled ? 150 : 350}ms ${settled ? 0 : delay(i) + 120}ms, transform ${settled ? 150 : 350}ms ${settled ? 0 : delay(i) + 120}ms`,

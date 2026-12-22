@@ -1,6 +1,6 @@
 /** A VOD position in seconds as `m:ss` or `h:mm:ss`. */
 export function formatTime(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
+  const total = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
@@ -18,7 +18,8 @@ export function parseTime(text: string): number | null {
   if (!/^\d+(?::\d{1,2}){0,2}(?:\.\d+)?$/.test(value)) return null;
   const parts = value.split(":").map(Number);
   if (parts.slice(1).some((part) => part >= 60)) return null;
-  return parts.reduce((total, part) => total * 60 + part, 0);
+  const total = parts.reduce((sum, part) => sum * 60 + part, 0);
+  return Number.isFinite(total) ? total : null;
 }
 
 const UTC_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
@@ -78,7 +79,7 @@ export function formatDateTime(iso: string): string {
 
 /** A stretch of time in words: "45 s", "20 min", "1 h 5 min". */
 export function formatSpan(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
+  const total = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds)) : 0;
   if (total < 60) return `${total} s`;
   const minutes = Math.round(total / 60);
   if (minutes < 60) return `${minutes} min`;
@@ -100,8 +101,12 @@ export function analysisRange(
     | undefined,
   vodDurationS: number | null | undefined,
 ): string | null {
-  const start = range?.range_start_s ?? null;
-  const end = range?.range_end_s ?? null;
+  const start = Number.isFinite(range?.range_start_s)
+    ? (range?.range_start_s ?? null)
+    : null;
+  const end = Number.isFinite(range?.range_end_s)
+    ? (range?.range_end_s ?? null)
+    : null;
   if (start === null && end === null) return null;
   const length = vodDurationS && vodDurationS > 0 ? vodDurationS : null;
   const clamp = (seconds: number) =>
@@ -145,32 +150,40 @@ export function localFileName(path: string | null): string | null {
   const trimmed = path.trim();
   if (!trimmed) return null;
   const parts = trimmed.split(/[\\/]+/).filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : trimmed;
+  return parts.length > 0 ? parts[parts.length - 1] : null;
 }
 
 /** Format a Twitch view count compactly (e.g. `4,820 views` or `12.4K views`). */
 export function formatViewCount(views: number): string {
   if (!Number.isFinite(views) || views < 0) return "0 views";
-  if (views >= 1_000_000) {
+  if (views >= 999_950) {
     return `${(views / 1_000_000).toFixed(1).replace(/\.0$/, "")}M views`;
   }
   if (views >= 10_000) {
     return `${(views / 1_000).toFixed(1).replace(/\.0$/, "")}K views`;
   }
-  return `${Math.floor(views).toLocaleString("en-US")} ${views === 1 ? "view" : "views"}`;
+  const whole = Math.floor(views);
+  return `${whole.toLocaleString("en-US")} ${whole === 1 ? "view" : "views"}`;
 }
 
 /** Format a byte count compactly for upload progress and file summaries. */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024) {
+    const rounded = Math.round(bytes);
+    return rounded < 1024 ? `${rounded} B` : "1 KB";
+  }
   const units = ["KB", "MB", "GB", "TB"] as const;
   let value = bytes / 1024;
   let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
+  const decimalsFor = (v: number) => (v >= 100 ? 0 : v >= 10 ? 1 : 2);
+  while (
+    unitIndex < units.length - 1 &&
+    Number(value.toFixed(decimalsFor(value))) >= 1024
+  ) {
     value /= 1024;
     unitIndex += 1;
   }
-  const decimals = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  const decimals = decimalsFor(value);
   return `${Number(value.toFixed(decimals))} ${units[unitIndex]}`;
 }

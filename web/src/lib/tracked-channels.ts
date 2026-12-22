@@ -227,7 +227,7 @@ export function parseTrackedChannels(raw: string | null): TrackedChannel[] {
 /** The tracked channels in the order they were added (a stable array between changes). */
 export function readTrackedChannels(): readonly TrackedChannel[] {
   const store = storage();
-  if (!store) return EMPTY;
+  if (!store) return cachedChannels;
   let raw: string | null;
   try {
     raw = store.getItem(TRACKED_CHANNELS_KEY);
@@ -250,7 +250,13 @@ function write(channels: readonly TrackedChannel[]): void {
       if (raw === null) store.removeItem(TRACKED_CHANNELS_KEY);
       else store.setItem(TRACKED_CHANNELS_KEY, raw);
     } catch {
-      // Private browsing or a full quota: keep the list for this page only.
+      // Private browsing or a full quota: keep the list for this page only. Remember what the
+      // storage really holds so the next read keeps using the in-memory list.
+      try {
+        cachedRaw = store.getItem(TRACKED_CHANNELS_KEY);
+      } catch {
+        cachedRaw = undefined;
+      }
     }
   }
   for (const listener of listeners) listener();
@@ -276,7 +282,10 @@ export function trackChannel(
     ...channels,
     {
       login,
-      display_name: channel.display_name || login,
+      display_name:
+        (typeof channel.display_name === "string"
+          ? channel.display_name.trim()
+          : "") || login,
       profile_image_url: channel.profile_image_url,
       added_at: now.toISOString(),
       seen_vod_ids: null,
@@ -304,7 +313,10 @@ export function updateChannelInfo(
   const index = channels.findIndex((entry) => entry.login === login);
   if (index < 0) return;
   const current = channels[index];
-  const displayName = channel.display_name || current.display_name;
+  const displayName =
+    (typeof channel.display_name === "string"
+      ? channel.display_name.trim()
+      : "") || current.display_name;
   if (
     current.display_name === displayName &&
     current.profile_image_url === channel.profile_image_url

@@ -51,7 +51,7 @@ high = the VOD's highest window score
 display_score = round( clamp( 100 × (score − low) / (high − low), 0, 100 ) )
 ```
 
-`score` is the candidate's model score (the 5 seeds' mean log-odds, [modeling plan](modeling-plan.md)). The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b, and the result leaves `display_score_is_model_rating` out.
+When the user analyzed only a range, both ends come from the range's windows, so 100 is the strongest moment of that range. `score` is the candidate's model score (the 5 seeds' mean log-odds, [modeling plan](modeling-plan.md)). The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b, and the result leaves `display_score_is_model_rating` out.
 
 **Why this mapping.** Measured on `lightgbm_5seed`'s 200 top-10 picks from the 20 validation VODs, and on the demo VOD ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md#the-0100-number-display-decided-after-the-run-nothing-above-depends-on-it)):
 
@@ -109,7 +109,7 @@ When no signal at all is available, the candidate has no `display_score` (omitte
 
 ## 4a. YouTube videos (#376)
 
-A YouTube video has no chat replay or viewer clips: its Chat and Viewer clips grades are always unavailable ("YouTube videos have no chat replay here…", "YouTube videos have no viewer clips…") and left out of the score. When it was ranked by YouTube's "Most replayed" curve, it gets a fourth grade, **Most replayed** (`grades.most_replayed`):
+A YouTube video has no viewer clips: its Viewer clips grade is always unavailable ("YouTube videos have no viewer clips.") and left out of the score. Its Chat grade is graded when a live-stream replay's chat replay arrived, with the same rules as a Twitch VOD; when it didn't, the grade is unavailable ("YouTube videos have no chat replay here.", or "The chat replay couldn't be downloaded, so the score leaves chat out" when the fetch failed). When it was ranked by YouTube's "Most replayed" curve, it gets a fourth grade, **Most replayed** (`grades.most_replayed`):
 
 | Letter | Points | The curve's highest value over the moment (0–1, opening capped) | Note says |
 |---|---|---|---|
@@ -118,7 +118,9 @@ A YouTube video has no chat replay or viewer clips: its Chat and Viewer clips gr
 | C | 40–59 | 0.4 to 0.6 | Replayed about as often as the rest of the video |
 | D | 0–39 | below 0.4 | Replayed less than most of the video |
 
-Points are the value × 100, and Most replayed weighs 0.45 in the display score, like chat: it is the audience's own reaction, the YouTube counterpart of a chat spike. A moment the curve doesn't reach has no letter ("YouTube's Most replayed curve doesn't cover this part"). The reason leads with the replay level when it grades B or better ("One of the most replayed parts of the video, and the audio got really loud"), and the title says "Most replayed moment" (A) or "Often replayed moment" (B). Without the curve the moments are ranked and graded on audio alone. The web app shows Most replayed and Audio for a YouTube video, and not the two empty grades.
+Points are the value × 100, and Most replayed weighs 0.45 in the display score, like chat: it is the audience's own reaction, the YouTube counterpart of a chat spike. A moment the curve doesn't reach has no letter ("YouTube's Most replayed curve doesn't cover this part"). The reason leads with the replay level when it grades B or better ("One of the most replayed parts of the video, and the audio got really loud"), and the title says "Most replayed moment" (A) or "Often replayed moment" (B). The web app shows Most replayed, Chat (when graded) and Audio for a YouTube video, and not the empty Viewer clips grade.
+
+With a "Most replayed" curve, the curve ranks the video even when chat arrived; chat still feeds the Chat grade, explanations, the timeline and the AI helper, and the display score weights every available family (chat 0.45, audio 0.30, Most replayed 0.45). Without a curve, a YouTube video with chat is ranked by `chat_loudness` plus the ranking rules (not the app's model, which was trained on Twitch chat and isn't measured on YouTube yet), and grades Chat and Audio; without chat it is ranked and graded on audio alone (`loudness`, with `most_replayed_missing`). Whether chat, the curve or the rules rank YouTube replays best is not measured on YouTube yet; the ranking is unchanged until it is.
 
 ## 5. Title, sentence and details agree
 

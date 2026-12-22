@@ -9,7 +9,6 @@ Every managed tool is resolved in the same precedence order:
 3. ``PATH`` (via `shutil.which`).
 """
 
-import functools
 import logging
 import os
 import re
@@ -274,37 +273,61 @@ class JsRuntime:
     source: ToolSource
 
 
-@functools.lru_cache(maxsize=8)
-def _node_major(path: Path) -> int | None:
-    """Return the major version of the ``node`` executable at ``path``, or None if unknown."""
+_VERSION_TIMEOUT_S: Final = 10.0
+
+# `--version` output by (path, size, modification time): a runtime replaced in place (setup-tools
+# installs a newer Deno over the old one) is asked again, and a check that failed (a slow first
+# start timing out) is never kept, so the next lookup tries again instead of reporting "no
+# runtime" until the app restarts.
+_VERSION_OUTPUT: dict[tuple[str, int, int], str] = {}
+_VERSION_OUTPUT_MAX: Final = 16
+
+
+def clear_runtime_cache() -> None:
+    """Forget the runtimes' saved ``--version`` output (tests)."""
+    _VERSION_OUTPUT.clear()
+
+
+def _version_output(path: Path) -> str | None:
+    """What ``<path> --version`` printed, or None when it couldn't run."""
+    try:
+        stat = path.stat()
+    except OSError:
+        key = None  # asked, but not kept: nothing says when it changes
+    else:
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+    saved = None if key is None else _VERSION_OUTPUT.get(key)
+    if saved is not None:
+        return saved
     try:
         completed = subprocess.run(
             [str(path), "--version"],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=_VERSION_TIMEOUT_S,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    match = _NODE_VERSION.match(completed.stdout.strip())
+    if completed.returncode != 0:
+        return None
+    output = (completed.stdout or "").strip()
+    if key is not None:
+        if len(_VERSION_OUTPUT) >= _VERSION_OUTPUT_MAX:
+            _VERSION_OUTPUT.clear()
+        _VERSION_OUTPUT[key] = output
+    return output
+
+
+def _node_major(path: Path) -> int | None:
+    """Return the major version of the ``node`` executable at ``path``, or None if unknown."""
+    match = _NODE_VERSION.match(_version_output(path) or "")
     return int(match.group(1)) if match else None
 
 
-@functools.lru_cache(maxsize=8)
 def _deno_version(path: Path) -> tuple[int, int, int] | None:
     """Return the version of the ``deno`` executable at ``path``, or None if unknown."""
-    try:
-        completed = subprocess.run(
-            [str(path), "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    match = _DENO_VERSION.match(completed.stdout.strip())
+    match = _DENO_VERSION.match(_version_output(path) or "")
     if match is None:
         return None
     major, minor, patch = (int(part) for part in match.groups())

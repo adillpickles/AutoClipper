@@ -226,3 +226,125 @@ def test_desktop_session_auth_guards_saving_keys(tmp_path: Path) -> None:
     assert response.json()["error"]["code"] == "desktop_session_required"
     assert checker.seen == []
     assert not (tmp_path / ".env").exists()
+
+
+@pytest.mark.parametrize("client_id", ["   ", "\t"])
+def test_whitespace_only_keys_are_refused_before_twitch(tmp_path: Path, client_id: str) -> None:
+    checker = _Checker()
+    with _client(tmp_path, _store(tmp_path, checker)) as client:
+        response = client.put(URL, json={"client_id": client_id, "client_secret": SECRET})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "twitch_keys_rejected"
+    assert response.json()["error"]["details"] == {"reason": "format"}
+    assert checker.seen == []
+    assert not (tmp_path / ".env").exists()
+
+
+def test_secrets_are_never_logged_or_echoed_across_error_paths(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from autoclipper.ingest.twitch_api import TwitchRateLimitError, TwitchResponseError
+
+    overlong_secret = SECRET + "z" * 200
+    cases: list[tuple[dict[str, object], Exception | None, int]] = [
+        ({"client_id": CLIENT_ID, "client_secret": SECRET}, None, 200),
+        (
+            {"client_id": CLIENT_ID, "client_secret": SECRET},
+            TwitchAuthError(f"bad {CLIENT_ID} {SECRET}", status_code=403),
+            422,
+        ),
+        (
+            {"client_id": CLIENT_ID, "client_secret": SECRET},
+            TwitchRateLimitError(f"limit {CLIENT_ID} {SECRET}", status_code=429),
+            502,
+        ),
+        (
+            {"client_id": CLIENT_ID, "client_secret": SECRET},
+            TwitchResponseError(f"shape {CLIENT_ID} {SECRET}"),
+            502,
+        ),
+        ({"client_id": CLIENT_ID, "client_secret": overlong_secret}, None, 422),
+        ({"client_id": f"{CLIENT_ID}=x", "client_secret": SECRET}, None, 422),
+    ]
+    with caplog.at_level("DEBUG"):
+        for payload, err, expected_status in cases:
+            caplog.clear()
+            env_dir = tmp_path / f"case-{expected_status}-{len(str(payload))}"
+            env_dir.mkdir(exist_ok=True)
+            store = _store(env_dir, _Checker(err))
+            with _client(env_dir, store) as client:
+                response = client.put(URL, json=payload)
+            assert response.status_code == expected_status
+            for needle in (CLIENT_ID, SECRET, overlong_secret):
+                assert needle not in response.text
+                assert needle not in caplog.text
+
+
+def test_second_save_replaces_keys_and_keeps_other_lines(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_bytes(
+        b"# personal\r\n\r\n  export TWITCH_CLIENT_ID=old1\r\n"
+        b"AUTOCLIPPER_LOG_LEVEL=debug\r\ntwitch_client_id=stale2\r\n"
+    )
+    checker = _Checker()
+    store = _store(tmp_path, checker)
+    new_id, new_secret = "freshid999", "freshsecret888"
+    with _client(tmp_path, store) as client:
+        first = client.put(URL, json={"client_id": CLIENT_ID, "client_secret": SECRET})
+        second = client.put(URL, json={"client_id": new_id, "client_secret": new_secret})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert env_file.read_bytes() == (
+        b"# personal\r\n\r\n"
+        + f"  export TWITCH_CLIENT_ID={new_id}\r\n".encode()
+        + b"AUTOCLIPPER_LOG_LEVEL=debug\r\n"
+        + f"TWITCH_CLIENT_SECRET={new_secret}\n".encode()
+    )
+    creds = store.credentials()
+    assert creds.client_id.get_secret_value() == new_id
+    assert creds.client_secret.get_secret_value() == new_secret
+
+
+def test_concurrent_saves_never_mix_id_and_secret_pairs(tmp_path: Path) -> None:
+    import threading
+
+    store = _store(tmp_path, _Checker())
+    mismatches: list[tuple[str, str]] = []
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def writer(worker: int) -> None:
+        try:
+            for step in range(25):
+                tag = f"w{worker}s{step:02d}"
+                store.save(f"id{tag}", f"sec{tag}")
+        except BaseException as exc:
+            errors.append(exc)
+
+    def reader() -> None:
+        while not stop.is_set():
+            settings = store.settings()
+            if settings.twitch_client_id is not None and settings.twitch_client_secret is not None:
+                cid = settings.twitch_client_id.get_secret_value()
+                csec = settings.twitch_client_secret.get_secret_value()
+                if cid.removeprefix("id") != csec.removeprefix("sec"):
+                    mismatches.append((cid, csec))
+
+    watcher = threading.Thread(target=reader)
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)]
+    watcher.start()
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    stop.set()
+    watcher.join()
+
+    assert errors == []
+    assert mismatches == []
+    final = store.credentials()
+    saved_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert f"TWITCH_CLIENT_ID={final.client_id.get_secret_value()}\n" in saved_text
+    assert f"TWITCH_CLIENT_SECRET={final.client_secret.get_secret_value()}\n" in saved_text

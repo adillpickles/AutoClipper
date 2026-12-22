@@ -36,6 +36,7 @@ const STORED = {
   stroke_color: "#000000",
   highlight_color: "#FFD700",
   placement: null,
+  placement_y: null,
 };
 const CLIP = {
   candidate_id: "c001",
@@ -81,6 +82,9 @@ describe("mock caption options", () => {
       [{ stroke_color: "#12345" }, "caption_options.stroke_color"],
       [{ highlight_color: "#GGGGGG" }, "caption_options.highlight_color"],
       [{ placement: "middle" }, "caption_options.placement"],
+      [{ placement_y: -0.1 }, "caption_options.placement_y"],
+      [{ placement_y: 1.1 }, "caption_options.placement_y"],
+      [{ placement_y: "0.5" }, "caption_options.placement_y"],
       [{ font: "serif" }, "caption_options.font"],
     ];
     for (const [options, field] of cases) {
@@ -114,9 +118,45 @@ describe("mock caption options", () => {
       ...STORED,
       placement: "top",
     });
+    expect(captionOptionsFrom({ placement_y: 0.42 }, "x")).toEqual({
+      ...STORED,
+      text_color: null,
+      stroke_color: null,
+      highlight_color: null,
+      placement_y: 0.42,
+    });
     expect(captionOptionsFrom({}, "x")).toBeNull();
     expect(captionOptionsFrom({ text_color: null }, "x")).toBeNull();
+    expect(captionOptionsFrom({ placement_y: null }, "x")).toBeNull();
     expect(captionOptionsFrom(null, "x")).toBeNull();
+  });
+
+  it("keeps a dragged caption height on a render and reuses only the same one", async () => {
+    const job = await finishedJob();
+    const body = {
+      job_id: job.job_id,
+      captions: true,
+      caption_options: { placement_y: 0.25 },
+    };
+    const first = await client.createHighlights(body);
+    const same = await client.createHighlights({
+      ...body,
+      caption_options: { placement_y: 0.25 },
+    });
+    const moved = await client.createHighlights({
+      ...body,
+      caption_options: { placement_y: 0.75 },
+    });
+    expect(first.highlights.caption_options).toEqual({
+      ...STORED,
+      text_color: null,
+      stroke_color: null,
+      highlight_color: null,
+      placement_y: 0.25,
+    });
+    expect(same.created).toBe(false);
+    expect(same.highlights.highlights_id).toBe(first.highlights.highlights_id);
+    expect(moved.created).toBe(true);
   });
 
   it("reads the Bottom placement (before #353) as the style's own, like the server", () => {

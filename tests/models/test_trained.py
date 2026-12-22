@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 from pathlib import Path
 
 import numpy as np
@@ -218,6 +219,29 @@ def test_bad_inputs_are_scorer_errors(name: str) -> None:
 def test_bad_parameters_are_scorer_errors(name: str, params: dict[str, object]) -> None:
     with pytest.raises(ScorerError, match="bad parameters"):
         make_scorer(name, **params)
+
+
+def test_parameters_reject_integers_too_large_for_a_float(tmp_path: Path) -> None:
+    huge = 10**400
+    with pytest.raises(ValueError, match="must be a number"):
+        LogisticRegressionScorer(c=huge)
+    with pytest.raises(ScorerError, match="bad parameters"):
+        make_scorer("logreg", c=huge)
+    run = tmp_path / "huge-param"
+    run.mkdir()
+    (run / "scorer.json").write_text(
+        json.dumps({"kind": "trained_model", "name": "logreg", "params": {"c": huge}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ScorerError, match="bad parameters"):
+        load_scorer(run)
+
+
+def test_trained_scorer_load_reports_bad_params_as_scorer_error(tmp_path: Path) -> None:
+    with pytest.raises(ScorerError, match="can't load saved logreg"):
+        LogisticRegressionScorer.load(tmp_path, {"c": math.inf})
+    with pytest.raises(ScorerError, match="can't load saved logreg"):
+        LogisticRegressionScorer.load(tmp_path, {"unknown": 1})
 
 
 def test_logistic_regression_warns_when_it_does_not_converge(

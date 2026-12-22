@@ -214,6 +214,11 @@ namespace AutoClipper.Launcher
         private bool _inErrorState;
         private Action _onRepair;
 
+        protected override bool ShowWithoutActivation
+        {
+            get { return LauncherLogic.Quiet || base.ShowWithoutActivation; }
+        }
+
         public SetupForm(string heading, string initialStatus, Icon appIcon, Action onCancel)
         {
             _onCancel = onCancel;
@@ -222,6 +227,12 @@ namespace AutoClipper.Launcher
             MaximizeBox = false;
             MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
+            if (LauncherLogic.Quiet)
+            {
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                Location = new Point(-32000, -32000);
+            }
             ClientSize = new Size(460, 180);
             BackColor = Theme.Background;
             ForeColor = Theme.Ink;
@@ -465,7 +476,7 @@ namespace AutoClipper.Launcher
 
         public void BringToFrontSafe()
         {
-            if (IsDisposed)
+            if (LauncherLogic.Quiet || IsDisposed)
             {
                 return;
             }
@@ -531,12 +542,23 @@ namespace AutoClipper.Launcher
         /// <summary>The server ("backend" or "web") that stopped while this window was open, if any.</summary>
         public string FailedServer { get { return _failedServer; } }
 
+        protected override bool ShowWithoutActivation
+        {
+            get { return LauncherLogic.Quiet || base.ShowWithoutActivation; }
+        }
+
         public FallbackControlForm(Action openBrowser, Icon appIcon, Func<string> failedServer)
         {
             Text = "AutoClipper";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
+            if (LauncherLogic.Quiet)
+            {
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                Location = new Point(-32000, -32000);
+            }
             ClientSize = new Size(420, 172);
             BackColor = Color.FromArgb(14, 14, 16);
             ForeColor = Color.FromArgb(244, 244, 245);
@@ -601,7 +623,7 @@ namespace AutoClipper.Launcher
 
         public void BringToFrontSafe()
         {
-            if (IsDisposed)
+            if (LauncherLogic.Quiet || IsDisposed)
             {
                 return;
             }

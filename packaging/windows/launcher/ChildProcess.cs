@@ -46,7 +46,8 @@ namespace AutoClipper.Launcher
             string workingDir,
             IDictionary<string, string> envOverrides,
             NativeMethods.ChildProcessJob job,
-            Action<string> onLine)
+            Action<string> onLine,
+            bool isolatePython = false)
         {
             StringBuilder commandLine = new StringBuilder(LauncherLogic.QuoteArg(exe));
             if (!string.IsNullOrEmpty(arguments))
@@ -132,7 +133,7 @@ namespace AutoClipper.Launcher
                     flags |= NativeMethods.EXTENDED_STARTUPINFO_PRESENT | NativeMethods.CREATE_NO_WINDOW;
                 }
 
-                envBlock = BuildEnvironmentBlock(envOverrides);
+                envBlock = BuildEnvironmentBlock(envOverrides, isolatePython);
                 if (!NativeMethods.CreateProcessW(
                     null,
                     commandLine,
@@ -227,7 +228,7 @@ namespace AutoClipper.Launcher
             _reader.Start();
         }
 
-        public static IntPtr BuildEnvironmentBlock(IDictionary<string, string> overrides)
+        public static IntPtr BuildEnvironmentBlock(IDictionary<string, string> overrides, bool isolatePython = false)
         {
             SortedDictionary<string, string> env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
@@ -235,6 +236,10 @@ namespace AutoClipper.Launcher
                 string key = entry.Key as string;
                 if (!string.IsNullOrEmpty(key) && key.IndexOf('=') < 0)
                 {
+                    if (isolatePython && LauncherLogic.IsUserPythonEnvironmentVariable(key))
+                    {
+                        continue;
+                    }
                     env[key] = entry.Value as string ?? string.Empty;
                 }
             }

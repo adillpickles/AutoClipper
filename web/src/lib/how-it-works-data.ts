@@ -7,7 +7,7 @@
 // against its `metrics.json`; to show another run, change the rows here and the test together.
 //
 // The final held-out test (exp-009, #49) keeps its numbers private, so the page states its
-// outcome in words only (`HELD_OUT_LINE`).
+// outcome in words only (in `under-the-hood.tsx`, `data-testid="held-out"`).
 
 export interface Estimate {
   /** Fraction, as saved in `metrics.json`. */

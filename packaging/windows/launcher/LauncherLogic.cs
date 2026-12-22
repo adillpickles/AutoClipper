@@ -1184,6 +1184,28 @@ namespace AutoClipper.Launcher
         /// <summary>Set to <c>browser</c> to skip AutoClipper's own window (for testing the fallback).</summary>
         public const string WindowSettingVariable = "AUTOCLIPPER_WINDOW";
 
+        /// <summary>
+        /// For automated tests only: windows open off-screen, without a taskbar button and
+        /// without taking focus.
+        /// </summary>
+        public const string QuietVariable = "AUTOCLIPPER_LAUNCHER_QUIET";
+
+        /// <summary>Whether <paramref name="value"/> is <c>1</c> or <c>true</c> (trimmed, case-insensitive).</summary>
+        public static bool QuietUi(string value)
+        {
+            string text = (value ?? string.Empty).Trim();
+            return text == "1" || string.Equals(text, "true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// For automated tests only: windows open off-screen, without a taskbar button and
+        /// without taking focus.
+        /// </summary>
+        public static bool Quiet
+        {
+            get { return QuietUi(Environment.GetEnvironmentVariable(QuietVariable)); }
+        }
+
         /// <summary>The WebView2 user data folder (and saved window position) inside the data folder.</summary>
         public const string AppWindowFolderName = "app-window";
 
@@ -1677,6 +1699,44 @@ namespace AutoClipper.Launcher
         {
             string handoffUrl = new Uri(handoffPath, UriKind.Absolute).AbsoluteUri;
             return new ProcessStartInfo(browserExe, QuoteArg(handoffUrl)) { UseShellExecute = false };
+        }
+
+        /// <summary>
+        /// Variables a user's Python installation (Anaconda, another venv, a source checkout) may
+        /// set that would point AutoClipper's bundled Python or uv at the wrong libraries.
+        /// </summary>
+        public static readonly string[] UserPythonEnvironmentVariables =
+        {
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONSTARTUP",
+            "PYTHONSAFEPATH",
+            "VIRTUAL_ENV",
+            "CONDA_PREFIX",
+        };
+
+        /// <summary>
+        /// Whether an inherited variable is dropped from the launcher's Python and uv children.
+        /// Every UV_* setting is dropped too: the launcher passes the uv settings it needs itself.
+        /// </summary>
+        public static bool IsUserPythonEnvironmentVariable(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                return false;
+            }
+            if (name.StartsWith("UV_", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            for (int i = 0; i < UserPythonEnvironmentVariables.Length; i++)
+            {
+                if (string.Equals(name, UserPythonEnvironmentVariables[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public static string QuoteArg(string arg)

@@ -23,7 +23,7 @@ Opening `index.html` directly also works, but some browsers block the font over 
 | Path | What it is |
 | --- | --- |
 | `index.html` | The page, including the Open Graph tags and the inline "ranked moments" chart |
-| `config.js` | The two outside URLs (the hosted sample app and the Windows installer) and the clip loops; see [Links](#links) |
+| `config.js` | The three outside URLs (the hosted sample app, the Windows installer and the repository) and the clip loops; see [Links](#links) |
 | `styles.css` | Styles; tokens copied from `web/src/app/globals.css` |
 | `main.js` | Applies `config.js` to the links, the hero's rotating phrase, the scroll motion, the clip loops, the Try it yourself walkthrough loop and the demo video's play-when-visible (the page works without it) |
 | `assets/shot-*.webp` | App screenshots from a 1440×900 window at 2× (`shot-results-crop.webp` is the phone crop of the hero; `shot-try.webp` is the sample app with its tour on the "Why it was picked" step, the poster of **Try it yourself**) |
@@ -51,6 +51,7 @@ Every outside URL lives in [`config.js`](config.js):
 
 - `sampleApp`: the hosted sample app. Every "Try it" / "Try the sample" link opens `<sampleApp>/?tour=1`, which starts the sample's tour on its first stream (no job IDs in the link). "See the math on a real stream" (How it works) opens `<sampleApp>/how-it-works` (`data-link="math"`).
 - `download`: the Windows installer, `releases/latest/download/AutoClipper-Setup.exe`. "Download", "Get AutoClipper" and "Download for Windows" start the download, so a published release with that asset must exist before the page goes live.
+- `repo`: the GitHub repository. The header GitHub icon and footer "Source on GitHub" open it; "Releases" and "All releases" open `<repo>/releases` (`data-link="releases"`), "run it from source" opens `<repo>#getting-started` (`data-link="source"`), and "Windows guide" opens `<repo>/blob/main/docs/user/windows-app.md` (`data-link="guide"`).
 - `loops`: the three clip tiles, in page order, as paths inside the sample app (`sample/media/<job_id>/<candidate>.mp4`) and the seconds to loop. No video goes into git.
 
 `main.js` applies these to every link marked `data-link`. The same URLs sit in those links' `href`s for visitors without JavaScript. `uv run pytest tests/test_site.py` finds every call to action by section and name and fails if one lost its marker or its `href` drifted from `config.js`. [`site.yml`](../.github/workflows/site.yml) runs it, and a syntax check of the two scripts, on every pull request that touches `site/`.

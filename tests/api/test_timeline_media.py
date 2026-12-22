@@ -31,6 +31,8 @@ from autoclipper.ffmpeg import (
     CommandResult,
     FFmpegCommand,
     FFmpegError,
+    FFmpegOutputError,
+    Runner,
     ffmpeg_command,
     run_command,
     run_subprocess,
@@ -697,3 +699,480 @@ def test_a_sprite_of_a_missing_video_raises(tmp_path: Path) -> None:
     sprites = TimelineFilmstrips(FilmstripCache(tmp_path / "cache"), _Registry())
     with pytest.raises(FileNotFoundError):
         sprites.get(tmp_path / "gone.mp4", 0.0, 8.0, 2, 36)
+
+
+# --- Coverage: saved files, fake filmstrips and ffprobe parsing --------------------------------
+
+
+@pytest.mark.parametrize("window_s", [0.0, -1.0, math.nan])
+def test_chat_rate_rejects_an_invalid_window(tmp_path: Path, window_s: float) -> None:
+    with pytest.raises(ValueError, match="window_s"):
+        chat_rate(tmp_path / "chat.parquet", 0.0, 10.0, 1.0, window_s=window_s)
+
+
+@pytest.mark.parametrize("duration_s", [0.0, -5.0, math.inf])
+def test_chat_rate_rejects_an_invalid_duration(tmp_path: Path, duration_s: float) -> None:
+    with pytest.raises(ValueError, match="duration_s"):
+        chat_rate(tmp_path / "chat.parquet", 0.0, 10.0, 1.0, duration_s=duration_s)
+
+
+def test_lanes_leaves_out_an_unreadable_chat_table(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    chat = tmp_path / "interim" / "chat"
+    chat.mkdir(parents=True)
+    (chat / "123.parquet").write_bytes(b"not a parquet file")
+
+    peaks, rates = lanes(tmp_path, "123", 0.0, 10.0, 1.0, duration_s=10.0)
+
+    assert (peaks, rates) == (None, None)
+    assert any("timeline chat failed" in record.getMessage() for record in caplog.records)
+
+
+def test_build_lock_is_shared_while_held(tmp_path: Path) -> None:
+    path = tmp_path / "fs_x.jpg"
+    first = timeline_media._build_lock(path)
+    second = timeline_media._build_lock(path)
+    assert first is second
+
+
+def test_lookup_needs_the_sprite_image_too(tmp_path: Path) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"media")
+    cache = FilmstripCache(tmp_path / "cache")
+    request = cache.request(video, 0.0, 4.0, 2, 36)
+    sprite = cache.sprite_path(request)
+    cache.directory.mkdir()
+    sprite.with_suffix(".json").write_text(
+        json.dumps(
+            {
+                "frame_times_s": [1.0, 3.0],
+                "tile_width": 64,
+                "tile_height": 36,
+                "sampling": "decoded",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert cache.lookup(request) is None
+
+    sprite.write_bytes(b"image")
+    found = cache.lookup(request)
+    assert found is not None
+    assert found.frame_times_s == (1.0, 3.0)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{}",
+        "[]",
+        json.dumps(
+            {
+                "frame_times_s": ["not a number"],
+                "tile_width": 64,
+                "tile_height": 36,
+                "sampling": "decoded",
+            }
+        ),
+    ],
+)
+def test_lookup_rejects_malformed_sidecars(tmp_path: Path, content: str) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"media")
+    cache = FilmstripCache(tmp_path / "cache")
+    request = cache.request(video, 0.0, 4.0, 2, 36)
+    cache.directory.mkdir()
+    sprite = cache.sprite_path(request)
+    sprite.write_bytes(b"image")
+    sprite.with_suffix(".json").write_text(content, encoding="utf-8")
+
+    assert cache.lookup(request) is None
+
+
+def test_a_failed_sidecar_write_removes_the_part_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"media")
+    cache = FilmstripCache(tmp_path / "cache")
+    request = cache.request(video, 0.0, 4.0, 2, 36)
+
+    def fake_render(
+        request: timeline_media.FilmstripRequest, sprite: Path, *, runner: object
+    ) -> timeline_media.Filmstrip:
+        del request, runner
+        sprite.write_bytes(b"image")
+        return timeline_media.Filmstrip(
+            path=sprite,
+            frame_times_s=(1.0, 3.0),
+            tile_width=64,
+            tile_height=36,
+            sampling="decoded",
+        )
+
+    def fail_replace(source: Path, target: Path) -> None:
+        del source, target
+        raise OSError("disk full")
+
+    monkeypatch.setattr(timeline_media, "_render_filmstrip", fake_render)
+    monkeypatch.setattr(timeline_media, "replace_with_retry", fail_replace)
+
+    with pytest.raises(OSError, match="disk full"):
+        cache.build(request)
+    assert sorted(p.name for p in cache.directory.iterdir()) == [cache.sprite_path(request).name]
+
+
+def test_prune_ignores_a_cache_directory_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = FilmstripCache(tmp_path / "cache")
+
+    class BrokenDirectory:
+        def glob(self, pattern: str) -> list[Path]:
+            del pattern
+            raise OSError("no access")
+
+    monkeypatch.setattr(cache, "directory", BrokenDirectory())
+    assert cache._prune(keep=tmp_path / "keep.jpg") is None
+
+
+def test_prune_never_removes_the_sprite_it_keeps(tmp_path: Path) -> None:
+    cache = FilmstripCache(tmp_path / "cache", max_files=1)
+    cache.directory.mkdir()
+    old = cache.directory / "fs_old.jpg"
+    new = cache.directory / "fs_new.jpg"
+    old.write_bytes(b"old")
+    new.write_bytes(b"new")
+    os.utime(old, ns=(0, 1_000_000_000))
+    os.utime(new, ns=(0, 2_000_000_000))
+
+    cache._prune(keep=old)
+
+    assert old.is_file()
+
+
+def test_building_or_failing_an_unknown_sprite_is_a_no_op(tmp_path: Path) -> None:
+    cache = FilmstripCache(tmp_path / "cache")
+    sprites = TimelineFilmstrips(cache, _Registry())
+
+    sprites.build("missing")
+    sprites.fail("missing")
+
+    assert sprites.source("missing") is None
+    assert not cache.directory.exists()
+
+
+def test_tracked_filmstrips_drop_the_oldest_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    cache = FilmstripCache(tmp_path / "cache")
+    sprites = TimelineFilmstrips(cache, _Registry())
+    monkeypatch.setattr(timeline_media, "MAX_TRACKED_FILMSTRIPS", 2)
+    built = timeline_media.Filmstrip(
+        path=video,
+        frame_times_s=(1.0,),
+        tile_width=16,
+        tile_height=16,
+        sampling="decoded",
+    )
+
+    def lookup(request: timeline_media.FilmstripRequest) -> timeline_media.Filmstrip | None:
+        return None if request.frames == 2 else built
+
+    monkeypatch.setattr(cache, "lookup", lookup)
+    preparing, preparing_key = sprites.get(video, 0.0, 4.0, 2, 36)
+    first_ready, first_no_key = sprites.get(video, 0.0, 4.0, 3, 36)
+    second_ready, second_no_key = sprites.get(video, 0.0, 4.0, 4, 36)
+
+    assert preparing.status == "preparing"
+    assert preparing_key is not None
+    assert first_ready.status == "ready"
+    assert first_no_key is None
+    assert second_ready.status == "ready"
+    assert second_no_key is None
+    first_key = cache.request(video, 0.0, 4.0, 3, 36).key
+    second_key = cache.request(video, 0.0, 4.0, 4, 36).key
+    assert set(sprites._states) == {first_key, second_key}
+    assert sprites.source(preparing_key) is None  # its queued build is skipped
+
+
+def test_a_rebuild_after_the_video_changes_does_not_drop_a_newer_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    cache = FilmstripCache(tmp_path / "cache")
+    sprites = TimelineFilmstrips(cache, _Registry())
+    _, key = sprites.get(video, 0.0, 4.0, 2, 36)
+    assert key is not None
+    queued = key
+    identity = timeline_media._file_identity(video)
+
+    def racing_identity(path: Path) -> tuple[str, int, int]:
+        del path
+        sprites.fail(queued)
+        return (identity[0], identity[1], identity[2] + 1)
+
+    monkeypatch.setattr(timeline_media, "_file_identity", racing_identity)
+
+    sprites.build(queued)
+
+    assert sprites.source(queued) is None
+    assert sprites._states[queued].status == "failed"
+
+
+def test_a_finished_build_leaves_a_state_replaced_while_it_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    cache = FilmstripCache(tmp_path / "cache")
+    sprites = TimelineFilmstrips(cache, _Registry())
+    _, key = sprites.get(video, 0.0, 4.0, 2, 36)
+    assert key is not None
+    queued = key
+    built = timeline_media.Filmstrip(
+        path=video,
+        frame_times_s=(1.0, 3.0),
+        tile_width=64,
+        tile_height=36,
+        sampling="decoded",
+    )
+
+    def racing_build(request: timeline_media.FilmstripRequest) -> timeline_media.Filmstrip:
+        del request
+        sprites.fail(queued)
+        return built
+
+    monkeypatch.setattr(cache, "build", racing_build)
+
+    sprites.build(queued)
+
+    assert sprites.source(queued) is None
+    assert sprites._states[queued].status == "failed"
+
+
+def valid_video_probe(
+    *,
+    width: object = 64,
+    height: object = 36,
+    aspect: object = "1:1",
+    start_time: object = "0.0",
+) -> bytes:
+    payload: dict[str, object] = {
+        "format": {"start_time": start_time},
+        "streams": [{"width": width, "height": height, "sample_aspect_ratio": aspect}],
+    }
+    return json.dumps(payload).encode("utf-8")
+
+
+class FakeFilmstripRunner:
+    """Plays ffprobe and FFmpeg for filmstrip tests without either binary."""
+
+    def __init__(
+        self,
+        *,
+        probe_stdout: bytes,
+        packet_stdout: bytes = b"",
+        sprite: bytes | None = b"\xff\xd8\xff\xd9",
+    ) -> None:
+        self.probe_stdout = probe_stdout
+        self.packet_stdout = packet_stdout
+        self.sprite = sprite
+        self.commands: list[FFmpegCommand] = []
+
+    def __call__(self, command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del timeout_s
+        self.commands.append(command)
+        if command.program == "ffmpeg":
+            if self.sprite is not None:
+                Path(command.args[-1]).write_bytes(self.sprite)
+            return CommandResult(0)
+        entries = command.args[command.args.index("-show_entries") + 1]
+        if entries.startswith("format=start_time"):
+            return CommandResult(0, stdout=self.probe_stdout)
+        assert entries == "packet=pts_time,flags"
+        return CommandResult(0, stdout=self.packet_stdout)
+
+
+def probe_runner(stdout: bytes, commands: list[FFmpegCommand] | None = None) -> Runner:
+    def run(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del timeout_s
+        assert command.program == "ffprobe"
+        if commands is not None:
+            commands.append(command)
+        return CommandResult(0, stdout=stdout)
+
+    return run
+
+
+def test_decoded_filmstrip_without_timed_packets_reports_slot_centres(tmp_path: Path) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    runner = FakeFilmstripRunner(
+        probe_stdout=valid_video_probe(),
+        packet_stdout=b"N/A,K__\n",
+    )
+
+    strip = filmstrip(video, 0.0, 4.0, 2, 36, cache_dir=tmp_path / "cache", runner=runner)
+
+    assert (strip.sampling, strip.frame_times_s) == ("decoded", (1.0, 3.0))
+    assert (strip.tile_width, strip.tile_height) == (64, 36)
+    assert strip.path.read_bytes() == b"\xff\xd8\xff\xd9"
+
+
+@pytest.mark.parametrize("sprite", [None, b""])
+def test_a_filmstrip_run_without_an_image_fails_and_leaves_no_partial(
+    tmp_path: Path, sprite: bytes | None
+) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    runner = FakeFilmstripRunner(probe_stdout=valid_video_probe(), sprite=sprite)
+    cache_dir = tmp_path / "cache"
+
+    with pytest.raises(FFmpegOutputError, match="FFmpeg wrote no filmstrip image"):
+        filmstrip(video, 0.0, 4.0, 2, 36, cache_dir=cache_dir, runner=runner)
+
+    assert list(cache_dir.iterdir()) == []
+
+
+def test_probe_video_requires_an_existing_file(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="video file not found"):
+        timeline_media._probe_video(tmp_path / "gone.mp4", runner=None)
+
+
+@pytest.mark.parametrize("stdout", [b"not json", b"[]"])
+def test_probe_video_rejects_unusable_ffprobe_json(tmp_path: Path, stdout: bytes) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    with pytest.raises(FFmpegOutputError, match="unexpected ffprobe output"):
+        timeline_media._probe_video(video, runner=probe_runner(stdout))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"streams": []},
+        {"streams": "bad"},
+        {"streams": [1]},
+    ],
+)
+def test_probe_video_rejects_output_without_a_video_stream(
+    tmp_path: Path, payload: dict[str, object]
+) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    stdout = json.dumps(payload).encode("utf-8")
+    with pytest.raises(FFmpegOutputError, match="has no video stream"):
+        timeline_media._probe_video(video, runner=probe_runner(stdout))
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        {"width": "64", "height": 36},
+        {"width": 64, "height": "36"},
+        {"width": 0, "height": 36},
+        {"width": 64, "height": -1},
+        {"height": 36},
+    ],
+)
+def test_probe_video_rejects_output_without_a_video_size(
+    tmp_path: Path, stream: dict[str, object]
+) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    stdout = json.dumps({"streams": [stream]}).encode("utf-8")
+    with pytest.raises(FFmpegOutputError, match="no video size"):
+        timeline_media._probe_video(video, runner=probe_runner(stdout))
+
+
+@pytest.mark.parametrize(
+    ("format_info", "expected_start"),
+    [
+        ({"start_time": "1.5"}, 1.5),
+        ({"start_time": "N/A"}, 0.0),
+        (None, 0.0),
+    ],
+)
+def test_probe_video_reads_start_time_width_height_and_aspect(
+    tmp_path: Path, format_info: dict[str, object] | None, expected_start: float
+) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    payload: dict[str, object] = {
+        "streams": [{"width": 320, "height": 180, "sample_aspect_ratio": "4:3"}]
+    }
+    if format_info is not None:
+        payload["format"] = format_info
+    stdout = json.dumps(payload).encode("utf-8")
+
+    info = timeline_media._probe_video(video, runner=probe_runner(stdout))
+
+    assert info.container_start_s == expected_start
+    assert (info.width, info.height) == (320, 180)
+    assert info.sample_aspect == pytest.approx(4 / 3)
+
+
+def test_packet_times_skips_undated_and_discarded_packets(tmp_path: Path) -> None:
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    commands: list[FFmpegCommand] = []
+    stdout = b"2.000000,K__\n3.000000,__\nN/A,K__\n4.000000,_D_\n5.000000,D__\n"
+
+    frames, keyframes = timeline_media._packet_times(
+        video,
+        1.0,
+        0.5,
+        4.0,
+        runner=probe_runner(stdout, commands),
+    )
+
+    assert frames == [1.0, 2.0, 4.0]
+    assert keyframes == [1.0]
+    interval = commands[0].args[commands[0].args.index("-read_intervals") + 1]
+    assert interval == "1.500000%6.000000"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None),
+        ("N/A", None),
+        ([], None),
+        ("abc", None),
+        ("", None),
+        ("12.5", 12.5),
+        (3, 3.0),
+        ("inf", None),
+        ("nan", None),
+    ],
+)
+def test_seconds_reads_ffprobe_times(value: object, expected: float | None) -> None:
+    assert timeline_media._seconds(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, 1.0),
+        (4.0, 1.0),
+        ("4:3", 4 / 3),
+        ("1:1", 1.0),
+        ("0:1", 1.0),
+        ("-1:1", 1.0),
+        ("N/A", 1.0),
+        ("abc:def", 1.0),
+        ("4", 1.0),
+        ("1:0", 1.0),
+        ("inf:1", 1.0),
+        ("nan:1", 1.0),
+    ],
+)
+def test_aspect_ratio_falls_back_to_one_when_unusable(value: object, expected: float) -> None:
+    assert timeline_media._aspect(value) == pytest.approx(expected)

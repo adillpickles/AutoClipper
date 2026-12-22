@@ -3,8 +3,9 @@
 // red. The current step's activity carries `data-testid="job-step"`.
 
 import { useState } from "react";
+import type { ComponentType } from "react";
 
-import { CheckIcon, CloseIcon } from "@/components/ui/icons";
+import { CheckIcon, CloseIcon, type IconProps } from "@/components/ui/icons";
 import type { AnalysisWarning } from "@/lib/api/types";
 
 import { MOTION } from "./motion";
@@ -15,10 +16,17 @@ import {
   stepPercent,
   STEPS,
   stepWarning,
-  type StepInfo,
   type StepKey,
   type StepStatus,
 } from "./steps";
+
+export interface ProgressStep {
+  key: string;
+  label: string;
+  /** What the step covers, shown while it isn't the current one. */
+  about: string;
+  icon: ComponentType<IconProps>;
+}
 
 export interface StepListProps {
   statuses: readonly StepStatus[];
@@ -27,26 +35,49 @@ export interface StepListProps {
   /** The measured share of the current step, 0–1, or null. */
   fraction: number | null;
   /** Degradations found so far; a finished step they belong to says so. */
-  warnings: readonly AnalysisWarning[];
+  warnings?: readonly AnalysisWarning[];
   /** Overrides of what a step covers (the Render step follows the job's outputs). */
-  about?: Partial<Record<StepKey, string>>;
+  about?: Partial<Record<string, string>>;
+  /** Whether the job analyzes a YouTube video (for step warning wording). */
+  youtube?: boolean;
   animated: boolean;
+  /** The steps to draw; the analysis's five steps by default. */
+  steps?: readonly ProgressStep[];
+  /** Accessible name of the list (`Analysis steps` by default). */
+  label?: string;
+  /** Draw the current step's own bar and percentage (on unless a view shows one bar). */
+  showBar?: boolean;
+  showPercent?: boolean;
+  /** `data-testid` of the current step's description (`job-step` by default). */
+  currentTestId?: string;
 }
+
+const DEFAULT_STEPS: readonly ProgressStep[] = STEPS.map((step) => ({
+  ...step,
+  icon: STEP_ICONS[step.key],
+}));
 
 const STATUS_WORD: Record<StepStatus, string> = {
   done: "done",
   current: "in progress",
   failed: "failed",
   upcoming: "not started",
+  skipped: "skipped",
 };
 
 export function StepList({
   statuses,
   activity,
   fraction,
-  warnings,
+  warnings = [],
   about,
+  youtube = false,
   animated,
+  steps = DEFAULT_STEPS,
+  label = "Analysis steps",
+  showBar = true,
+  showPercent = true,
+  currentTestId = "job-step",
 }: StepListProps) {
   const currentIndex = statuses.indexOf("current");
   const shownPercent = useNeverBack(
@@ -54,11 +85,13 @@ export function StepList({
     currentIndex >= 0 && fraction !== null ? stepPercent(fraction) : null,
   );
   return (
-    <ol role="list" aria-label="Analysis steps" className="flex flex-col">
-      {STEPS.map((step, i) => {
+    <ol role="list" aria-label={label} className="flex flex-col">
+      {steps.map((step, i) => {
         const status = statuses[i] ?? "upcoming";
         const warning =
-          status === "done" ? stepWarning(step.key, warnings) : null;
+          status === "done"
+            ? stepWarning(step.key as StepKey, warnings, { youtube })
+            : null;
         const live = status === "current" || status === "failed";
         const doing = activity ?? step.about;
         const description =
@@ -67,8 +100,9 @@ export function StepList({
             : live
               ? doing
               : (warning ?? about?.[step.key] ?? step.about);
-        const percent = status === "current" ? shownPercent : null;
-        const last = i === STEPS.length - 1;
+        const percent =
+          status === "current" && showPercent ? shownPercent : null;
+        const last = i === steps.length - 1;
         return (
           <li
             key={step.key}
@@ -99,7 +133,7 @@ export function StepList({
                   {step.label}
                 </span>
                 <span
-                  data-testid={status === "current" ? "job-step" : undefined}
+                  data-testid={status === "current" ? currentTestId : undefined}
                   className={`min-w-0 flex-1 text-sm text-pretty ${
                     warning ? "text-status-warning" : DESCRIPTION_TEXT[status]
                   }`}
@@ -113,7 +147,7 @@ export function StepList({
                 )}
                 <span className="sr-only">, {STATUS_WORD[status]}</span>
               </p>
-              {status === "current" && (
+              {status === "current" && showBar && (
                 <StepBar
                   label={step.label}
                   percent={percent}
@@ -133,6 +167,7 @@ const LABEL_TEXT: Record<StepStatus, string> = {
   current: "text-ink-primary",
   failed: "text-status-failed",
   upcoming: "text-ink-tertiary",
+  skipped: "text-ink-tertiary",
 };
 
 const DESCRIPTION_TEXT: Record<StepStatus, string> = {
@@ -140,6 +175,7 @@ const DESCRIPTION_TEXT: Record<StepStatus, string> = {
   current: "text-ink-primary",
   failed: "text-ink-primary",
   upcoming: "text-ink-tertiary",
+  skipped: "text-ink-tertiary",
 };
 
 function StepNode({
@@ -149,7 +185,7 @@ function StepNode({
   order,
   animated,
 }: {
-  step: StepInfo;
+  step: ProgressStep;
   status: StepStatus;
   warned: boolean;
   order: number;
@@ -185,7 +221,17 @@ function StepNode({
       </span>
     );
   }
-  const Icon = STEP_ICONS[step.key];
+  if (status === "skipped") {
+    return (
+      <span
+        aria-hidden="true"
+        className={`${base} border border-border-strong bg-surface-canvas text-ink-tertiary`}
+      >
+        <span className="text-label leading-none font-bold">–</span>
+      </span>
+    );
+  }
+  const Icon = step.icon;
   if (status === "current") {
     return (
       <span

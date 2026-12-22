@@ -421,7 +421,7 @@ describe("Walkthrough", () => {
     expect(await screen.findByRole("heading", { name: "End" })).toBeTruthy();
   });
 
-  it("steps aside for a moment after the visitor does the thing, then shows the next step", async () => {
+  it("keeps the current card with a calm progress cue after the visitor does the thing, then shows the next step", async () => {
     const steps: WalkthroughStep[] = [
       {
         id: "click-two",
@@ -441,43 +441,196 @@ describe("Walkthrough", () => {
     const second = screen.getByText("The second thing");
     second.focus();
     fireEvent.click(second);
-    // The next card's frame shows at once, as a skeleton: three shimmering lines, nothing to
-    // read or press, no ring and no dim.
+    // The card stays on the step the visitor just did, readable and pressable, with a thin pause
+    // fill across its bottom. Nothing shimmers, and the next card is not shown yet.
     await waitFor(() =>
-      expect(card()?.hasAttribute("data-walkthrough-skeleton")).toBe(true),
+      expect(card()?.querySelector("[data-walkthrough-pause]")).not.toBeNull(),
     );
-    expect(status()).toBe("running:1");
-    expect(card()!.getAttribute("data-walkthrough-step")).toBe("end");
-    expect(card()!.getAttribute("aria-hidden")).toBe("true");
-    // Separate classes: the skeleton keeps the card's real width.
-    expect(card()!.classList.contains("pointer-events-none")).toBe(true);
-    expect(card()!.classList.contains("w-[22rem]")).toBe(true);
-    const lines = card()!.querySelectorAll(
-      "[data-walkthrough-skeleton-lines] > span",
-    );
-    expect(lines).toHaveLength(3);
-    // The shimmer stops with reduced motion (the bars stay).
-    const shimmer = lines[0].firstElementChild!;
-    expect(shimmer.className).toContain("motion-safe:animate-sheen");
-    expect(shimmer.className).toContain("motion-reduce:hidden");
-    expect(card()!.querySelector("h2")!.className).toContain("invisible");
+    expect(status()).toBe("running:0");
+    expect(card()!.getAttribute("data-walkthrough-step")).toBe("click-two");
+    expect(card()!.hasAttribute("aria-hidden")).toBe(false);
+    expect(card()!.hasAttribute("inert")).toBe(false);
+    expect(screen.getByRole("heading", { name: "Press it" })).toBeTruthy();
+    const fill = card()!.querySelector<HTMLElement>(
+      "[data-walkthrough-pause-fill]",
+    )!;
+    expect(fill.className).toContain("motion-safe:animate-tour-pause");
+    expect(fill.className).toContain("motion-reduce:animate-none");
+    expect(fill.style.animationDuration).toBe(`${REST_MS}ms`);
+    expect(card()!.querySelector('[class*="animate-sheen"]')).toBeNull();
+    expect(card()!.querySelector("[data-walkthrough-skeleton]")).toBeNull();
     expect(screen.queryByRole("heading", { name: "End" })).toBeNull();
-    expect(document.querySelector("[data-walkthrough-spotlight]")).toBeNull();
-    expect(ring()).toBeNull();
-    // The skeleton leaves focus where the visitor put it.
+    // The pause leaves focus where the visitor put it.
     expect(document.activeElement).toBe(second);
 
-    // Then its text fades in, in the same card, which takes focus.
+    // Then the next step's text fades in, in the same card, which takes focus.
     await screen.findByRole("heading", { name: "End" });
     expect(Date.now() - pressed).toBeGreaterThanOrEqual(REST_MS - 50);
-    expect(card()!.hasAttribute("data-walkthrough-skeleton")).toBe(false);
-    expect(
-      card()!.querySelector("[data-walkthrough-skeleton-lines]"),
-    ).toBeNull();
+    expect(status()).toBe("running:1");
+    expect(card()!.querySelector("[data-walkthrough-pause]")).toBeNull();
     expect(card()!.querySelector("h2")!.className).toContain(
       "animate-tour-text-in",
     );
     await waitFor(() => expect(document.activeElement).toBe(card()));
+  });
+
+  it("advances when an advance trigger fires during a same-step pause", async () => {
+    const steps: WalkthroughStep[] = [
+      {
+        id: "list",
+        target: ["#swatch", "#two"],
+        title: "List step",
+        body: "",
+        advanceOn: { kind: "dom", event: "click", selector: "#two" },
+      },
+      { id: "end", title: "End", body: "" },
+    ];
+    render(
+      <>
+        <Harness steps={steps} />
+        <div id="swatch" data-hidden="" />
+      </>,
+    );
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "List step" });
+    // Revealing the earlier selector (the Captions button opened the colour swatches, say) starts
+    // the step's same-step pause.
+    document.getElementById("swatch")!.removeAttribute("data-hidden");
+    await waitFor(() =>
+      expect(card()?.querySelector("[data-walkthrough-pause]")).not.toBeNull(),
+    );
+    // The visitor acts again within that pause: the trigger isn't swallowed.
+    fireEvent.click(screen.getByText("The second thing"));
+    expect(await screen.findByRole("heading", { name: "End" })).toBeTruthy();
+    expect(status()).toBe("running:1");
+  });
+
+  it("unlocks Next and drops the stale hint during a gated step's pause", async () => {
+    const steps: WalkthroughStep[] = [
+      {
+        id: "first",
+        target: "#one",
+        title: "First",
+        body: "",
+        action: { hint: "Do the first thing to continue" },
+        advanceOn: { kind: "dom", event: "click" },
+      },
+      {
+        id: "second",
+        target: "#two",
+        title: "Second",
+        body: "",
+        action: { hint: "Do the second thing to continue" },
+        advanceOn: { kind: "dom", event: "click" },
+      },
+      { id: "end", title: "End", body: "" },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "First" });
+    const next = () =>
+      screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    expect(next().disabled).toBe(true);
+
+    // The advance trigger fired: Next is unlocked now, the old hint is gone, and Next ends the
+    // pause at once.
+    fireEvent.click(document.getElementById("one")!);
+    await waitFor(() =>
+      expect(card()?.querySelector("[data-walkthrough-pause]")).not.toBeNull(),
+    );
+    expect(next().disabled).toBe(false);
+    expect(screen.queryByText("Do the first thing to continue")).toBeNull();
+    fireEvent.click(next());
+    expect(await screen.findByRole("heading", { name: "Second" })).toBeTruthy();
+
+    // ArrowRight on the card does the same on the next gated step's pause.
+    fireEvent.click(document.getElementById("two")!);
+    await waitFor(() =>
+      expect(card()?.querySelector("[data-walkthrough-pause]")).not.toBeNull(),
+    );
+    expect(next().disabled).toBe(false);
+    expect(screen.queryByText("Do the second thing to continue")).toBeNull();
+    fireEvent.keyDown(card()!, { key: "ArrowRight" });
+    expect(screen.getByRole("heading", { name: "End" })).toBeTruthy();
+    expect(status()).toBe("running:2");
+  });
+
+  it("keeps a still pause fill instead of animating it under reduced motion", async () => {
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("reduce"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const steps: WalkthroughStep[] = [
+        {
+          id: "click-two",
+          target: "#two",
+          title: "Press it",
+          body: "",
+          advanceOn: { kind: "dom", event: "click" },
+        },
+        { id: "end", title: "End", body: "" },
+      ];
+      render(<Harness steps={steps} />);
+      fireEvent.click(screen.getByText("Start"));
+      await screen.findByRole("heading", { name: "Press it" });
+
+      const pressed = Date.now();
+      fireEvent.click(screen.getByText("The second thing"));
+      await waitFor(() =>
+        expect(
+          card()?.querySelector("[data-walkthrough-pause]"),
+        ).not.toBeNull(),
+      );
+      const fill = card()!.querySelector<HTMLElement>(
+        "[data-walkthrough-pause-fill]",
+      )!;
+      // The fill animation is gated off (the static bar stays) and nothing shimmers.
+      expect(fill.className).toContain("motion-safe:animate-tour-pause");
+      expect(fill.className).toContain("motion-reduce:animate-none");
+      expect(card()!.querySelector('[class*="animate-sheen"]')).toBeNull();
+      expect(screen.queryByRole("heading", { name: "End" })).toBeNull();
+
+      // The timing is the same: the next step shows after the pause.
+      await screen.findByRole("heading", { name: "End" });
+      expect(Date.now() - pressed).toBeGreaterThanOrEqual(REST_MS - 50);
+    } finally {
+      window.matchMedia = matchMedia;
+    }
+  });
+
+  it("ends a pause at once when the visitor presses Next", async () => {
+    const steps: WalkthroughStep[] = [
+      {
+        id: "click-two",
+        target: "#two",
+        title: "Press it",
+        body: "",
+        action: {
+          hint: "Press it to continue",
+          doneOn: { kind: "dom", event: "click" },
+        },
+        advanceOn: { kind: "dom", event: "click" },
+      },
+      { id: "end", title: "End", body: "" },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "Press it" });
+    fireEvent.click(screen.getByText("The second thing"));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Next" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    expect(card()?.querySelector("[data-walkthrough-pause]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("heading", { name: "End" })).toBeTruthy();
+    expect(status()).toBe("running:1");
   });
 
   it("keeps what the visitor watches lit while it rests, and ends the rest once it stops", async () => {
@@ -503,19 +656,24 @@ describe("Walkthrough", () => {
 
     fireEvent.click(screen.getByText("The second thing"));
     await waitFor(() =>
-      expect(card()?.hasAttribute("data-walkthrough-skeleton")).toBe(true),
+      expect(card()?.querySelector("[data-walkthrough-pause]")).not.toBeNull(),
     );
-    // The player stays lit (the hole sits on it); there's no ring over it, and the next card
-    // waits as a skeleton.
+    // The player stays lit (the hole sits on it); there's no ring over it, and the Play it card
+    // stays with its pause fill while the next step waits.
     const spot = document.querySelector<HTMLElement>(
       "[data-walkthrough-spotlight]",
     );
     expect(spot).not.toBeNull();
     expect(spot!.style.top).toBe("94px");
     expect(ring()).toBeNull();
+    expect(screen.getByRole("heading", { name: "Play it" })).toBeTruthy();
+    const fill = card()!.querySelector<HTMLElement>(
+      "[data-walkthrough-pause-fill]",
+    )!;
+    expect(fill.style.animationDuration).toBe("10000ms");
 
     await new Promise((resolve) => setTimeout(resolve, REST_MS + 300));
-    expect(card()?.hasAttribute("data-walkthrough-skeleton")).toBe(true);
+    expect(card()?.querySelector("[data-walkthrough-pause]")).not.toBeNull();
     expect(screen.queryByRole("heading", { name: "End" })).toBeNull();
 
     // They pause: the next step comes now, not after the whole ten seconds.

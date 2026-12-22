@@ -24,12 +24,19 @@ from autoclipper.export.facecam import (
     GrayFrame,
     Region,
     _border_in_frame,  # pyright: ignore[reportPrivateUsage]
+    _Candidate,  # pyright: ignore[reportPrivateUsage]
+    _classify,  # pyright: ignore[reportPrivateUsage]
+    _Clip,  # pyright: ignore[reportPrivateUsage]
+    _fits,  # pyright: ignore[reportPrivateUsage]
+    _own_overlay,  # pyright: ignore[reportPrivateUsage]
+    _resolve,  # pyright: ignore[reportPrivateUsage]
     appearance_distance,
     auto_sample_count,
     detect_facecam,
     face_appearance,
     locate_facecam,
     motion_grid,
+    scan_vod_facecam,
     vod_of,
 )
 from autoclipper.export.facecam_memory import FacecamMemory, RememberedFacecam
@@ -802,3 +809,249 @@ def test_where_a_face_past_the_corner_still_counts() -> None:
     # Well past it, almost none of the face over the box: the camera filling the frame.
     for face in _CAMERA_FACES:
         assert not _fits(face, webcam)
+
+
+# --- Coverage: scan edge paths, classification fallbacks and resolution -------------------------
+
+
+def test_a_segment_that_cant_be_statd_is_skipped_in_the_scan(
+    tmp_path: Path, files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    source = tmp_path / "missing" / "video" / "777" / "segment-0-10.mp4"
+    monkeypatch.setattr(facecam_module, "_vod_files", lambda _source: [(source, 10.0)])  # pyright: ignore[reportPrivateUsage]
+
+    assert scan_vod_facecam(memory, "777", None, source, face_detector=scenes.detector) is False
+    assert files.reads == []
+    assert memory.scanned_files("777") == frozenset()
+
+
+def test_a_vod_scan_reads_at_most_twelve_files(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    root = tmp_path / "data" / "raw" / "video" / "808"
+    source: Path | None = None
+    for index in range(15):
+        begin = index * 100
+        path = files.add(
+            root / f"segment-{begin}-{begin + 50}.mp4",
+            [scenes.gameplay() for _ in range(2)],
+        )
+        if source is None:
+            source = path
+    assert source is not None
+
+    found = scan_vod_facecam(
+        memory, "808", None, source, face_detector=scenes.detector, max_frames=24
+    )
+
+    assert found is False
+    assert len(files.reads) == 12
+    assert len(set(files.reads)) == 12
+
+
+def test_a_steady_large_face_is_not_taken_for_a_partial_overlay() -> None:
+    scenes = Scenes()
+    huge: Region = (0.3, 0.2, 0.3, 0.4)
+    frames = [scenes._frame([huge], base=scenes._gameplay()) for _ in range(3)] + [
+        scenes.gameplay() for _ in range(4)
+    ]
+    clip = _Clip(
+        [float(index) for index in range(7)],
+        frames,
+        [scenes.detector(frame) for frame in frames],
+    )
+    whole = FacecamDetection("inconsistent", None, None, 7, 3, "not one place")
+
+    assert _own_overlay(clip, whole) is None
+
+
+def test_a_small_face_where_a_steady_full_camera_face_was_is_full_camera() -> None:
+    scenes = Scenes()
+    small: Region = (0.3, 0.3, 0.03, 0.08)
+    frame = scenes._frame([small], base=scenes._gameplay())
+    clip = _Clip([0.0], [frame], [[_px(small)]])
+    whole = FacecamDetection("full_camera", None, small, 7, 7, "full camera")
+
+    assert _classify(clip, None, whole, ()) == [("full_camera", _px(small))]
+
+
+def test_a_steady_face_much_larger_than_the_streamers_memory_is_the_camera() -> None:
+    scenes = Scenes()
+    own_region: Region = (0.0, 0.5, 0.35, 0.5)
+    own_face: Region = (0.08, 0.62, 0.2, 0.3)
+    frames = [scenes._frame([own_face], base=scenes._gameplay()) for _ in range(7)]
+    clip = _Clip(
+        [2.5 * index for index in range(7)],
+        frames,
+        [scenes.detector(frame) for frame in frames],
+    )
+    whole = FacecamDetection("found", own_region, own_face, 7, 7, "found")
+    remembered = RememberedFacecam(CAM, FACE, "found", (), 6.0, "vod")
+
+    detection, learned = _resolve(clip, whole, remembered)
+
+    assert detection.status == "full_camera"
+    assert detection.region is None
+    assert _states(detection) == "CCCCCCC"
+    assert learned is None
+
+
+def test_a_padded_own_box_keeps_the_remembered_region_without_merging() -> None:
+    scenes = Scenes()
+    face: Region = (0.82, 0.68, 0.12, 0.2)
+    frames = [scenes._frame([face], base=scenes._gameplay()) for _ in range(7)]
+    clip = _Clip(
+        [2.5 * index for index in range(7)],
+        frames,
+        [scenes.detector(frame) for frame in frames],
+    )
+    padded: Region = (0.64, 0.52, 0.36, 0.48)
+    whole = FacecamDetection("found_padded", padded, face, 7, 7, "padded")
+    remembered = RememberedFacecam(padded, face, "found", (), 6.0, "vod")
+
+    detection, _learned = _resolve(clip, whole, remembered)
+
+    assert (detection.status, detection.origin) == ("found", "vod")
+    assert detection.region == pytest.approx(padded)
+
+
+def test_a_consensus_box_larger_than_an_overlay_keeps_the_remembered_box() -> None:
+    scenes = Scenes()
+    frames = [scenes.overlay() for _ in range(7)]
+    clip = _Clip(
+        [2.5 * index for index in range(7)],
+        frames,
+        [scenes.detector(frame) for frame in frames],
+    )
+    huge_region: Region = (0.4, 0.0, 0.6, 0.6)
+    whole = FacecamDetection("found", huge_region, FACE, 7, 7, "found")
+    remembered = RememberedFacecam(
+        CAM,
+        FACE,
+        "found",
+        (),
+        6.0,
+        "vod",
+        sightings=((CAM, 6.0),),
+        sources=("|test",),
+    )
+
+    detection, _learned = _resolve(clip, whole, remembered)
+
+    assert (detection.status, detection.origin) == ("found", "vod")
+    assert detection.region == pytest.approx(CAM)
+
+
+def test_a_second_read_only_question_gets_the_cached_answer_without_searching(
+    tmp_path: Path, files: Files
+) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    root = tmp_path / "data" / "raw" / "video" / "444"
+    for begin in (100, 300):
+        files.add(
+            root / f"segment-{begin}-{begin + 105}.mp4",
+            [scenes.gameplay() for _ in range(7)],
+        )
+    blind = files.add(root / "segment-700-805.mp4", [scenes.gameplay() for _ in range(7)])
+    cache = FacecamCache()
+
+    def detect(*, learn: bool) -> FacecamDetection:
+        return detect_facecam(
+            blind,
+            SEVEN,
+            cache=cache,
+            face_detector=scenes.detector,
+            memory=memory,
+            learn=learn,
+        )
+
+    first = detect(learn=False)
+    reads = len(files.reads)
+    second = detect(learn=False)
+
+    assert second == first
+    assert len(files.reads) == reads
+    assert memory.scanned_files("444") == frozenset()
+
+
+def test_a_render_adopts_a_read_only_answer_when_the_vod_search_finds_nothing(
+    tmp_path: Path, files: Files
+) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    root = tmp_path / "data" / "raw" / "video" / "445"
+    files.add(root / "segment-100-205.mp4", [scenes.gameplay() for _ in range(4)])
+    blind = files.add(root / "segment-700-805.mp4", [scenes.gameplay() for _ in range(7)])
+    cache = FacecamCache()
+
+    def detect(*, learn: bool) -> FacecamDetection:
+        return detect_facecam(
+            blind,
+            SEVEN,
+            cache=cache,
+            face_detector=scenes.detector,
+            memory=memory,
+            learn=learn,
+        )
+
+    asked = detect(learn=False)
+    rendered = detect(learn=True)
+
+    assert rendered == asked
+    assert memory.scanned_files("445") != frozenset()
+    assert len(files.reads) == 3  # the question read its clip, then the search read both segments
+
+
+def test_a_clip_with_too_little_weight_for_the_channel_memory_is_still_answered(
+    tmp_path: Path, files: Files
+) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    clip = files.add(
+        tmp_path / "a.mp4", [scenes.overlay(face=index in (0, 1, 2)) for index in range(7)]
+    )
+
+    found = _detect(clip, scenes, memory, video_id="", channel="streamer")
+
+    assert found.status == "found"
+    assert memory.recall(None, "streamer") is None
+
+
+def test_an_empty_face_list_has_no_mean_look() -> None:
+    assert _Clip([], [], []).mean_look([]) == ()
+
+
+def test_fits_accepts_a_face_without_a_known_face_size_and_rejects_one_too_wide() -> None:
+    no_face = _Candidate((0.0, 0.0, 0.3, 0.4), None, "found", "clip")
+
+    assert _fits((0.05, 0.05, 0.1, 0.12), no_face)
+    assert not _fits((0.05, 0.05, 0.25, 0.1), no_face)
+
+
+def test_a_face_box_outside_the_frame_has_no_appearance() -> None:
+    frame = np.zeros((100, 100), dtype=np.uint8)
+
+    look = face_appearance(frame, (200, 200, 20, 20))
+
+    assert look.shape == (48,)
+    assert not look.any()
+
+
+def test_the_motion_grid_needs_a_full_grid_cell_size() -> None:
+    flat = np.zeros((5, 40), dtype=np.uint8)
+    narrow = np.zeros((40, 5), dtype=np.uint8)
+
+    assert motion_grid(flat, flat) == ()
+    assert motion_grid(narrow, narrow) == ()
+
+
+def test_border_in_frame_checks_all_inner_sides_and_rejects_tiny_regions() -> None:
+    scenes = Scenes()
+    region: Region = (0.2, 0.2, 0.4, 0.4)
+    frame = scenes._with_box(scenes._gameplay(), region, 200)
+
+    assert _border_in_frame(frame, region)
+    assert not _border_in_frame(frame, (0.5, 0.5, 0.002, 0.2))

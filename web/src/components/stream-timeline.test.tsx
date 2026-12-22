@@ -360,6 +360,28 @@ describe("StreamTimeline", () => {
     ).toContain("Not analyzed");
   });
 
+  it("says video, not VOD or stream, on a YouTube video's timeline", async () => {
+    useServer("pipeline", "yt-AbCdEfGhIjK");
+    renderTimeline({ analysisRange: { start_s: 100, end_s: 300 } });
+    await settle();
+
+    expect(screen.getByRole("region", { name: "Video player" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "VOD player" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Whole video" })).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "Whole VOD" })).toBeNull();
+
+    // Both keyboard help sentences say video, not stream.
+    fireEvent.click(screen.getByRole("button", { name: "About the timeline" }));
+    expect(
+      screen.getByRole("dialog", { name: "About the timeline" }).textContent,
+    ).toContain("arrows move through the video");
+    const hint = document.getElementById(
+      playhead().getAttribute("aria-describedby")!,
+    );
+    expect(hint?.textContent).toContain("move through the video");
+    expect(hint?.textContent).not.toContain("stream");
+  });
+
   it("offers no zoom without a range, or for one covering the whole VOD", () => {
     renderTimeline();
     expect(

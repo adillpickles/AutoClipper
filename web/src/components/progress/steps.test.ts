@@ -190,11 +190,14 @@ describe("renderAbout", () => {
       caption_style: null,
       captions: null,
     });
-    expect(renderAbout(undefined)).toBe("Your top 10 clips");
-    expect(renderAbout(options(true, false))).toBe("Your top 10 clips");
-    expect(renderAbout(options(true, true))).toBe(
-      "Your top 10 clips and a highlights video",
+    expect(renderAbout(undefined)).toBe("Your top clips");
+    expect(renderAbout(options(true, false))).toBe("Your top clips");
+    expect(renderAbout(options(true, false), 3 * 3600)).toBe(
+      "Your top 12 clips",
     );
+    expect(
+      renderAbout({ ...options(true, true), clip_count: 7 }, 3 * 3600),
+    ).toBe("Your top 7 clips and a highlights video");
     expect(renderAbout(options(false, true))).toBe("Your highlights video");
     expect(renderAbout(options(false, false))).toBe(
       "No automatic clips or video",
@@ -342,8 +345,8 @@ describe("announcements of a two-stage step", () => {
 describe("a YouTube video's steps (#376)", () => {
   it("says what each stage does for a YouTube video", () => {
     const youtube = { youtube: true };
-    expect(locate(progress("downloading_chat"), youtube)?.activity).toMatch(
-      /YouTube has no replay/,
+    expect(locate(progress("downloading_chat"), youtube)?.activity).toBe(
+      "Downloading chat replay",
     );
     expect(locate(progress("downloading_audio"), youtube)?.activity).toBe(
       "Downloading the video",
@@ -356,6 +359,58 @@ describe("a YouTube video's steps (#376)", () => {
         video_id: "yt-AbCdEfGhIjK",
       }),
     ).toBe("Audio: downloading the video");
+  });
+
+  it("says a YouTube job given its own video file converts it, as the server says", () => {
+    // An upload keeps `video_path` null (§ 3.2), and nothing is downloaded for it.
+    const converting = progress("downloading_audio", {
+      message: "Converting the video's audio",
+    });
+    expect(locate(converting, { youtube: true })?.activity).toBe(
+      "Converting the video's audio",
+    );
+    expect(
+      announcement({
+        state: "running",
+        progress: converting,
+        queue_position: null,
+        video_id: "yt-AbCdEfGhIjK",
+        video_path: null,
+      }),
+    ).toBe("Audio: converting the video's audio");
+    // The contract's own message still reads as the download it is for a YouTube video.
+    expect(
+      locate(progress("downloading_audio"), { youtube: true })?.activity,
+    ).toBe("Downloading the video");
+    // An upload with `video_path: null` is also recognized as having its own video.
+    expect(hasOwnVideo({ video_path: null, video_source: "upload" })).toBe(
+      true,
+    );
+    expect(hasOwnVideo({ video_path: null, video_source: "file" })).toBe(true);
+    expect(hasOwnVideo({ video_path: null, video_source: "download" })).toBe(
+      false,
+    );
+  });
+
+  it("says when a finished Fetch step found no Most replayed data", () => {
+    const missing = [
+      {
+        code: "most_replayed_missing",
+        message: "YouTube has no Most replayed data for this video.",
+      },
+    ];
+    expect(stepWarning("fetch", missing)).toBe(
+      "Most replayed data not available",
+    );
+    expect(stepWarning("analyze", missing)).toBeNull();
+  });
+
+  it("calls a YouTube video a video when its audio is missing", () => {
+    const missing = [{ code: "audio_missing", message: "No audio." }];
+    expect(stepWarning("audio", missing, { youtube: true })).toBe(
+      "No audio for this video",
+    );
+    expect(stepWarning("audio", missing)).toBe("No audio for this VOD");
   });
 
   it("leaves a Twitch VOD's words alone", () => {

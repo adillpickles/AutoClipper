@@ -16,8 +16,8 @@ export function samplePage(page: Page) {
     /** What an action step asks for while Next is off ("Press play to continue"). */
     tourHint: tour.locator("[data-walkthrough-hint]"),
     tourSpotlight: page.locator("[data-walkthrough-spotlight]"),
-    /** The next card's skeleton, shown while the tour waits to show its text. */
-    tourSkeleton: page.locator("[data-walkthrough-skeleton]"),
+    /** The card's pause fill, shown after an action while the current step stays up. */
+    tourPause: tour.locator("[data-walkthrough-pause]"),
     tourNext: tour.getByRole("button", { name: /^next$/i }),
     tourBack: tour.getByRole("button", { name: /^back$/i }),
     /** The end card's way back to the sample's home. */

@@ -9,14 +9,26 @@
 // asking the other nine would only repeat the same answer. The next pass, on a later interaction
 // at least `PREVIEW_RETRY_MS` later, asks again. `answered` turns true once the server has answered
 // about any moment (whatever the answer), so the timeline's player knows what it can play (#309).
+//
+// A YouTube video (#376) is the exception: only the copy its analysis downloaded can play it, and
+// the server prepares that copy on the first request. So `preparing` isn't an answer the player
+// can decide on (`answered` stays false and the player keeps loading), and the hook asks again by
+// itself every `PREVIEW_RETRY_MS` until the copy is ready, with nobody touching the timeline.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getApiClient } from "@/lib/api/client";
 import type { Candidate } from "@/lib/api/types";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 
 /** Don't re-ask about a preview that was `preparing` or failed sooner than this. */
 export const PREVIEW_RETRY_MS = 4000;
+
+/** Past `PREVIEW_RETRY_MS`, so the ask a timer makes is never the one still held back. */
+const POLL_SLACK_MS = 50;
+
+/** How many consecutive `preparing` answers a YouTube copy gets before polling stops (about 5 min). */
+export const MAX_PREPARING_POLLS = 75;
 
 export interface PreviewSource {
   candidateId: string;
@@ -73,11 +85,18 @@ export function usePreviewMedia(
   /** No pass before this time (set when the server reported a preview still `preparing`). */
   const pauseUntilRef = useRef(0);
   const mountedRef = useRef(true);
+  /** The next ask of a YouTube video's copy that is still being prepared. */
+  const pollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Consecutive `preparing` answers, so a copy that never becomes ready stops being polled. */
+  const preparingPollsRef = useRef(0);
+  const ensureRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearTimeout(pollRef.current);
+      pollRef.current = undefined;
     };
   }, []);
 
@@ -103,12 +122,22 @@ export function usePreviewMedia(
         }
         if (status?.kind === "retry" && Date.now() < status.at) continue;
         try {
-          const media = await client
-            .getCandidateMedia(jobId, candidate.candidate_id)
-            .finally(() => {
-              if (mountedRef.current) setAnswered(true);
-            });
+          let media;
+          try {
+            media = await client.getCandidateMedia(
+              jobId,
+              candidate.candidate_id,
+            );
+          } catch (error) {
+            if (mountedRef.current) setAnswered(true);
+            throw error;
+          }
           const preview = media.preview;
+          if (preview.status !== "preparing") preparingPollsRef.current = 0;
+          // A YouTube video's copy still being prepared: keep waiting for it, and ask again.
+          const waitForCopy =
+            preview.status === "preparing" && isYouTubeVideoId(media.video_id);
+          if (mountedRef.current && !waitForCopy) setAnswered(true);
           const url = preview.url ? client.resolveUrl(preview.url) : null;
           if (
             preview.status === "available" &&
@@ -132,6 +161,17 @@ export function usePreviewMedia(
           } else if (preview.status === "preparing") {
             // Retry this one first next time; don't ask the rest about the same file now.
             pauseUntilRef.current = Date.now() + PREVIEW_RETRY_MS;
+            if (waitForCopy && mountedRef.current) {
+              preparingPollsRef.current += 1;
+              clearTimeout(pollRef.current);
+              pollRef.current = undefined;
+              if (preparingPollsRef.current < MAX_PREPARING_POLLS) {
+                pollRef.current = setTimeout(
+                  () => void ensureRef.current(),
+                  PREVIEW_RETRY_MS + POLL_SLACK_MS,
+                );
+              }
+            }
             return;
           } else {
             statusRef.current.set(candidate.candidate_id, {
@@ -150,6 +190,10 @@ export function usePreviewMedia(
       runningRef.current = false;
     }
   }, [candidates, durationS, jobId, publish]);
+
+  useEffect(() => {
+    ensureRef.current = ensure;
+  }, [ensure]);
 
   /**
    * Drop a source whose file failed to load in the browser, so the timeline shows no frame, and
@@ -172,6 +216,9 @@ export function usePreviewMedia(
    * `ensure` asks again ("Try again" under the timeline's player).
    */
   const retry = useCallback(() => {
+    clearTimeout(pollRef.current);
+    pollRef.current = undefined;
+    preparingPollsRef.current = 0;
     failedUrlsRef.current.clear();
     for (const [id, status] of statusRef.current) {
       if (status.kind !== "available") statusRef.current.delete(id);

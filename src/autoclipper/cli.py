@@ -24,7 +24,7 @@ from typer._click.exceptions import UsageError
 from typer.core import TyperGroup
 
 from autoclipper import __version__
-from autoclipper.analyze import DEFAULT_SCORER
+from autoclipper.clip_count import MAX_CLIP_COUNT, MIN_CLIP_COUNT
 from autoclipper.config import ConfigError, get_settings
 from autoclipper.eval.harness import (
     ReportExistsError,
@@ -34,7 +34,7 @@ from autoclipper.eval.harness import (
 )
 from autoclipper.ffmpeg import FFmpegError
 from autoclipper.fsutil import replace_with_retry
-from autoclipper.ingest.media import video_path_key
+from autoclipper.ingest.media import InvalidVideoIdError, video_path_key
 from autoclipper.labels.annotations import LABEL_RULES_VERSION
 from autoclipper.labels.dataset import build_dataset as build_labeled_dataset
 from autoclipper.logging import configure_logging
@@ -306,7 +306,7 @@ def evaluate(
             flagged_video_ids=flagged_ids,
             force=force,
         )
-    except (FileNotFoundError, ReportExistsError, ValueError, UnicodeDecodeError) as exc:
+    except (OSError, ReportExistsError, ValueError, UnicodeDecodeError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR) from None
     for metric, interval in result.summary.items():
@@ -597,6 +597,9 @@ def export(
     overwrite: Annotated[bool, typer.Option(help="Replace an existing output file.")] = False,
 ) -> None:
     """Cut an exact interval of a video into a vertical 1080x1920 clip, optionally captioned."""
+    import yaml
+
+    from autoclipper.disk_space import InsufficientDiskSpaceError
     from autoclipper.export.captions import CaptioningError
     from autoclipper.export.clip import ClipSpec, render_clip
     from autoclipper.export.cut import Interval
@@ -613,6 +616,9 @@ def export(
         stacked_layout_from_region,
     )
 
+    if not (math.isfinite(start) and math.isfinite(end)):
+        typer.echo("Error: --start and --end must be finite numbers", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR)
     if end <= start:
         typer.echo("Error: --end must be after --start", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
@@ -648,7 +654,7 @@ def export(
     elif channel is not None:
         try:
             preset = stacked_layout_for_channel(channel, channels_path=channels)
-        except ExportError as exc:
+        except (ExportError, OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(ExitCode.USER_ERROR) from None
         if preset is None and layout.value in ("stacked", "screenshare"):
@@ -689,6 +695,9 @@ def export(
     except CaptioningError as exc:  # a missing install or a failing model: an external tool
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
+    except InsufficientDiskSpaceError as exc:
+        typer.echo(f"Error: {exc.message}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
     except FileExistsError:
         typer.echo(f"Error: {target} exists; pass --overwrite to replace it", err=True)
         raise typer.Exit(ExitCode.USER_ERROR) from None
@@ -721,6 +730,7 @@ class HighlightsOrder(StrEnum):
 
     CHRONOLOGICAL = "chronological"
     RANK = "rank"
+    CUSTOM = "custom"
 
 
 @app.command()
@@ -735,9 +745,22 @@ def highlights(
             show_default=False,
         ),
     ],
-    count: Annotated[int, typer.Option(min=1, max=20, help="Top candidates to include.")] = 10,
+    count: Annotated[
+        int | None,
+        typer.Option(
+            min=MIN_CLIP_COUNT,
+            max=MAX_CLIP_COUNT,
+            help="Top candidates to include (default: the result's clip count, or 10 for "
+            "results saved before it existed).",
+            show_default=False,
+        ),
+    ] = None,
     order: Annotated[
-        HighlightsOrder, typer.Option(help="chronological (stream order) or rank (best first).")
+        HighlightsOrder,
+        typer.Option(
+            help="chronological (stream order), rank (best first) or custom (the order the "
+            "given segments are in)."
+        ),
     ] = HighlightsOrder.CHRONOLOGICAL,
     captions: Annotated[
         bool, typer.Option(help="Burn in captions of each segment's speech.")
@@ -792,6 +815,7 @@ def highlights(
     from pydantic import ValidationError
 
     from autoclipper.analysis import AnalysisResult
+    from autoclipper.disk_space import InsufficientDiskSpaceError
     from autoclipper.export.captions import CaptioningError
     from autoclipper.export.errors import ExportError
     from autoclipper.export.highlights import (
@@ -816,6 +840,9 @@ def highlights(
         analysis = AnalysisResult.model_validate_json(result.read_text(encoding="utf-8"))
     except ValidationError as exc:
         typer.echo(f"Error: {result} is not a valid analysis result: {exc}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
+    except (OSError, UnicodeDecodeError) as exc:
+        typer.echo(f"Error: can't read analysis result {result}: {exc}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR) from None
     explicit: list[Segment] | None = None
     if segments is not None:
@@ -848,7 +875,11 @@ def highlights(
             raise typer.Exit(ExitCode.USER_ERROR)
     settings = get_settings()
     video_id = analysis.vod.video_id
-    name = f"autoclipper_{video_path_key(video_id)}_highlights.mp4"  # case-safe (#376)
+    try:
+        name = f"autoclipper_{video_path_key(video_id)}_highlights.mp4"  # case-safe (#376)
+    except InvalidVideoIdError as exc:
+        typer.echo(f"Error: {result} has an invalid video_id: {exc}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
     target = out or settings.artifacts_dir / "highlights" / name
     try:
         chosen = resolve_segments(
@@ -901,6 +932,9 @@ def highlights(
     except CaptioningError as exc:  # § 4.6's exit-1 codes
         typer.echo(f"Error: captioning_failed: {exc}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR) from None
+    except InsufficientDiskSpaceError as exc:
+        typer.echo(f"Error: insufficient_disk_space: {exc.message}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
     except FileExistsError:
         typer.echo(f"Error: {target} exists; pass --overwrite to replace it", err=True)
         raise typer.Exit(ExitCode.USER_ERROR) from None
@@ -952,9 +986,11 @@ def ingest(
 ) -> None:
     """Download everything one VOD needs: metadata, viewer clips, chat and audio.
 
-    For a YouTube video: its details, "Most replayed" curve, audio and video (no chat or clips).
+    For a YouTube video: its details, "Most replayed" curve, live chat replay when it has one,
+    audio and video (YouTube has no viewer clips).
     """
     from autoclipper.config import MissingSettingError
+    from autoclipper.disk_space import InsufficientDiskSpaceError
     from autoclipper.ingest.twitch_api import HelixClient
     from autoclipper.ingest.vod import IngestTools, ingest_vod
     from autoclipper.schemas import invalid_vod_message, parse_vod
@@ -984,6 +1020,12 @@ def ingest(
             tools=IngestTools(helix=helix, **options),
             media_file=media,
         )
+    except InsufficientDiskSpaceError as exc:
+        typer.echo(f"Error: {exc.message}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
+    except InvalidVideoIdError:
+        typer.echo(f"Error: {invalid_vod_message(vod)}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
     finally:
         if helix is not None:
             helix.close()
@@ -1076,9 +1118,9 @@ def analyze(
         str | None,
         typer.Option(
             help="Baseline scorer instead of the app's default ranking (AUTOCLIPPER_SCORER: "
-            "the trained model, falling back to chat_loudness). chat_loudness degrades to "
-            "whichever signal arrived; a named one (chat_spike, loudness, random) fails without "
-            "its signal.",
+            "the trained model, falling back to chat_loudness). The default ranking degrades to "
+            "whichever signal arrived; a named scorer (chat_loudness, chat_spike, loudness, "
+            "random) fails without its signal.",
             show_default=False,
         ),
     ] = None,
@@ -1142,6 +1184,17 @@ def analyze(
             case_sensitive=False,
         ),
     ] = ClipLengthOption.AUTO,
+    clip_count: Annotated[
+        int | None,
+        typer.Option(
+            "--clip-count",
+            min=MIN_CLIP_COUNT,
+            max=MAX_CLIP_COUNT,
+            help="How many clips to show and render (1-20). Omit for automatic: scales with "
+            "the analyzed length, 5-20 clips.",
+            show_default=False,
+        ),
+    ] = None,
     out: Annotated[
         Path | None,
         typer.Option(help="Where to write the result JSON.", show_default=False),
@@ -1185,6 +1238,7 @@ def analyze(
         range_start_s=range_start_s,
         range_end_s=range_end_s,
         clip_length=cast("ClipLength", clip_length.value),
+        clip_count=clip_count,
     ).options()
     if job.range_end_s is not None and job.range_end_s - (job.range_start_s or 0.0) < MIN_RANGE_S:
         typer.echo(
@@ -1235,7 +1289,7 @@ def analyze(
             tools=IngestTools(helix=helix, **options),
             lexicon=lexicon_loaded,
             video_file=video.resolve() if video is not None else None,
-            baseline=scorer or DEFAULT_SCORER,
+            baseline=scorer,
             model_dir=model,
             app_model=app_model,
             out_path=out,
@@ -1248,6 +1302,7 @@ def analyze(
             range_start_s=job.range_start_s,
             range_end_s=job.range_end_s,
             clip_length=job.clip_length,
+            clip_count=job.clip_count,
         )
     except AnalyzeError as exc:
         typer.echo(f"Error: {exc}", err=True)
@@ -1352,6 +1407,7 @@ def setup_tools(
 
     Deno is the JavaScript runtime yt-dlp needs to read YouTube links.
     """
+    from autoclipper.disk_space import InsufficientDiskSpaceError
     from autoclipper.tools.discovery import effective_tools_dir
     from autoclipper.tools.installer import InstallProgress, ToolInstallError, install_tools
     from autoclipper.tools.manifest import (
@@ -1445,6 +1501,9 @@ def setup_tools(
         )
     except UnsupportedPlatformError as exc:
         typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
+    except InsufficientDiskSpaceError as exc:
+        typer.echo(f"Error: {exc.message}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR) from None
     except ToolInstallError as exc:
         typer.echo(f"Error: {exc}", err=True)
@@ -1546,6 +1605,7 @@ def serve(
 ) -> None:
     """Run the backend API (open /docs for the endpoints)."""
     import uvicorn  # Deferred: only this command needs the web server.
+    import yaml  # Deferred: only needed if the channels file can't be read.
 
     from autoclipper.api.app import create_app
     from autoclipper.api.service import MockService, SampleMedia, ensure_sample_media
@@ -1580,6 +1640,9 @@ def serve(
         "step_s": step_s,
         "render_workers": settings.render_workers or default_render_workers(),
         "analysis_workers": settings.analysis_workers,
+        # Both runners see the real folders so Settings → Storage works in --jobs mock too.
+        "data_dir": settings.data_dir,
+        "artifacts_dir": settings.artifacts_dir,
     }
     if jobs == JobRunner.PIPELINE:
         from autoclipper.config import MissingSettingError
@@ -1628,8 +1691,6 @@ def serve(
             )
 
         options.update(
-            data_dir=settings.data_dir,
-            artifacts_dir=settings.artifacts_dir,
             tools_for=tools_for,
             segment_fetcher=fetch_segment,
             download_stop=download_stop,
@@ -1657,9 +1718,15 @@ def serve(
             from autoclipper.analyze import analyze_vod
 
             options["analyze"] = functools.partial(analyze_vod, **keywords)
+    from autoclipper.export.errors import ExportError
     from autoclipper.export.facecam import keep_detections_on_disk
     from autoclipper.export.reframe import load_channel_stacked_layouts
 
+    try:
+        channel_layouts = load_channel_stacked_layouts(channels)
+    except (ExportError, OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
     # Facecam detections outlive a restart (#356), in the folder `autoclipper export` uses.
     keep_detections_on_disk(settings.artifacts_dir / "cache" / "facecam")
     service = MockService(
@@ -1667,7 +1734,7 @@ def serve(
         output_dir=settings.artifacts_dir,
         export_region=settings.export_region,
         export_facecam_region=settings.export_facecam_region,
-        channel_layouts=load_channel_stacked_layouts(channels),
+        channel_layouts=channel_layouts,
         record_rendered_captions=settings.record_rendered_captions,
         **options,
     )
@@ -1932,7 +1999,7 @@ def speech_features(
         raise typer.Exit(ExitCode.USER_ERROR)
     try:
         analysis = AnalysisResult.model_validate_json(result.read_text(encoding="utf-8"))
-    except (OSError, ValidationError) as exc:
+    except (OSError, UnicodeDecodeError, ValidationError) as exc:
         typer.echo(f"Error: can't read analysis result {result}: {exc}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR) from None
 

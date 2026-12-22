@@ -4,6 +4,7 @@ Synthetic features only. The grade and score scale is docs/ml/scores-and-grades.
 """
 
 import itertools
+import logging
 import math
 import re
 import wave
@@ -14,6 +15,7 @@ import polars as pl
 import pytest
 
 from autoclipper.analysis import Candidate
+from autoclipper.models import explain as explain_module
 from autoclipper.models.explain import (
     AUDIO_EVENT_MIN_PROB,
     AUDIO_EVENT_POINTS,
@@ -21,6 +23,7 @@ from autoclipper.models.explain import (
     REACTION_MIN_RATE,
     REACTION_MIN_STD,
     SILENT_AUDIO_FRAC,
+    candidate_stats,
     clip_lift_points,
     clip_points,
     display_score_for,
@@ -1265,3 +1268,434 @@ def test_the_number_behind_the_chat_grade_is_always_listed() -> None:
     out = _explain_at(chat_z=0.2, extra={"chat_unique_rate_z": _spike(n, 10, 0.7)})
     assert _grades(out)[0] == "D"
     assert any(d.kind == "chat_unique" and "z=0.7" in d.detail for d in out.signal_details)
+
+
+# --- Coverage of fallbacks, replay and edge paths -----------------------------------------------
+
+
+def test_no_candidates_and_a_youtube_video_read_in_video_words() -> None:
+    assert explain_candidates([]) == []
+
+    n = 10
+    win = _windows(n)
+    audio = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "audio_rms_max": _spike(n, 2, 0.5, base=0.1),
+            "audio_rms_max_z": _spike(n, 2, 4.0),
+            "audio_is_muted": np.zeros(n),
+        }
+    )
+    cand = _candidate(1, start_s=15.0, end_s=45.0)
+
+    (video,) = explain_candidates(
+        [cand],
+        windows=win,
+        features=audio,
+        youtube=True,
+        replay_peaks={"c001": 0.9},
+    )
+
+    assert video.title == "Most replayed, loud moment"
+    assert video.reason is not None
+    assert "video" in video.reason
+    assert video.grades is not None
+    assert video.grades.chat.note == (
+        "YouTube videos have no chat replay here, so the score leaves chat out"
+    )
+    assert video.grades.viewer_clips.note == (
+        "YouTube videos have no viewer clips, so the score leaves them out"
+    )
+    assert video.grades.audio.note == "The loudest moment of the video"
+    assert video.grades.most_replayed is not None
+    assert video.grades.most_replayed.note == "One of the most replayed parts of the video"
+    for detail in video.signal_details:
+        assert "stream" not in detail.label.lower()
+        assert "stream" not in detail.detail.lower()
+    assert "stream" not in (video.title or "").lower()
+    assert "stream" not in (video.reason or "").lower()
+
+    (quiet,) = explain_candidates([_candidate(1)], youtube=True, replay_peaks={"c001": 0.1})
+    assert quiet.title == "Quiet moment"
+    assert quiet.grades is not None
+    assert quiet.grades.most_replayed is not None
+    assert quiet.grades.most_replayed.grade == "D"
+    (unmeasured,) = explain_candidates([_candidate(1)], youtube=True)
+    assert unmeasured.title == "Unmeasured moment"
+    assert unmeasured.grades is not None
+    assert unmeasured.grades.most_replayed is None
+
+
+def test_pause_alignment_ids_flags_errors_and_tiny_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cand = _candidate(1)
+
+    (both,) = explain_candidates([cand], pause_snapped_ids={"c001"})
+    assert any(
+        d.kind == "pause_snap" and d.detail == "Start and end aligned to speech pauses"
+        for d in both.signal_details
+    )
+    (end_only,) = explain_candidates([cand], pause_snapped_edges={"c001": (False, True)})
+    assert any(
+        d.kind == "pause_snap" and d.detail == "End aligned to a speech pause"
+        for d in end_only.signal_details
+    )
+
+    wav_path = tmp_path / "clip.wav"
+    wav_path.write_bytes(b"not-read-here")
+    n = 10
+    win = _windows(n)
+    chat = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.ones(n),
+            "chat_msg_rate_z": np.zeros(n),
+        }
+    )
+    # A candidate tiny window near the ends has less room than min_pause_s: no pause check there.
+    tiny = _write_wav(tmp_path / "tiny.wav", np.zeros(640, dtype=np.float32))
+    tiny_cand = _candidate(1, start_s=0.0, end_s=0.04)
+    (short,) = explain_candidates([tiny_cand], duration_s=0.04, audio_path=tiny)
+    assert all(d.kind != "pause_snap" for d in short.signal_details)
+
+    # Muted edge windows are not checked for pauses either.
+    muted_features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.ones(n),
+            "chat_msg_rate_z": np.zeros(n),
+            "audio_is_muted": np.ones(n),
+        }
+    )
+    (muted,) = explain_candidates(
+        [cand], windows=win, features=muted_features, duration_s=100.0, audio_path=wav_path
+    )
+    assert all(d.kind != "pause_snap" for d in muted.signal_details)
+
+    durations: list[float] = []
+
+    def fake_detect(
+        path: Path,
+        start_s: float,
+        end_s: float,
+        *,
+        duration_s: float,
+        params: object,
+        index: object,
+    ) -> None:
+        del path, start_s, end_s, params, index
+        durations.append(duration_s)
+        return None
+
+    monkeypatch.setattr(explain_module, "_detect_pause_alignment", fake_detect)
+    (from_index,) = explain_candidates([cand], windows=win, features=chat, audio_path=wav_path)
+    assert durations == [100.0]
+    assert all(d.kind != "pause_snap" for d in from_index.signal_details)
+
+    def broken_detect(*_: object, **__: object) -> None:
+        raise OSError("cannot read wav")
+
+    monkeypatch.setattr(explain_module, "_detect_pause_alignment", broken_detect)
+    with caplog.at_level(logging.WARNING):
+        out = explain_candidates([_candidate(1), _candidate(2, score=1.0)], audio_path=wav_path)
+    assert durations == [100.0]
+    assert any("skipping pause alignment check" in record.getMessage() for record in caplog.records)
+    assert all(all(d.kind != "pause_snap" for d in c.signal_details) for c in out)
+
+
+def test_most_replayed_grades_titles_reasons_and_clamp() -> None:
+    cand = _candidate(1)
+    n = 10
+    win = _windows(n)
+    audio = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "audio_rms_max": _spike(n, 2, 0.5, base=0.1),
+            "audio_rms_max_z": _spike(n, 2, 4.0),
+            "audio_is_muted": np.zeros(n),
+        }
+    )
+    loud = _candidate(1, start_s=15.0, end_s=45.0)
+    (loud_out,) = explain_candidates(
+        [loud], windows=win, features=audio, replay_peaks={"c001": 0.9}
+    )
+    assert loud_out.title == "Most replayed, loud moment"
+    assert loud_out.reason == (
+        "One of the most replayed parts of the video, and the stream hit its loudest point"
+    )
+    replay_detail = loud_out.signal_details[0]
+    assert replay_detail.kind == "most_replayed"
+    assert replay_detail.label == "Most replayed"
+    assert replay_detail.detail == "Replayed 90% as often as the video's most replayed part"
+
+    (a,) = explain_candidates([cand], replay_peaks={"c001": 0.92})
+    assert a.title == "Most replayed moment"
+    assert a.reason == "One of the most replayed parts of the video"
+    assert a.display_score == 92
+    assert a.grades is not None
+    assert a.grades.most_replayed is not None
+    assert a.grades.most_replayed.grade == "A"
+
+    (b,) = explain_candidates([cand], replay_peaks={"c001": 0.7})
+    assert b.title == "Often replayed moment"
+    assert b.reason == "Replayed more than most of the video"
+    assert b.display_score == 70
+    assert b.grades is not None
+    assert b.grades.most_replayed is not None
+    assert b.grades.most_replayed.grade == "B"
+
+    for missing in (None, float("nan"), float("-inf")):
+        (none,) = explain_candidates([cand], replay_peaks={"c001": missing})
+        assert none.grades is not None
+        assert none.grades.most_replayed is not None
+        assert none.grades.most_replayed.grade is None
+        assert none.grades.most_replayed.note == (
+            "YouTube's Most replayed curve doesn't cover this part, so the score leaves it out"
+        )
+        assert none.display_score is None
+        assert all(d.kind != "most_replayed" for d in none.signal_details)
+
+    (clamped,) = explain_candidates([cand], replay_peaks={"c001": 1.5})
+    assert clamped.signal_details[0].detail.endswith(
+        "Replayed 100% as often as the video's most replayed part"
+    )
+    assert clamped.display_score == 100
+
+    (low,) = explain_candidates([cand], replay_peaks={"c001": -0.2})
+    assert low.title == "Quiet stream moment"
+    assert low.grades is not None
+    assert low.grades.most_replayed is not None
+    assert low.grades.most_replayed.grade == "D"
+    assert low.display_score == 0
+
+
+def test_candidate_stats_and_feature_frame_shapes() -> None:
+    n = 3
+    win = _windows(n)
+    cand = _candidate(1, start_s=0.0, end_s=30.0)
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": [1.0, float("nan"), 2.345],
+            "audio_rms_max_z": [1.0, 9.0, 2.5],
+            "audio_is_muted": [0.0, 1.0, 0.0],
+            "audio_silence_frac": [0.0, 0.0, 0.0],
+            "chat_emote_frac": [float("nan")] * n,
+            "text": ["secret", "words", "here"],
+        }
+    )
+
+    stats = candidate_stats([cand], windows=win, features=features)
+    assert stats == [{"chat_msg_rate": 2.35, "audio_rms_max_z": 2.5}]
+    assert candidate_stats([cand]) == [{}]
+
+    no_allowed = pl.DataFrame({"window_id": win["window_id"], "text": ["a", "b", "c"]})
+    assert candidate_stats([cand], windows=win, features=no_allowed) == [{}]
+    no_window_id = pl.DataFrame({"chat_msg_rate": [1.0, 2.0, 3.0]})
+    assert candidate_stats([cand], windows=win, features=no_window_id) == [{}]
+    with_span = pl.DataFrame(
+        {"start_s": [0.0, 10.0], "end_s": [10.0, 20.0], "chat_msg_rate": [1.5, 4.0]}
+    )
+    assert candidate_stats([cand], features=with_span) == [{"chat_msg_rate": 4.0}]
+    no_span = pl.DataFrame({"chat_msg_rate": [1.0]})
+    assert candidate_stats([cand], features=no_span) == [{}]
+    empty_windows = win.head(0)
+    assert candidate_stats(
+        [cand],
+        windows=empty_windows,
+        features=pl.DataFrame({"window_id": ["w0000"], "chat_msg_rate": [1.0]}),
+    ) == [{}]
+
+
+def test_reactions_without_rates_and_with_a_zero_window_rate() -> None:
+    n = 10
+    win = _windows(n)
+    cand = _candidate(1, start_s=15.0, end_s=45.0)
+    no_rates = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_laugh_rate": _spike(n, 2, 0.5),
+            "chat_msg_rate_z": _spike(n, 2, 2.0),
+        }
+    )
+    (out,) = explain_candidates([cand], windows=win, features=no_rates)
+    laugh = next(d for d in out.signal_details if d.kind == "chat_laugh")
+    assert laugh.detail.startswith("Laughs in chat (reactions z=")
+
+    zero_rate = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.zeros(n),
+            "chat_laugh_rate": _spike(n, 2, 0.5),
+        }
+    )
+    (quiet,) = explain_candidates([cand], windows=win, features=zero_rate)
+    assert all(d.kind != "chat_laugh" for d in quiet.signal_details)
+    assert quiet.grades is not None
+    assert quiet.grades.chat.grade is None
+
+
+def test_unmeasured_audio_and_loudness_without_finite_rms() -> None:
+    n = 5
+    win = _windows(n)
+    audio = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "audio_rms_max": np.full(n, float("nan")),
+            "audio_rms_max_z": _spike(n, 1, 2.5),
+            "audio_is_muted": np.zeros(n),
+        }
+    )
+    outside = _candidate(1, start_s=1000.0, end_s=1030.0)
+    (none_outside,) = explain_candidates([outside], windows=win, features=audio)
+    assert none_outside.grades is not None
+    assert none_outside.grades.audio.grade is None
+    assert (
+        none_outside.grades.audio.note == "Audio wasn't measured here, so the score leaves it out"
+    )
+
+    inside = _candidate(1, start_s=5.0, end_s=15.0)
+    (peak,) = explain_candidates([inside], windows=win, features=audio)
+    loudness = next(d for d in peak.signal_details if d.kind == "audio_loudness")
+    assert loudness.detail.startswith("Peak loudness (z=2.5)")
+
+
+def test_loudness_lookback_reports_hours() -> None:
+    n = 220
+    win = _windows(n, step_s=60.0)
+    rms = np.full(n, 0.2)
+    rms[0] = 0.9
+    rms[200] = 0.5
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "audio_rms_max": rms,
+            "audio_rms_max_z": _spike(n, 200, 2.0),
+            "audio_is_muted": np.zeros(n),
+        }
+    )
+    cand = _candidate(1, start_s=12_000.0, end_s=12_060.0)
+    (out,) = explain_candidates([cand], windows=win, features=features)
+    loudness = next(d for d in out.signal_details if d.kind == "audio_loudness")
+    assert loudness.detail.startswith("Loudest in over 3 hours (z=2.0)")
+
+
+def test_titles_for_laughter_hype_shock_and_cheer() -> None:
+    n = 10
+    win = _windows(n)
+    cand = _candidate(1, start_s=15.0, end_s=45.0)
+
+    laugh = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": _spike(n, 2, 2.0, base=1.0),
+            "chat_msg_rate_z": _spike(n, 2, 2.0),
+            "chat_laugh_rate": _spike(n, 2, 0.5),
+            "audio_evt_laughter": _spike(n, 2, 0.9),
+        }
+    )
+    (laugh_out,) = explain_candidates([cand], windows=win, features=laugh)
+    assert laugh_out.title == "Laughter & chat burst"
+
+    hype_loud = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": _spike(n, 2, 2.0, base=1.0),
+            "chat_msg_rate_z": _spike(n, 2, 2.0),
+            "chat_hype_rate": _spike(n, 2, 0.5),
+            "audio_rms_max": _spike(n, 2, 0.5, base=0.1),
+            "audio_rms_max_z": _spike(n, 2, 2.5),
+            "audio_is_muted": np.zeros(n),
+        }
+    )
+    (hype_out,) = explain_candidates([cand], windows=win, features=hype_loud)
+    assert hype_out.title == "Loud audio & hype chat"
+
+    hype_big = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": _spike(n, 2, 2.0, base=1.0),
+            "chat_msg_rate_z": _spike(n, 2, 3.0),
+            "chat_hype_rate": _spike(n, 2, 0.5),
+        }
+    )
+    (big_out,) = explain_candidates([cand], windows=win, features=hype_big)
+    assert big_out.title == "Hype chat surge"
+    hype_mild = hype_big.with_columns(pl.Series("chat_msg_rate_z", _spike(n, 2, 2.0)))
+    (mild_out,) = explain_candidates([cand], windows=win, features=hype_mild)
+    assert mild_out.title == "Hyped-up chat"
+
+    shock = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": _spike(n, 2, 2.0, base=1.0),
+            "chat_msg_rate_z": _spike(n, 2, 2.0),
+            "chat_shock_rate": _spike(n, 2, 0.5),
+            "audio_evt_scream": _spike(n, 2, 0.9),
+        }
+    )
+    (shock_out,) = explain_candidates([cand], windows=win, features=shock)
+    assert shock_out.title == "Shocked shout & chat spike"
+
+    cheer_only = pl.DataFrame({"window_id": win["window_id"], "audio_evt_cheer": _spike(n, 2, 0.9)})
+    (cheer_alone,) = explain_candidates([cand], windows=win, features=cheer_only)
+    assert cheer_alone.title == "Cheering moment"
+    cheer_chat = cheer_only.with_columns(
+        pl.Series("chat_msg_rate", np.ones(n)),
+        pl.Series("chat_msg_rate_z", _spike(n, 2, 2.0)),
+    )
+    (cheer_with_chat,) = explain_candidates([cand], windows=win, features=cheer_chat)
+    assert cheer_with_chat.title == "Cheering & chat surge"
+
+
+def test_no_finite_chat_rate_silence_without_rms_and_reaction_vod_z_edges() -> None:
+    n = 10
+    win = _windows(n)
+    cand = _candidate(1, start_s=15.0, end_s=45.0)
+    all_nan_rate = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.full(n, float("nan")),
+            "chat_msg_rate_z": _spike(n, 2, 2.0),
+            "chat_event_count": np.full(n, 0.25),
+        }
+    )
+    (nan_out,) = explain_candidates([cand], windows=win, features=all_nan_rate)
+    rate = next(d for d in nan_out.signal_details if d.kind == "chat_rate")
+    assert rate.detail == "z=2.0 against the stream's usual rate"
+    assert all(d.kind != "chat_events" for d in nan_out.signal_details)
+
+    no_rms = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "audio_rms_max_z": _spike(n, 2, 3.0),
+            "audio_silence_frac": np.zeros(n),
+            "audio_is_muted": np.zeros(n),
+        }
+    )
+    (loud,) = explain_candidates([cand], windows=win, features=no_rms)
+    assert _grades(loud)[1] == "A"
+
+    nan_reactions = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.ones(n),
+            "chat_msg_rate_z": np.zeros(n),
+            "chat_laugh_rate": np.full(n, float("nan")),
+        }
+    )
+    (nan_reaction_out,) = explain_candidates([cand], windows=win, features=nan_reactions)
+    assert _grades(nan_reaction_out)[0] == "D"
+    assert all(d.kind != "chat_laugh" for d in nan_reaction_out.signal_details)
+
+    flat_reactions = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.ones(n),
+            "chat_msg_rate_z": np.zeros(n),
+            "chat_laugh_rate": np.zeros(n),
+        }
+    )
+    (flat_out,) = explain_candidates([cand], windows=win, features=flat_reactions)
+    assert _grades(flat_out)[0] == "D"

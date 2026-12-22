@@ -167,6 +167,7 @@ export function nudgeStart(
   deltaS: number,
   bounds: TrimBounds,
 ): TrimInterval {
+  const delta = Number.isNaN(deltaS) ? 0 : deltaS;
   const minStart = fitMaxDurationStart(bounds.minStartS, current.endS, bounds);
   const maxStart = cleanWithin(
     current.endS - MIN_TRIM_DURATION_S,
@@ -174,7 +175,7 @@ export function nudgeStart(
     bounds.maxEndS,
   );
   const nextStart = fitMaxDurationStart(
-    roundWithin(current.startS + deltaS, minStart, maxStart),
+    roundWithin(current.startS + delta, minStart, maxStart),
     current.endS,
     bounds,
   );
@@ -187,6 +188,7 @@ export function nudgeEnd(
   deltaS: number,
   bounds: TrimBounds,
 ): TrimInterval {
+  const delta = Number.isNaN(deltaS) ? 0 : deltaS;
   const maxEnd = fitMaxDurationEnd(current.startS, bounds.maxEndS, bounds);
   const minEnd = cleanWithin(
     current.startS + MIN_TRIM_DURATION_S,
@@ -195,7 +197,7 @@ export function nudgeEnd(
   );
   const nextEnd = fitMaxDurationEnd(
     current.startS,
-    roundWithin(current.endS + deltaS, minEnd, maxEnd),
+    roundWithin(current.endS + delta, minEnd, maxEnd),
     bounds,
   );
   return { startS: current.startS, endS: nextEnd };

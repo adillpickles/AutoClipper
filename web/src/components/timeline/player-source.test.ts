@@ -135,6 +135,25 @@ describe("playerMode", () => {
     expect(wants(youtube)).toBe(true);
   });
 
+  it("tells a YouTube copy still being prepared from one that can't play (#376)", () => {
+    const youtube = { videoId: "yt-AbCdEfGhIjK", localFile: true };
+    // No answer yet after the wait: the copy is still being prepared, or the server is slow.
+    expect(mode({ ...youtube, gaveUp: true })).toEqual({
+      kind: "none",
+      note: `${TWITCH_REASONS.slow}, so there's no video to play here.`,
+    });
+    // The server answered, and there's no copy to play.
+    expect(mode({ ...youtube, previewsAnswered: true, gaveUp: true })).toEqual({
+      kind: "none",
+      note: `${TWITCH_REASONS.youtube}, so there's no video to play here.`,
+    });
+    // It turned up after the wait: it plays.
+    expect(mode({ ...youtube, sources: [WHOLE], gaveUp: true })).toEqual({
+      kind: "file",
+      note: null,
+    });
+  });
+
   it("keeps Twitch once it is showing, even when a whole file turns up later", () => {
     for (const twitch of ["loading", "ready"] as const) {
       expect(mode({ twitch, sources: [WHOLE] })).toEqual({

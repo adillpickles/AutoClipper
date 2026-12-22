@@ -228,6 +228,11 @@ def _read(source: Path, *, runner: Runner | None, has_audio: bool) -> ResetTimel
         if key and pos >= 0:  # a window starts at a keyframe's byte position
             offset_s = 0.0 if segment == 0 else offsets_us[segment - 1] / 1_000_000
             keyframes.append((round(time_s + offset_s - container_start_s, 6), pos))
+    if not keyframes:
+        raise TimelineError(
+            f"{source.name}: its timestamps restart ({resets} time(s)) but it has no video "
+            "keyframe with a position to cut from"
+        )
     log.info("timeline resets source=%s n=%d", source, resets)
     return ResetTimeline(keyframes=tuple(keyframes), n_resets=resets)
 
