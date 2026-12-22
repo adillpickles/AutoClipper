@@ -400,3 +400,137 @@ def test_a_real_analysis_is_unchanged_when_the_helper_is_off_or_fails(
 
     assert ranking(failed) == ranking(plain)
     assert all("ai_summary" not in c for c in failed["candidates"])
+
+
+# --- Hardening (L10): the settings file and what never leaks ------------------------------------
+
+
+def test_a_key_too_long_for_the_request_is_refused_without_echoing_it(
+    make: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    client, _ = make()
+    long_key = "sk-" + "a" * 2000
+
+    response = put(client, {"enabled": True, "provider": "deepseek", "api_key": long_key})
+    check = client.post(f"{API}/ai-helper/test", json={"provider": "deepseek", "api_key": long_key})
+
+    assert (response.status_code, code(response)) == (422, "invalid_request")
+    assert "a" * 50 not in response.text
+    assert check.status_code == 422
+    assert "a" * 50 not in check.text
+
+
+def test_the_key_never_reaches_the_server_logs(
+    make: Callable[..., tuple[TestClient, MockService]], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("DEBUG")
+    provider = Provider(lambda r: httpx.Response(401, text=r.headers["authorization"]))
+    client, _ = make(ai_transport=provider.transport())
+
+    put(client, {"enabled": True, "provider": "deepseek", "api_key": KEY})
+    put(client, {"enabled": True, "provider": "deepseek", "api_key": "bad key with spaces"})
+    client.post(f"{API}/ai-helper/test", json={"provider": "deepseek"})
+    client.post(f"{API}/ai-helper/test", json={"provider": "deepseek", "api_key": OTHER_KEY})
+
+    assert len(provider.requests) == 2
+    assert KEY not in caplog.text
+    assert OTHER_KEY not in caplog.text
+    assert "bad key with spaces" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"enabled": True, "provider": "deepseek", "api_key": "sk-0123456789\n"},
+        {"enabled": True, "provider": "deepseek", "api_key": "sk short"},
+        {"enabled": True, "provider": "deepseek", "api_key": 12345678901},
+        {"enabled": "yes", "provider": "deepseek", "api_key": KEY},
+        {"enabled": True, "provider": "elsewhere", "api_key": KEY},
+        ["enabled"],
+    ],
+)
+def test_a_settings_file_that_isnt_right_never_turns_the_helper_on(
+    tmp_path: Path, raw: object
+) -> None:
+    path = tmp_path / ai_settings.FILE_NAME
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    saved = ai_settings.load(path)
+
+    assert saved.config() is None
+    assert saved.enabled is False
+
+
+def test_saving_replaces_the_file_whole_and_keeps_the_old_one_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import SecretStr
+
+    path = tmp_path / "data" / ai_settings.FILE_NAME
+    first = ai_settings.SavedAiHelper(enabled=True, api_key=SecretStr(KEY))
+    ai_settings.save(path, first)
+
+    def broken(_source: Path, _target: Path) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ai_settings, "replace_with_retry", broken)
+    with pytest.raises(OSError, match="disk full"):
+        ai_settings.save(path, ai_settings.SavedAiHelper(api_key=SecretStr(OTHER_KEY)))
+
+    assert [p.name for p in path.parent.iterdir()] == [ai_settings.FILE_NAME]
+    assert ai_settings.load(path).api_key is not None
+    assert ai_settings.load(path).config() is not None
+    assert KEY in path.read_text(encoding="utf-8")
+    assert KEY not in repr(ai_settings.load(path))
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "getuid"), reason="POSIX permissions")
+def test_the_settings_file_is_owner_only_on_posix(tmp_path: Path) -> None:
+    import os
+    import stat
+
+    from pydantic import SecretStr
+
+    old = os.umask(0)
+    try:
+        path = tmp_path / ai_settings.FILE_NAME
+        ai_settings.save(path, ai_settings.SavedAiHelper(api_key=SecretStr(KEY)))
+    finally:
+        os.umask(old)
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_with_the_helper_off_an_analysis_makes_no_network_call(
+    make: Callable[..., tuple[TestClient, MockService]],
+    synthetic: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key saved but the helper off: nothing reaches the helper's HTTP code or any socket."""
+    import socket
+
+    from autoclipper.models import ai_helper
+
+    def no_call(*_args: object, **_kwargs: object) -> bytes:
+        raise AssertionError("the AI helper made a request while off")
+
+    real_connect = socket.socket.connect
+
+    def loopback_only(sock: socket.socket, address: Any) -> None:  # noqa: ANN401
+        # The event loop's own socket pair (Windows) connects on loopback; nothing else may.
+        if not (isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")):
+            raise AssertionError(f"a network connection was opened to {address!r}")
+        real_connect(sock, address)
+
+    monkeypatch.setattr(ai_helper, "request_json", no_call)
+    monkeypatch.setattr(socket.socket, "connect", loopback_only)
+    provider = Provider()
+    client, service = make(data_dir=synthetic, ai_transport=provider.transport())
+    put(client, {"enabled": True, "provider": "deepseek", "api_key": KEY})
+    put(client, {"enabled": False, "provider": "deepseek"})
+
+    result = _run(client)
+
+    assert service.ai_helper_config() is None
+    assert "ai_helper" not in result
+    assert provider.requests == []

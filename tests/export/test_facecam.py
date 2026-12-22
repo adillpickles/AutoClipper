@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 
 from autoclipper.cli import ExitCode, app
 from autoclipper.export import clip as clip_module
+from autoclipper.export import facecam as facecam_module
 from autoclipper.export.clip import (
     ClipSpec,
     LayoutWarning,
@@ -28,19 +29,34 @@ from autoclipper.export.facecam import (
     FaceBox,
     FacecamCache,
     FacecamDetection,
+    FacecamSample,
     FacecamStatus,
     FaceDetector,
     GrayFrame,
     Region,
+    _border_run,  # pyright: ignore[reportPrivateUsage]
+    _center_in,  # pyright: ignore[reportPrivateUsage]
+    _coverage,  # pyright: ignore[reportPrivateUsage]
+    _is_live,  # pyright: ignore[reportPrivateUsage]
+    _keep_pending,  # pyright: ignore[reportPrivateUsage]
     _padded_corner_box,  # pyright: ignore[reportPrivateUsage]
+    _search_vod,  # pyright: ignore[reportPrivateUsage]
+    _Side,  # pyright: ignore[reportPrivateUsage]
+    _side,  # pyright: ignore[reportPrivateUsage]
+    _vod_files,  # pyright: ignore[reportPrivateUsage]
+    _within_borders,  # pyright: ignore[reportPrivateUsage]
     detect_facecam,
     haar_face_detector,
+    keep_detections_on_disk,
     locate_facecam,
+    read_frames,
     read_gray_frame,
+    read_gray_frames,
     sample_times,
 )
+from autoclipper.export.facecam_memory import FacecamMemory, FacecamObservation
 from autoclipper.export.reframe import CenterCrop, StackedLayout, stacked_layout_from_region
-from autoclipper.ffmpeg import CommandResult, FFmpegCommand, FFmpegExitError
+from autoclipper.ffmpeg import CommandResult, FFmpegCommand, FFmpegError, FFmpegExitError
 
 WIDTH, HEIGHT = 640, 360
 BOTTOM_LEFT_CAM: Region = (0.0, 0.6, 0.3, 0.4)
@@ -715,3 +731,363 @@ def test_the_export_command_falls_back_to_center_crop_without_a_facecam(
     assert "Warning: no facecam detected" in result.output
     assert "center_crop" in result.output
     assert list((tmp_path / "artifacts" / "cache" / "facecam").glob("*.json"))
+
+
+# --- Coverage: malformed JSON, frame readers, internal helpers and cache -------------------------
+
+
+@pytest.mark.parametrize(
+    ("data", "error", "match"),
+    [
+        pytest.param(
+            ["not", "an", "object"], TypeError, "sample must be an object", id="not-object"
+        ),
+        pytest.param(
+            {"time_s": 1.0, "state": "elsewhere"}, ValueError, "bad sample state", id="bad-state"
+        ),
+        pytest.param(
+            {"time_s": 1.0, "state": "no_face", "motion": "nope"},
+            TypeError,
+            "motion must be a list",
+            id="motion-not-list",
+        ),
+        pytest.param(
+            {"time_s": 1.0, "state": "facecam", "face": [0.1, 0.2]},
+            ValueError,
+            "bad region",
+            id="bad-face-region",
+        ),
+    ],
+)
+def test_malformed_samples_are_rejected(data: object, error: type[Exception], match: str) -> None:
+    with pytest.raises(error, match=match):
+        FacecamSample.from_json(data)
+
+
+def test_a_sample_without_a_face_or_motion_reads_back() -> None:
+    sample = FacecamSample.from_json({"time_s": 1.5, "state": "no_face"})
+
+    assert sample == FacecamSample(1.5, "no_face")
+
+
+@pytest.mark.parametrize(
+    ("data", "error", "match"),
+    [
+        pytest.param(
+            {"status": "gone", "frames": 7, "face_frames": 0},
+            ValueError,
+            "bad status",
+            id="bad-status",
+        ),
+        pytest.param(
+            {"status": "not_found", "frames": "7", "face_frames": 0},
+            ValueError,
+            "bad frame counts",
+            id="bad-frame-counts",
+        ),
+        pytest.param(
+            {"status": "not_found", "frames": 7, "face_frames": 0, "samples": "bad"},
+            TypeError,
+            "samples must be a list",
+            id="samples-not-list",
+        ),
+        pytest.param(
+            {"status": "not_found", "frames": 7, "face_frames": 0, "origin": "elsewhere"},
+            ValueError,
+            "bad origin",
+            id="bad-origin",
+        ),
+    ],
+)
+def test_malformed_detections_are_rejected(
+    data: dict[str, object], error: type[Exception], match: str
+) -> None:
+    with pytest.raises(error, match=match):
+        FacecamDetection.from_json(data)
+
+
+def test_a_missing_haar_cascade_file_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cv2
+
+    class EmptyCascade:
+        def empty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(facecam_module, "_cascade", None)
+    monkeypatch.setattr(cv2, "CascadeClassifier", lambda _path: EmptyCascade())
+
+    with pytest.raises(RuntimeError, match="couldn't load the face cascade"):
+        haar_face_detector(np.zeros((20, 20), dtype=np.uint8))
+
+
+def test_the_haar_cascade_is_loaded_once_and_reused(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cv2
+
+    class FakeCascade:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def empty(self) -> bool:
+            return False
+
+        def detectMultiScale(self, frame: GrayFrame, **kwargs: object) -> np.ndarray:
+            self.calls += 1
+            return np.array([[1, 2, 3, 4]])
+
+    cascade = FakeCascade()
+    monkeypatch.setattr(facecam_module, "_cascade", cascade)
+    monkeypatch.setattr(cv2, "CascadeClassifier", FakeCascade)
+    frame = np.zeros((20, 20), dtype=np.uint8)
+
+    assert haar_face_detector(frame) == [(1, 2, 3, 4)]
+    assert haar_face_detector(frame) == [(1, 2, 3, 4)]
+    assert cascade.calls == 2
+
+
+def test_read_gray_frames_skips_missing_frames_and_rejects_mixed_sizes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frame = np.zeros((4, 6), dtype=np.uint8)
+    calls: list[float] = []
+
+    def fake(
+        source: Path, time_s: float, *, width: int = 640, runner: object = None
+    ) -> GrayFrame | None:
+        calls.append(time_s)
+        return None if time_s == 2.0 else frame
+
+    monkeypatch.setattr(facecam_module, "read_gray_frame", fake)
+    frames = read_gray_frames(tmp_path / "vod.mp4", [0.0, 1.0, 2.0])
+
+    assert frames == [frame, frame]
+    assert sorted(calls) == [0.0, 1.0, 2.0]
+
+    def mixed(source: Path, time_s: float, *, width: int = 640, runner: object = None) -> GrayFrame:
+        return frame if time_s == 0.0 else np.zeros((5, 6), dtype=np.uint8)
+
+    monkeypatch.setattr(facecam_module, "read_gray_frame", mixed)
+    with pytest.raises(FFmpegError, match="different sizes"):
+        read_gray_frames(tmp_path / "vod.mp4", [0.0, 1.0])
+
+
+def test_read_frames_rejects_frames_of_different_sizes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def mixed(
+        source: Path, time_s: float, *, width: int = 640, runner: object = None
+    ) -> np.ndarray:
+        return np.zeros((4, 6, 3) if time_s == 0.0 else (5, 6, 3), dtype=np.uint8)
+
+    monkeypatch.setattr(facecam_module, "read_frame", mixed)
+
+    with pytest.raises(FFmpegError, match="different sizes"):
+        read_frames(tmp_path / "vod.mp4", [0.0, 1.0])
+
+
+def test_a_close_border_around_the_face_is_skipped_for_the_overlay_farther_out() -> None:
+    rng = np.random.default_rng(11)
+    cam: Region = (0.0, 0.45, 0.35, 0.55)
+    face: Region = (0.1, 0.6, 0.08, 0.14)
+    frames: list[GrayFrame] = []
+    boxes: list[FaceBox | None] = []
+    fx, fy, fw, fh = _px(face)
+    for _ in range(7):
+        blocks = rng.integers(0, 80, size=(9, 16), dtype=np.uint8)
+        frame: GrayFrame = np.kron(blocks, np.ones((40, 40), dtype=np.uint8))
+        cx, cy, cw, ch = _px(cam)
+        frame[cy : cy + ch, cx : cx + cw] = 200
+        # Two dark bars hug the face's sides, so the first edges found around it are too
+        # close together for a webcam box; the outer border is found farther out instead.
+        frame[cy : cy + ch, fx - 6 : fx - 2] = 0
+        frame[cy : cy + ch, fx + fw + 2 : fx + fw + 6] = 0
+        frame[fy : fy + fh, fx : fx + fw] = rng.integers(140, 255, size=(fh, fw), dtype=np.uint8)
+        frames.append(frame)
+        boxes.append((fx, fy, fw, fh))
+
+    found = locate_facecam(frames, face_detector=fake_detector(frames, boxes))
+
+    assert found.status == "found"
+    assert found.region is not None
+    x, y, w, h = found.region
+    assert x <= face[0]  # the box still holds the face
+    assert y == pytest.approx(cam[1], abs=0.01)
+    assert h == pytest.approx(cam[3], abs=0.01)
+    assert x + w == pytest.approx(cam[0] + cam[2], abs=0.01)  # the outer webcam border
+
+
+def test_an_overlay_border_around_a_box_larger_than_an_overlay_is_full_camera() -> None:
+    cam: Region = (0.0, 0.0, 0.6, 0.6)
+    face: Region = (0.25, 0.2, 0.12, 0.2)
+    frames, boxes = make_frames(cam=cam, faces=[face] * 7)
+
+    found = locate_facecam(frames, face_detector=fake_detector(frames, boxes))
+
+    assert found.status == "full_camera"
+    assert found.region is None
+    assert "isn't an overlay" in found.message
+
+
+def test_a_live_check_needs_two_frames_and_a_face_area() -> None:
+    frame = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
+
+    assert not _is_live([frame], [(10, 10, 50, 50)])
+    assert not _is_live([frame, frame], [(10, 10, 0, 0)])
+
+
+def test_coverage_is_zero_outside_the_frame() -> None:
+    edges = np.zeros((10, 10), dtype=np.float32)
+
+    assert _coverage(edges, 5.0, (8, 8)) == 0.0
+    assert _coverage(edges, 20.0, (0, 10)) == 0.0
+
+
+def test_a_tiny_edge_search_falls_back_to_the_padded_side() -> None:
+    edges = np.zeros((100, 100), dtype=np.float32)
+
+    side = _side(
+        edges,
+        face_edge=50.0,
+        face_size=1.0,
+        face_span=(20, 40),
+        limit=100,
+        direction=-1,
+        start=0.1,
+    )
+
+    assert side.kind == "pad"
+    assert side.position == pytest.approx(49.0)
+
+
+def test_a_border_run_outside_the_edges_or_missing_at_the_middle_is_none() -> None:
+    edges = np.zeros((20, 10), dtype=np.float32)
+
+    assert _border_run(edges, 50.0, (0, 20)) is None
+    assert _border_run(edges, 5.0, (0, 20)) is None
+    assert _border_run(edges, 5.0, (100, 110)) is None
+
+
+def test_within_borders_ignores_sides_without_a_run() -> None:
+    edges = np.zeros((50, 50), dtype=np.float32)
+    side = _Side(25.0, "edge", (0.0, "frame"))
+    near = _Side(10.0, "pad", (10.0, "pad"))
+    far = _Side(40.0, "pad", (40.0, "pad"))
+
+    assert _within_borders(edges, edges, (side, side), near, far, (10, 20), (10, 20), 50) == (
+        near,
+        far,
+    )
+
+
+def test_within_borders_moves_a_near_side_in_to_a_corner() -> None:
+    side_edges = np.zeros((100, 100), dtype=np.float32)
+    side_edges[10:100, 50] = 100.0
+    cross_edges = np.zeros((100, 100), dtype=np.float32)
+    cross_edges[20:80, 10] = 100.0
+    side = _Side(50.0, "edge", (0.0, "frame"))
+    near = _Side(5.0, "edge", (5.0, "pad"))
+    far = _Side(90.0, "pad", (90.0, "pad"))
+
+    moved_near, moved_far = _within_borders(
+        side_edges, cross_edges, (side, side), near, far, (40, 60), (20, 80), 100
+    )
+
+    assert (moved_near.position, moved_near.kind) == (10.0, "edge")
+    assert moved_far is far
+
+
+def test_center_in_uses_a_small_slack() -> None:
+    region = (0.2, 0.2, 0.3, 0.4)
+
+    assert _center_in((0.3, 0.3, 0.1, 0.1), region)
+    assert not _center_in((0.0, 0.0, 0.1, 0.1), region)
+
+
+def test_vod_files_lists_only_segment_files_in_order(tmp_path: Path) -> None:
+    folder = tmp_path / "video" / "123"
+    folder.mkdir(parents=True)
+    source = folder / "segment-100-200.mp4"
+    source.write_bytes(b"x")
+    other = folder / "segment-0-50.mp4"
+    other.write_bytes(b"y")
+    (folder / "notes.txt").write_text("x", encoding="utf-8")
+    (folder / "segment-50-100.mp4").mkdir()
+
+    assert _vod_files(source) == [(other, 50.0), (source, 100.0)]
+
+
+def test_vod_files_of_a_missing_segment_folder_falls_back_to_the_source(tmp_path: Path) -> None:
+    source = tmp_path / "missing" / "video" / "123" / "segment-0-10.mp4"
+
+    assert _vod_files(source) == [(source, None)]
+
+
+def test_a_vod_search_without_a_vod_or_memory_is_skipped(tmp_path: Path) -> None:
+    source = tmp_path / "vod.mp4"
+
+    def detector(_frame: GrayFrame) -> list[FaceBox]:
+        return []
+
+    memory = FacecamMemory(tmp_path / "memory")
+    assert _search_vod(None, "123", None, source, detector, None, None) is None
+    assert _search_vod(memory, None, None, source, detector, None, None) is None
+    assert _search_vod(memory, "", None, source, detector, None, None) is None
+
+
+def test_the_in_memory_cache_keeps_only_the_most_recent_detections() -> None:
+    cache = FacecamCache(max_entries=2)
+    detections = {
+        key: FacecamDetection("not_found", None, None, 7, 0, key) for key in ("a", "b", "c")
+    }
+
+    for key, detection in detections.items():
+        cache.put(key, detection)
+
+    assert cache.get("a") is None
+    assert cache.get("b") == detections["b"]
+    assert cache.get("c") == detections["c"]
+
+
+def test_a_cache_write_failure_is_logged_and_keeps_the_entry_in_memory(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")
+    cache = FacecamCache(blocked)
+    detection = FacecamDetection("not_found", None, None, 7, 0, "none")
+
+    with caplog.at_level(logging.WARNING, logger="autoclipper.export.facecam"):
+        cache.put("entry", detection)
+
+    assert cache.get("entry") == detection
+    assert any("couldn't write facecam cache entry" in r.getMessage() for r in caplog.records)
+
+
+def test_the_process_cache_can_be_pointed_at_a_folder(tmp_path: Path) -> None:
+    old = facecam_module._DEFAULT_CACHE.directory  # pyright: ignore[reportPrivateUsage]
+    try:
+        keep_detections_on_disk(tmp_path)
+        assert facecam_module._DEFAULT_CACHE.directory == tmp_path  # pyright: ignore[reportPrivateUsage]
+    finally:
+        keep_detections_on_disk(old)
+
+
+def test_pending_sightings_beyond_the_limit_drop_the_oldest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections import OrderedDict
+
+    monkeypatch.setattr(facecam_module, "_PENDING", OrderedDict())
+    monkeypatch.setattr(facecam_module, "_MAX_PENDING", 2)
+    store = FacecamMemory(tmp_path / "memory")
+    results = FacecamCache()
+    observation = FacecamObservation(TOP_RIGHT, None, "found", 3.0)
+
+    for key in ("k1", "k2", "k3"):
+        _keep_pending(key, store, "v", None, observation, results)
+
+    assert list(facecam_module._PENDING) == ["k2", "k3"]  # pyright: ignore[reportPrivateUsage]
+
+
+TOP_RIGHT = (0.74, 0.0, 0.26, 0.45)

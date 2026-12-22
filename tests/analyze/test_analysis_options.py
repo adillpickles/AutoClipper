@@ -200,6 +200,36 @@ def test_a_range_starting_at_the_vod_s_end_is_invalid_range_at_resolving_vod(
     assert not (tmp_path / "analysis").exists()
 
 
+# --- Clip count (default and explicit) ----------------------------------------------------------
+
+
+def test_auto_clip_count_and_an_explicit_count_are_recorded_on_the_result(
+    dataset: tuple[Path, str, float], lexicon: Lexicon, tmp_path: Path
+) -> None:
+    auto = run(dataset, lexicon, tmp_path / "auto")
+    assert auto.clip_count == 5  # 256 s: the automatic minimum
+
+    explicit = run(dataset, lexicon, tmp_path / "explicit", clip_count=2)
+    assert explicit.clip_count == 2
+    # The result keeps its ranked candidate list (up to MAX_CANDIDATES), not just the shown 2.
+    assert len(explicit.candidates) > 2
+
+    ranged = run(dataset, lexicon, tmp_path / "ranged", range_start_s=100.0)
+    assert ranged.clip_count == 5
+
+
+def test_a_bad_clip_count_is_refused_before_anything_runs(
+    dataset: tuple[Path, str, float], lexicon: Lexicon, tmp_path: Path
+) -> None:
+    stages: list[str] = []
+    with pytest.raises(ValueError, match="clip_count"):
+        run(dataset, lexicon, tmp_path, clip_count=0, on_stage=stages.append)
+    with pytest.raises(ValueError, match="clip_count"):
+        run(dataset, lexicon, tmp_path, clip_count=21, on_stage=stages.append)
+    assert stages == []
+    assert not (tmp_path / "analysis").exists()
+
+
 # --- Clip length and signal strength --------------------------------------------------------------
 
 
@@ -323,6 +353,7 @@ def test_the_cli_normalizes_a_range_like_the_api(
             "9100000001",
             f"--range={value}",
             "--clip-length=long",
+            "--clip-count=12",
             "--lexicon",
             str(LEXICON_PATH),
         ],
@@ -331,6 +362,7 @@ def test_the_cli_normalizes_a_range_like_the_api(
     assert result.exit_code == ExitCode.USER_ERROR, result.output
     assert "stopped by the test" in result.output
     assert (seen["range_start_s"], seen["range_end_s"], seen["clip_length"]) == (start, end, "long")
+    assert seen["clip_count"] == 12
 
 
 def test_the_cli_analyzes_part_of_a_vod_at_a_clip_length(
@@ -369,6 +401,7 @@ def test_the_cli_analyzes_part_of_a_vod_at_a_clip_length(
     saved = AnalysisResult.model_validate_json(
         result_path(artifacts, video_id).read_text(encoding="utf-8")
     )
+    assert saved.clip_count == 5
     assert saved.analysis_range == AnalysisRange(start_s=60.0, end_s=200.0)
     assert saved.candidates
     for candidate in saved.candidates:

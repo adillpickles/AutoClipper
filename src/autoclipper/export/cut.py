@@ -32,9 +32,9 @@ class InvalidIntervalError(ExportError, ValueError):
 class IntervalTooShortError(ExportError):
     """After padding and clamping to the media, less than the minimum duration remains.
 
-    Raised when the requested interval starts at or after the media's end (padding doesn't
-    change that), or when less than `MIN_CLIP_DURATION_S` of the padded interval lies inside
-    the media.
+    Raised when the requested interval starts at or after the media's end or ends at or before
+    the media's start (padding doesn't change that), or when less than `MIN_CLIP_DURATION_S`
+    of the padded interval lies inside the media.
     """
 
 
@@ -144,9 +144,11 @@ def plan_cut(
         The requested, padding and actual intervals.
 
     Raises:
-        InvalidIntervalError: The media bounds are not finite, or not ``0 <= start < end``.
-        IntervalTooShortError: The requested interval starts at or after the media's end, or less
-            than `min_duration_s` remains after padding and clamping.
+        InvalidIntervalError: The media bounds or `min_duration_s` are not finite, or the media
+            bounds are not ``0 <= start < end``.
+        IntervalTooShortError: The requested interval starts at or after the media's end, ends
+            at or before the media's start, or less than `min_duration_s` remains after padding
+            and clamping.
     """
     if not (
         math.isfinite(media_start_s)
@@ -157,6 +159,10 @@ def plan_cut(
             f"media bounds must be finite with 0 <= start < end, got "
             f"start={media_start_s!r} end={media_end_s!r}"
         )
+    if not (math.isfinite(min_duration_s) and min_duration_s >= 0):
+        raise InvalidIntervalError(
+            f"min_duration_s must be finite and >= 0, got {min_duration_s!r}"
+        )
     pad = ContextPadding() if padding is None else padding
     padded_start_s = requested.start_s - pad.before_s
     padded_end_s = requested.end_s + pad.after_s
@@ -165,6 +171,12 @@ def plan_cut(
         # Padding could reach back into the media, but the clip would hold none of the request.
         raise IntervalTooShortError(
             f"the interval {requested.start_s:g}-{requested.end_s:g} s starts at or after the end "
+            f"of the media ({media})"
+        )
+    if requested.end_s <= media_start_s:
+        # Padding could reach forward into the media, but the clip would hold none of it.
+        raise IntervalTooShortError(
+            f"the interval {requested.start_s:g}-{requested.end_s:g} s ends at or before the start "
             f"of the media ({media})"
         )
     start_s = max(media_start_s, padded_start_s)

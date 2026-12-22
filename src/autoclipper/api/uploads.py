@@ -20,6 +20,7 @@ from fastapi import APIRouter, Request, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
+from autoclipper.api.origins import OriginCheck
 from autoclipper.ffmpeg import FFmpegError, probe
 from autoclipper.schemas import ApiError, ErrorResponse, VideoUpload
 
@@ -176,17 +177,12 @@ def create_uploads_router(
     allowed_origins: Sequence[str] = (),
 ) -> APIRouter:
     """Create the FastAPI router exposing ``POST /api/v1/uploads``."""
-    normalized_origins = frozenset(o.strip().rstrip("/").lower() for o in allowed_origins if o)
+    origins = OriginCheck(allowed_origins)
     router = APIRouter(prefix=prefix)
 
     @router.post("/uploads", response_model=VideoUpload, status_code=201)
     async def upload_video(request: Request, filename: str | None = None) -> Response:
-        origin = request.headers.get("origin")
-        if (
-            origin is not None
-            and normalized_origins
-            and origin.strip().rstrip("/").lower() not in normalized_origins
-        ):
+        if not origins.allows(request):
             return _error_response(
                 403,
                 "origin_not_allowed",

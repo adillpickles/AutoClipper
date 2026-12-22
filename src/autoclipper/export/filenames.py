@@ -79,7 +79,12 @@ def sanitize_filename_component(
     Normalizes Unicode with NFKC, strips invisible formatting characters, and keeps letters,
     numbers, combining marks, hyphens, and underscores. Controls and illegal path characters
     become separators. Guards Windows device names and enforces a UTF-8 byte length limit.
+
+    Raises:
+        ValueError: `max_bytes` is below 1.
     """
+    if max_bytes < 1:
+        raise ValueError(f"max_bytes must be at least 1, got {max_bytes!r}")
     normalized = unicodedata.normalize("NFKC", text)
     chars: list[str] = []
     for ch in normalized:
@@ -118,10 +123,16 @@ def sanitize_filename(
     extension: str = ".mp4",
     max_bytes: int = DEFAULT_MAX_FILENAME_BYTES,
 ) -> str:
-    """Sanitize a complete filename stem and append `extension` within `max_bytes` UTF-8 bytes."""
+    """Sanitize a complete filename stem and append `extension` within `max_bytes` UTF-8 bytes.
+
+    Raises:
+        ValueError: `max_bytes` leaves no room for the stem after the extension.
+    """
     ext = extension if extension.startswith(".") else f".{extension}"
     ext_bytes = len(ext.encode("utf-8"))
-    stem_budget = max(1, max_bytes - ext_bytes)
+    if max_bytes <= ext_bytes:
+        raise ValueError(f"max_bytes={max_bytes} cannot fit a name with extension {extension!r}")
+    stem_budget = max_bytes - ext_bytes
     safe_stem = sanitize_filename_component(stem, fallback="clip", max_bytes=stem_budget)
     return f"{safe_stem}{ext}"
 
@@ -152,7 +163,11 @@ def build_clip_filename(
     fallback_id: str,
     max_bytes: int = DEFAULT_MAX_FILENAME_BYTES,
 ) -> str:
-    """Build ``<channel>_<YYYY-MM-DD>_<moment title or rank>_<hh-mm-ss>.mp4``."""
+    """Build ``<channel>_<YYYY-MM-DD>_<moment title or rank>_<hh-mm-ss>.mp4``.
+
+    Raises:
+        ValueError: `max_bytes` leaves no room for the name after the extension.
+    """
     id_fallback = sanitize_filename_component(fallback_id, fallback="vod", max_bytes=48)
     channel_part = sanitize_filename_component(channel or "", fallback=id_fallback, max_bytes=48)
     date_part = format_vod_date(created_at) if created_at is not None else "unknown-date"
@@ -161,7 +176,9 @@ def build_clip_filename(
     time_part = format_offset_hms(start_s)
 
     ext = ".mp4"
-    stem_budget = max(1, max_bytes - len(ext.encode("utf-8")))
+    if max_bytes <= len(ext.encode("utf-8")):
+        raise ValueError("filename byte limit leaves no room for the name")
+    stem_budget = max_bytes - len(ext.encode("utf-8"))
     fixed_bytes = len(f"{channel_part}_{date_part}__{time_part}".encode())
     remaining_for_moment = stem_budget - fixed_bytes
     if remaining_for_moment < len(moment_part.encode("utf-8")):
@@ -175,7 +192,8 @@ def build_clip_filename(
             # Extremely tight budget: truncate the whole stem cleanly.
             raw_stem = f"{channel_part}_{date_part}_{moment_part}_{time_part}"
             bounded = _guard_reserved(
-                _truncate_utf8(raw_stem, stem_budget) or "clip", max_bytes=stem_budget
+                _truncate_utf8(raw_stem, stem_budget) or _truncate_utf8("clip", stem_budget) or "c",
+                max_bytes=stem_budget,
             )
             return f"{bounded}{ext}"
 
@@ -254,9 +272,16 @@ def deduplicate_filename(
     """Return a case-insensitively unique filename, appending ``_2``, ``_3``, ... on collision.
 
     Mutates `used_casefolded` to claim the returned filename's normalized case-folded form.
+    A name over `max_bytes` is shortened to fit, and a collision suffix is added within the limit.
+
+    Raises:
+        ValueError: `max_bytes` leaves no room for the stem and a suffix.
     """
+    if max_bytes < 1:
+        raise ValueError(f"max_bytes must be at least 1, got {max_bytes!r}")
     key = collision_key(filename)
-    if key not in used_casefolded:
+    original_bytes = len(filename.encode("utf-8"))
+    if key not in used_casefolded and original_bytes <= max_bytes:
         used_casefolded.add(key)
         return filename
 
@@ -267,13 +292,24 @@ def deduplicate_filename(
         stem, ext = filename, ""
     ext_bytes = len(ext.encode("utf-8"))
 
+    def build(suffix: str) -> str:
+        budget = max_bytes - ext_bytes - len(suffix.encode("utf-8"))
+        if budget < 1:
+            raise ValueError("filename byte limit leaves no room for a unique suffix")
+        trimmed = _truncate_utf8(stem, budget) or _truncate_utf8("clip", budget) or "c"
+        trimmed = _guard_reserved(trimmed, max_bytes=budget)
+        return f"{trimmed}{suffix}{ext}"
+
+    if original_bytes > max_bytes:
+        candidate = build("")
+        cand_key = collision_key(candidate)
+        if cand_key not in used_casefolded:
+            used_casefolded.add(cand_key)
+            return candidate
+
     counter = 2
     while True:
-        suffix = f"_{counter}"
-        budget = max(1, max_bytes - ext_bytes - len(suffix.encode("utf-8")))
-        trimmed = _truncate_utf8(stem, budget) or "clip"
-        trimmed = _guard_reserved(trimmed, max_bytes=budget)
-        candidate = f"{trimmed}{suffix}{ext}"
+        candidate = build(f"_{counter}")
         cand_key = collision_key(candidate)
         if cand_key not in used_casefolded:
             used_casefolded.add(cand_key)

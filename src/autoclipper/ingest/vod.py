@@ -23,10 +23,13 @@ recorded as failed (or unavailable) when the metadata is.
 
 **YouTube** (#376): a ``yt-<id>`` video takes its metadata from yt-dlp
 (`autoclipper.ingest.youtube.fetch_youtube_video`; its "Most replayed" curve is saved as
-``processed/youtube/<key>.json``). The clip and chat steps don't apply: they are reported
-as ``skipped`` and get no catalog row. The audio step downloads as for Twitch, and a fifth step,
-``video``, downloads the picture and joins it with that audio into
-``raw/video/<key>/full.mp4`` (`download_youtube_video`), unless the user gave a file.
+``processed/youtube/<key>.json``). The clip step doesn't apply: it is reported as ``skipped``
+and gets no catalog row. The chat step reads a live-stream replay's chat when YouTube has one
+(`autoclipper.ingest.youtube_chat.download_youtube_live_chat`; ``unavailable`` when the video
+has no chat replay); its raw JSON-lines file is deleted after parsing and on failure. The audio
+step downloads as for Twitch, and a fifth step, ``video``, downloads the picture and joins it
+with that audio into ``raw/video/<key>/full.mp4`` (`download_youtube_video`), unless the user
+gave a file.
 
 Different VODs can be ingested at once from several threads (#262): the tables they share
 (the catalog, ``processed/vods.parquet`` and ``processed/broadcasters.parquet``) are read and
@@ -54,6 +57,7 @@ import pyarrow.parquet as pq
 from pydantic import SecretStr
 
 from autoclipper import tables
+from autoclipper.disk_space import InsufficientDiskSpaceError
 from autoclipper.ffmpeg import Runner, probe
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest import chat as chat_module
@@ -72,6 +76,8 @@ from autoclipper.ingest.media import (
     Downloader,
     VodAccessRestrictedError,
     VodUnavailableError,
+    check_audio_conversion_space,
+    check_audio_download_space,
     download_audio,
     normalize_audio,
     normalized_audio_path,
@@ -87,10 +93,8 @@ from autoclipper.ingest.twitch_api import (
     Vod,
 )
 from autoclipper.ingest.youtube import (
-    NO_SPACE_PREFIX,
     UNSUPPORTED_PREFIX,
     InfoFetcher,
-    NotEnoughSpaceError,
     YouTubeLookupError,
     curve_recheck_due,
     download_youtube_video,
@@ -100,6 +104,13 @@ from autoclipper.ingest.youtube import (
     write_youtube_meta,
     youtube_meta_exists,
     youtube_video_path,
+)
+from autoclipper.ingest.youtube_chat import (
+    LiveChatFetcher,
+    download_youtube_live_chat,
+    probe_youtube_live_chat,
+    remove_youtube_live_chat_files,
+    youtube_live_chat_raw_path,
 )
 from autoclipper.schemas import is_youtube_video_id
 
@@ -171,6 +182,8 @@ class IngestTools:
             `on_chat_progress` (#333). False runs the tool as before #333, with no progress
             (``AUTOCLIPPER_CHAT_PROGRESS=0``, the kill switch).
         youtube_info: Reads a YouTube page's yt-dlp info (default: yt-dlp itself, #376).
+        youtube_live_chat: Downloads a YouTube video's live chat replay to the given path and
+            returns False when the video has none (default: yt-dlp itself, #376).
     """
 
     helix: HelixClient | None = None
@@ -185,6 +198,7 @@ class IngestTools:
     stop: threading.Event | None = None
     chat_progress: bool = True
     youtube_info: InfoFetcher | None = None
+    youtube_live_chat: LiveChatFetcher | None = None
 
 
 # --- Paths -------------------------------------------------------------------------------------
@@ -274,6 +288,7 @@ def ingest_vod(
 
     Raises:
         InvalidVideoIdError: `video_id` isn't a Twitch video ID.
+        InsufficientDiskSpaceError: A download's free-space check failed; no download started.
         FileNotFoundError: `media_file` doesn't exist.
     """
     validate_video_id(video_id)
@@ -283,6 +298,8 @@ def ingest_vod(
     # A raw replay left by an interrupted run holds usernames: remove it before any early exit.
     raw_chat = raw_chat_path(data_dir, video_id)
     raw_chat.unlink(missing_ok=True)
+    raw_live_chat = youtube_live_chat_raw_path(data_dir, video_id)
+    remove_youtube_live_chat_files(raw_live_chat)
     catalog = read_catalog(data_dir)
     results: list[StepResult] = []
 
@@ -424,11 +441,13 @@ def ingest_vod(
     # A replay saved by an older chat stage (before #240's --threads 1) that is partly missing
     # is downloaded again, once: whatever happens, the step's new row carries the current
     # `CHAT_STAGE_VERSION`, so a replay that is gappy on Twitch's side isn't fetched forever.
-    # The saved file stays in place unless the new download covers more of the VOD.
+    # The saved file stays in place unless the new download covers more of the VOD. (YouTube
+    # live chat replays come from yt-dlp, not TwitchDownloader, so this is Twitch-only.)
     redo_from: ChatCoverage | None = None
     can_download = tools.salt is not None and not vod_gone
     if (
-        chat_entry is not None
+        not youtube
+        and chat_entry is not None
         and chat_entry.status == "ok"
         and chat_entry.stage_version != CHAT_STAGE_VERSION
         and duration_s
@@ -438,19 +457,33 @@ def ingest_vod(
         if saved is not None and saved.partly_missing:
             _log_partly_missing(video_id, saved, "saved by an older stage; downloading it again")
             redo_from, chat_entry = saved, None
-    tool = f"{chat_module.TOOL_NAME}@{chat_module.PINNED_TOOL_VERSION}"
-    if youtube:
-        not_applicable("chat", "YouTube videos have no chat replay to read")
-    elif chat_entry is not None:
+    tool = (
+        _ytdlp_tool() if youtube else f"{chat_module.TOOL_NAME}@{chat_module.PINNED_TOOL_VERSION}"
+    )
+    if chat_entry is not None:
         skip("chat", chat_entry)
     elif vod_gone:
         finish("chat", "unavailable", tool, gone)
-    elif tools.salt is None:
+    elif tools.salt is None and not youtube:
         finish("chat", "failed", tool, tools.missing_salt)
+    elif tools.salt is None:
+        # Without a salt a live chat replay can't be pseudonymized; still skip cleanly when
+        # the video has no replay (the common YouTube case).
+        try:
+            has_replay = probe_youtube_live_chat(
+                video_id, raw_live_chat, fetcher=tools.youtube_live_chat
+            )
+        except Exception as exc:  # recorded, not fatal
+            finish("chat", "failed", tool, _describe(exc))
+        else:
+            if has_replay:
+                finish("chat", "failed", tool, tools.missing_salt)
+            else:
+                finish("chat", "unavailable", tool, _NO_YOUTUBE_CHAT)
     else:
         salt = tools.salt
 
-        def download() -> chat_module.ChatReplay:
+        def download_twitch() -> chat_module.ChatReplay:
             try:
                 return chat_module.download_chat(
                     video_id,
@@ -462,24 +495,65 @@ def ingest_vod(
                     timeout_s=chat_module.chat_download_timeout_s(duration_s),
                     stop=tools.stop,
                     on_progress=on_chat_progress if tools.chat_progress else None,
+                    duration_s=duration_s,
                 )
             finally:
                 # The raw replay holds usernames: never leave it behind, not after a failure
                 # and not after an interrupt (Ctrl+C) either.
                 raw_chat.unlink(missing_ok=True)
 
+        def download() -> chat_module.ChatReplay | None:
+            if youtube:
+                return download_youtube_live_chat(
+                    video_id,
+                    raw_live_chat,
+                    salt=salt,
+                    fetcher=tools.youtube_live_chat,
+                )
+            return download_twitch()
+
         try:
             replay = download()
-            coverage = None if duration_s is None else _replay_coverage(replay, duration_s)
-            if coverage is not None and coverage.partly_missing:
-                replay, coverage = _retry_partly_missing(video_id, replay, coverage, download)
-            if (
-                redo_from is not None
-                and coverage is not None
-                and not _covers_more(coverage, redo_from)
-            ):
-                raise _KeepSavedChat(coverage)
-            _write_chat(chat_file, replay)
+            if replay is None:
+                # YouTube videos without a live chat replay: nothing to read, nothing to warn.
+                finish("chat", "unavailable", tool, _NO_YOUTUBE_CHAT)
+            else:
+                coverage = None
+                if not youtube and duration_s is not None:
+                    coverage = _replay_coverage(replay, duration_s)
+                    if coverage.partly_missing:
+                        replay, coverage = _retry_partly_missing(
+                            video_id, replay, coverage, download_twitch
+                        )
+                if (
+                    redo_from is not None
+                    and coverage is not None
+                    and not _covers_more(coverage, redo_from)
+                ):
+                    raise _KeepSavedChat(coverage)
+                _write_chat(chat_file, replay)
+                if youtube:
+                    finish(
+                        "chat",
+                        "ok",
+                        tool,
+                        f"{len(replay.messages)} messages in {chat_file}",
+                    )
+                else:
+                    version = replay.tool_version or chat_module.PINNED_TOOL_VERSION
+                    detail = f"{len(replay.messages)} messages in {chat_file}"
+                    if redo_from is not None:
+                        detail = (
+                            f"downloaded again (the saved replay had chat in "
+                            f"{redo_from.n_covered} of {redo_from.n_stretches} stretches): "
+                            f"{detail}"
+                        )
+                    if coverage is not None:
+                        detail += _chat_coverage_note(video_id, coverage)
+                    finish("chat", "ok", f"{chat_module.TOOL_NAME}@{version}", detail)
+        except InsufficientDiskSpaceError:
+            # A precondition failure, not a missing input: fail the run before downloading.
+            raise
         except Exception as exc:  # recorded, not fatal
             if redo_from is None:
                 finish("chat", "failed", tool, _describe(exc))
@@ -498,17 +572,6 @@ def ingest_vod(
                     f"kept the saved replay in {chat_file}: {why}"
                     + _chat_coverage_note(video_id, redo_from),
                 )
-        else:
-            version = replay.tool_version or chat_module.PINNED_TOOL_VERSION
-            detail = f"{len(replay.messages)} messages in {chat_file}"
-            if redo_from is not None:
-                detail = (
-                    f"downloaded again (the saved replay had chat in {redo_from.n_covered} of "
-                    f"{redo_from.n_stretches} stretches): {detail}"
-                )
-            if coverage is not None:
-                detail += _chat_coverage_note(video_id, coverage)
-            finish("chat", "ok", f"{chat_module.TOOL_NAME}@{version}", detail)
 
     # 4. Audio.
     wav = normalized_audio_path(data_dir, video_id)
@@ -553,24 +616,38 @@ def ingest_vod(
         _unlink_quietly(source_file)
         finish("audio", "unavailable", audio_tool, gone)
     else:
-        # Invalidate any earlier `ok` audio cache before replacing the WAV, so an interruption
-        # between replacing the WAV and writing its new source metadata never lets a later run
-        # skip normalization against stale source metadata.
         prior_audio = catalog.get(("audio", video_id))
-        if prior_audio is not None and prior_audio.status == "ok":
-            invalidated = CatalogEntry(
-                "audio",
-                video_id,
-                "failed",
-                audio_tool,
-                STAGE_VERSION,
-                tools.clock(),
-                "audio source changed; rebuilding",
-            )
-            record(data_dir, invalidated)
-            catalog[("audio", video_id)] = invalidated
-        _unlink_quietly(source_file)
+        # Anything already on disk or in the catalog could be written or removed before
+        # `normalize_audio` reaches its own space check; check first so a refusal leaves it all.
+        has_prior_cache = (
+            (prior_audio is not None and prior_audio.status == "ok")
+            or source_file.exists()
+            or (not aliases_wav and wav.exists())
+        )
         try:
+            if media_file is not None:
+                if has_prior_cache:
+                    check_audio_conversion_space(
+                        media_file, video_id, data_dir=data_dir, runner=tools.runner
+                    )
+            else:
+                check_audio_download_space(data_dir, duration_s)
+            # Invalidate any earlier `ok` audio cache before replacing the WAV, so an
+            # interruption between replacing the WAV and writing its new source metadata never
+            # lets a later run skip normalization against stale source metadata.
+            if prior_audio is not None and prior_audio.status == "ok":
+                invalidated = CatalogEntry(
+                    "audio",
+                    video_id,
+                    "failed",
+                    audio_tool,
+                    STAGE_VERSION,
+                    tools.clock(),
+                    "audio source changed; rebuilding",
+                )
+                record(data_dir, invalidated)
+                catalog[("audio", video_id)] = invalidated
+            _unlink_quietly(source_file)
             if media_file is not None:
                 audio = normalize_audio(
                     media_file,
@@ -589,6 +666,7 @@ def ingest_vod(
                     downloader=tools.downloader,
                     runner=tools.runner,
                     on_progress=on_audio_progress,
+                    duration_s=duration_s,
                 )
             if media_file is not None and vod is not None:
                 _check_media_length(audio.duration_s, vod.duration_s, media_file)
@@ -606,6 +684,10 @@ def ingest_vod(
                 _unlink_quietly(wav)  # its timeline doesn't match the VOD's
             _unlink_quietly(source_file)
             finish("audio", "failed", audio_tool, _describe(exc))
+        except InsufficientDiskSpaceError:
+            # A precondition failure: the check runs before any write or delete, so the
+            # earlier audio cache (if any) is left as it was.
+            raise
         except Exception as exc:  # recorded, not fatal
             if not aliases_wav:
                 _unlink_quietly(wav)
@@ -641,8 +723,8 @@ def ingest_vod(
                 )
             except (VodUnavailableError, VodAccessRestrictedError) as exc:
                 finish("video", "unavailable", _ytdlp_tool(), _describe(exc))
-            except NotEnoughSpaceError as exc:  # failed, so a later run tries again
-                finish("video", "failed", _ytdlp_tool(), f"{NO_SPACE_PREFIX}{exc.message}")
+            except InsufficientDiskSpaceError:
+                raise
             except Exception as exc:  # recorded, not fatal: the ranking needs only the audio
                 finish("video", "failed", _ytdlp_tool(), _describe(exc))
             else:
@@ -717,6 +799,9 @@ def _youtube_meta(
 
 # The catalog's `tool` for audio converted from a file the user gave (`--media`).
 LOCAL_FILE_TOOL: Final = "local-file"
+
+_NO_YOUTUBE_CHAT: Final = "YouTube has no chat replay for this video"
+"""The chat step's detail when a YouTube video has no live chat replay to read."""
 
 # Bytes hashed from the start, middle and end of a local media file to detect in-place edits
 # without reading multi-gigabyte VODs in full on every cached re-run.
@@ -1040,6 +1125,8 @@ def _retry_partly_missing(
     _log_partly_missing(video_id, coverage, "the download; trying once more")
     try:
         second = download()
+    except InsufficientDiskSpaceError:
+        raise
     except Exception as exc:  # the first download still counts
         log.warning(
             "chat retry failed video_id=%s error=%s; keeping the first download",

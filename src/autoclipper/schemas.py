@@ -22,6 +22,7 @@ from autoclipper.analysis import (
     UtcDatetime,
     VodSummary,
 )
+from autoclipper.clip_count import MAX_CLIP_COUNT
 
 __all__ = [
     "AiHelperSettings",
@@ -79,6 +80,13 @@ __all__ = [
     "Rect",
     "ScorerInfo",
     "SignalStrength",
+    "StorageCleanupRequest",
+    "StorageCleanupResult",
+    "StorageGroup",
+    "StorageGroupId",
+    "StorageTarget",
+    "StorageUsage",
+    "StorageVod",
     "ToolSetupItem",
     "ToolSetupName",
     "ToolSetupRequest",
@@ -110,7 +118,7 @@ type Layout = Literal["center_crop", "configured_region", "stacked", "fit", "scr
 type CaptionStyle = Literal["classic", "bold", "karaoke", "boxed", "minimal"]
 # Clip length presets for analysis (§ 3.1); `auto` is the default 20-45 s.
 type ClipLength = Literal["auto", "short", "medium", "long"]
-type Order = Literal["chronological", "rank"]
+type Order = Literal["chronological", "rank", "custom"]
 # Where burned-in captions sit (§ 6.6a); null keeps the caption style's own height.
 type CaptionPlacement = Literal["top", "center"]
 
@@ -273,9 +281,10 @@ def parse_channel(text: str) -> str | None:
     login_match = _CHANNEL_LOGIN_PATTERN.match(trimmed)
     if login_match is not None:
         login = login_match.group(1)
-        if not login.isascii() or login.isdigit():
+        lowered = login.lower()
+        if not login.isascii() or login.isdigit() or lowered in _TWITCH_RESERVED_PATHS:
             return None
-        return login.lower()
+        return lowered
     return None
 
 
@@ -344,6 +353,9 @@ class CaptionOptions(BaseModel):
     # `boxed` and `minimal` light the word being spoken in it when it's set.
     highlight_color: str | None = None
     placement: CaptionPlacement | None = None
+    # The vertical centre of the caption block as a share of the frame's height (0 top, 1
+    # bottom); null keeps the style's own place. Unused when `placement` is set.
+    placement_y: float | None = None
 
     @field_validator("text_color", "stroke_color", "highlight_color")
     @classmethod
@@ -360,11 +372,26 @@ class CaptionOptions(BaseModel):
         # `bottom` sat where four of the five styles already do, so #353 dropped it.
         return None if value == LEGACY_BOTTOM_PLACEMENT else value
 
+    @field_validator("placement_y")
+    @classmethod
+    def _placement_y(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError("must be a number from 0 to 1")
+        return value
+
     def is_default(self) -> bool:
         """True when every field is null: the caption style's own look."""
         return all(
             value is None
-            for value in (self.text_color, self.stroke_color, self.highlight_color, self.placement)
+            for value in (
+                self.text_color,
+                self.stroke_color,
+                self.highlight_color,
+                self.placement,
+                self.placement_y,
+            )
         )
 
 
@@ -380,8 +407,8 @@ CaptionOptionsField = Annotated[CaptionOptions | None, AfterValidator(caption_op
 class JobOptions(BaseModel):
     """A job's analysis and output options, as stored and echoed on `Job` (§ 3.1, § 3.2).
 
-    The defaults are the behaviour before #259: the whole VOD, 20-45 s clips, the top clips
-    rendered with the server's default layout and captions.
+    The defaults are the behaviour before #259: the whole VOD, 20-45 s clips, automatic clip
+    count, the top clips rendered with the server's default layout and captions.
     """
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
@@ -389,6 +416,8 @@ class JobOptions(BaseModel):
     range_start_s: float | None = None
     range_end_s: float | None = None
     clip_length: ClipLength = "auto"
+    # The requested clip count (§ 3.1); null is automatic for the analyzed length.
+    clip_count: Annotated[int, Field(ge=1, le=MAX_CLIP_COUNT)] | None = None
     outputs: JobOutputs = JobOutputs()
     layout: Layout | None = None
     caption_style: CaptionStyle | None = None
@@ -449,6 +478,8 @@ class CreateJobRequest(_Request):
     range_start_s: float | None = None
     range_end_s: float | None = None
     clip_length: ClipLength = "auto"
+    # The requested clip count (§ 3.1); null is automatic for the analyzed length.
+    clip_count: Annotated[int, Field(ge=1, le=MAX_CLIP_COUNT)] | None = None
     outputs: JobOutputs = JobOutputs()
     layout: Layout | None = None
     caption_style: CaptionStyle | None = None
@@ -470,6 +501,7 @@ class CreateJobRequest(_Request):
             range_start_s=None if start == 0 else start,
             range_end_s=_round_ms(self.range_end_s),
             clip_length=self.clip_length,
+            clip_count=self.clip_count,
             outputs=self.outputs,
             layout=self.layout,
             caption_style=self.caption_style,
@@ -793,7 +825,7 @@ class CreateHighlightsRequest(_Request):
 
     job_id: str
     segments: Annotated[list[HighlightsSegment], Field(min_length=1, max_length=20)] | None = None
-    count: Annotated[int, Field(ge=1, le=20)] = 10
+    count: Annotated[int, Field(ge=1, le=MAX_CLIP_COUNT)] | None = None
     order: Order = "chronological"
     captions: bool = False
     caption_style: CaptionStyle | None = None
@@ -918,6 +950,55 @@ class UpdateSettingsRequest(_Request):
     """``PUT /api/v1/settings``: ``output_folder`` null or blank turns copying off."""
 
     output_folder: Annotated[str, Field(max_length=4096)] | None
+
+
+type StorageGroupId = Literal["source_media", "renders", "working", "kept", "output_folder"]
+type StorageTarget = Literal["source_media", "renders", "working"]
+
+
+class StorageGroup(_Response):
+    """One row of ``GET /api/v1/storage`` (§ 9.13)."""
+
+    id: StorageGroupId
+    bytes: Annotated[int, Field(ge=0)]
+    deletable: bool
+
+
+class StorageVod(_Response):
+    """One video's downloaded source media (§ 9.13)."""
+
+    video_id: str
+    title: str | None
+    channel: str | None
+    bytes: Annotated[int, Field(ge=0)]
+    in_use: bool
+
+
+class StorageUsage(_Response):
+    """``GET /api/v1/storage``: AutoClipper's disk use by group and free space (§ 9.13)."""
+
+    groups: tuple[StorageGroup, ...]
+    vods: tuple[StorageVod, ...]
+    free_bytes: Annotated[int, Field(ge=0)] | None
+    busy: bool
+
+
+class StorageCleanupRequest(_Request):
+    """``POST /api/v1/storage/cleanup``: one safe cleanup action (§ 9.13)."""
+
+    target: StorageTarget
+    video_id: str | None = None
+
+
+class StorageCleanupResult(_Response):
+    """What ``POST /api/v1/storage/cleanup`` removed and the usage that remains (§ 9.13)."""
+
+    target: StorageTarget
+    video_id: str | None
+    freed_bytes: Annotated[int, Field(ge=0)]
+    deleted_files: Annotated[int, Field(ge=0)]
+    failed_files: Annotated[int, Field(ge=0)]
+    usage: StorageUsage
 
 
 class SaveTwitchKeysRequest(_Request):

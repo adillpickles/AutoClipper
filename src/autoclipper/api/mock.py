@@ -538,7 +538,7 @@ upload, #302): nothing is downloaded, the file's audio is converted (§ 3.4)."""
 YOUTUBE_STAGE_MESSAGES: Final[dict[str, str]] = {
     "resolving_vod": "Looking up the video",
     "fetching_clips": "Skipping viewer clips (YouTube has none)",
-    "downloading_chat": "Skipping chat (YouTube has no replay)",
+    "downloading_chat": "Downloading chat replay",
     "downloading_audio": "Downloading the video",
     "computing_features": "Computing audio features",
 }
@@ -681,8 +681,9 @@ def channel_scenario_for(
             error=ApiError(
                 code="twitch_credentials_missing",
                 message=(
-                    "Twitch API credentials aren't configured on this server. Set "
-                    "TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env to browse channel VODs."
+                    "Twitch API credentials aren't configured on this server. Add "
+                    "your Twitch keys in Settings, or set TWITCH_CLIENT_ID and "
+                    "TWITCH_CLIENT_SECRET in .env, to browse channel VODs."
                 ),
                 details={"missing": ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"]},
             ),
@@ -815,8 +816,9 @@ def vod_lookup_for(video_id: str, *, existing_job_id: str | None) -> MockLookupO
             error=ApiError(
                 code="twitch_credentials_missing",
                 message=(
-                    "Twitch API credentials aren't configured on this server. Set "
-                    "TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env to look up VODs."
+                    "Twitch API credentials aren't configured on this server. Add "
+                    "your Twitch keys in Settings, or set TWITCH_CLIENT_ID and "
+                    "TWITCH_CLIENT_SECRET in .env, to look up VODs."
                 ),
                 details={"missing": ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"]},
             ),

@@ -48,6 +48,10 @@ in captions of what is said in it:
      (`PLACEMENT_TOP_PX`, the middle), and on the split layouts moved just clear of the seam
      between the panes (`caption_seam`). Unset keeps each style's own place. (A ``bottom``
      placement, the height four of the five styles already sit at, was dropped in #353.)
+   - ``placement_y``: a vertical position as a share of the frame's height (0 is the top, 1
+     the bottom): the caption block is centred there, kept inside the frame. It applies to
+     any style when ``placement`` is unset (the highlights video defaults to near the
+     bottom with `center_y`).
 
 Times are seconds from the clip's start. A clip without speech is exported without captions.
 """
@@ -130,8 +134,8 @@ class InvalidCaptionOptionError(ExportError, ValueError):
     """A caption option (`CaptionOptions`) with a value it can't take.
 
     Attributes:
-        field: The option's name: ``text_color``, ``stroke_color``, ``highlight_color`` or
-            ``placement``.
+        field: The option's name: ``text_color``, ``stroke_color``, ``highlight_color``,
+            ``placement`` or ``placement_y``.
     """
 
     def __init__(self, field: str, message: str) -> None:
@@ -171,17 +175,23 @@ class CaptionOptions:
         highlight_color: ``bold``'s word being spoken and ``karaoke``'s spoken words.
             ``classic``, ``boxed`` and ``minimal`` light the word being spoken in it.
         placement: ``top`` or ``center`` of the frame, the same for every style and clear of
-            a split layout's seam; None keeps the style's own place.
+            a split layout's seam; None keeps the style's own place. It wins over
+            ``placement_y`` when both are set.
+        placement_y: The vertical centre of the caption block as a share of the frame's
+            height from the top (0 to 1), kept inside the frame; None keeps the style's own
+            place (or ``center_y``). Used only when ``placement`` is None.
 
     Raises:
         InvalidCaptionOptionError: A colour isn't ``#RRGGBB``, or the placement isn't one of
-            `CAPTION_PLACEMENTS`; its `field` names the option.
+            `CAPTION_PLACEMENTS`, or ``placement_y`` isn't a number from 0 to 1; its `field`
+            names the option.
     """
 
     text_color: str | None = None
     stroke_color: str | None = None
     highlight_color: str | None = None
     placement: CaptionPlacement | None = None
+    placement_y: float | None = None
 
     def __post_init__(self) -> None:
         for name in _COLOUR_FIELDS:
@@ -199,6 +209,19 @@ class CaptionOptions:
                 "placement",
                 f"placement must be one of {', '.join(CAPTION_PLACEMENTS)}, got {placement!r}",
             )
+        placement_y: object = self.placement_y
+        if placement_y is not None:
+            if (
+                isinstance(placement_y, bool)
+                or not isinstance(placement_y, int | float)
+                or not math.isfinite(placement_y)
+                or not 0.0 <= placement_y <= 1.0
+            ):
+                raise InvalidCaptionOptionError(
+                    "placement_y",
+                    f"placement_y must be a number from 0 to 1, got {placement_y!r}",
+                )
+            object.__setattr__(self, "placement_y", float(placement_y))
 
 
 NO_CAPTION_OPTIONS: Final = CaptionOptions()
@@ -817,6 +840,26 @@ def _placement_anchor(
     return _Anchor(5, round(top + block_height / 2))
 
 
+def _position_y_anchor(
+    placement_y: float,
+    *,
+    block_height: float,
+    border: float,
+    frame_height: int,
+) -> _Anchor:
+    """Where ``placement_y`` puts captions: centred at that share of the frame's height.
+
+    The block stays inside the frame, outline included: 0 is the top, 1 the bottom. A user's
+    height is kept as picked, so unlike ``placement`` it isn't moved clear of a seam.
+    """
+    center = placement_y * frame_height
+    top = min(
+        max(center - block_height / 2, border),
+        max(frame_height - border - block_height, border),
+    )
+    return _Anchor(5, round(top + block_height / 2))
+
+
 def ass_subtitles(
     lines: Sequence[CaptionLine],
     *,
@@ -840,7 +883,7 @@ def ass_subtitles(
     `options` recolour the style and place its captions (`CaptionOptions`); None, like
     ``CaptionOptions()``, writes exactly the style's own document. An explicit placement
     replaces `center_y` and keeps the captions clear of `seam`, the row between a split
-    layout's panes (`caption_seam`).
+    layout's panes (`caption_seam`); ``placement_y`` replaces it too, at the height picked.
 
     Raises:
         UnknownCaptionStyleError: `style` isn't one of `CAPTION_STYLES`.
@@ -891,6 +934,13 @@ def ass_subtitles(
             top_margin=round(scaled(PLACEMENT_TOP_PX)),
             clearance=scaled(SEAM_CLEARANCE_PX),
             seam=seam,
+        )
+    elif chosen.placement_y is not None and drawn:
+        anchor = _position_y_anchor(
+            chosen.placement_y,
+            block_height=max(text_height(line) for line in drawn),
+            border=0.0 if name == "boxed" else outline + shadow + border(look.blur),
+            frame_height=height,
         )
     elif center_y is not None:
         anchor = _Anchor(5, center_y)

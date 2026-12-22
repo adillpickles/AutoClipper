@@ -43,12 +43,14 @@ Encoding decisions (docs/architecture/overview.md §4.6):
 
 import contextlib
 import logging
+import math
 import os
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from autoclipper.disk_space import check_free_space
 from autoclipper.export.cut import (
     MIN_CLIP_DURATION_S,
     ContextPadding,
@@ -103,6 +105,19 @@ OUTPUT_AUDIO_CODEC = "aac"
 # purpose: encode speed depends on the CPU, the preset and the source resolution.
 ENCODE_TIMEOUT_BASE_S = 120.0
 ENCODE_TIMEOUT_PER_OUTPUT_S = 10.0
+
+# Free-space estimate before rendering: 1080x1920 H.264/AAC at up to about 12 Mbit/s.
+OUTPUT_BYTES_PER_S_ESTIMATE = 1_500_000
+
+
+def check_export_space(output: Path, duration_s: float) -> None:
+    """Check the drive holding `output` has room for an export of `duration_s` seconds."""
+    check_free_space(
+        output.parent,
+        math.ceil(max(duration_s, 0.0) * OUTPUT_BYTES_PER_S_ESTIMATE),
+        what="render this clip",
+    )
+
 
 # Samples per AAC frame; the audio track's length is a multiple of this.
 _AAC_FRAME_SAMPLES = 1024
@@ -381,6 +396,16 @@ def build_export_command(
     )
 
 
+def _same_file(source: Path, output: Path) -> bool:
+    """Whether `source` and `output` are one file, even under another letter case."""
+    if source.exists() and output.exists():
+        try:
+            return os.path.samefile(source, output)  # noqa: PTH121 - task-specified identity check
+        except OSError:
+            pass
+    return os.path.normcase(os.path.realpath(source)) == os.path.normcase(os.path.realpath(output))
+
+
 def export_clip(
     request: ExportRequest,
     *,
@@ -410,6 +435,7 @@ def export_clip(
         FileNotFoundError: The source file doesn't exist.
         FileExistsError: `request.output` exists and `request.overwrite` is False.
         UnsupportedSourceError: The source has no video stream, or is the output path.
+        InsufficientDiskSpaceError: The drive holding `request.output` hasn't room for the clip.
         IntervalTooShortError: Too little of the interval lies inside the media, that is,
             inside the span that the video and the audio stream used both cover.
         KeyframeNotFoundError: The video has no keyframe at or before the start.
@@ -422,10 +448,11 @@ def export_clip(
     output = request.output.absolute()
     if output.exists() and not request.overwrite:
         raise FileExistsError(f"export output already exists (pass overwrite): {output}")
-    if request.source.absolute().resolve() == output.resolve():
+    if _same_file(request.source.absolute(), output):
         raise UnsupportedSourceError(f"the output path is the source file: {output}")
     if not request.source.is_file():
         raise FileNotFoundError(f"media file not found: {request.source}")
+    check_export_space(output, request.interval.duration_s)
     # Probe the source once for both reset-timeline detection and cut planning, binding the probe
     # to the file version read so a concurrent replacement is never cached or reused.
     key_before = file_key(request.source)

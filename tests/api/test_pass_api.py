@@ -44,6 +44,7 @@ STORED_OPTIONS = {
     "stroke_color": "#000000",
     "highlight_color": "#FFD700",
     "placement": None,
+    "placement_y": None,
 }
 CLIP = {"candidate_id": "c001", "start_s": 118.0, "end_s": 148.0, "layout": "center_crop"}
 
@@ -348,6 +349,78 @@ def test_a_highlights_videos_caption_options_reach_the_renderer(make: Make) -> N
     ]
 
 
+def test_a_dragged_caption_height_is_validated_echoed_and_reused(make: Make) -> None:
+    client, _ = make()
+    job_id = _job(client)["job_id"]
+    body = {"job_id": job_id, "captions": True, "caption_options": {"placement_y": 0.25}}
+
+    created = client.post(f"{API}/highlights", json=body)
+    same = client.post(f"{API}/highlights", json=body)
+    moved = client.post(
+        f"{API}/highlights", json={**body, "caption_options": {"placement_y": 0.75}}
+    )
+    bad = client.post(f"{API}/highlights", json={**body, "caption_options": {"placement_y": 1.5}})
+
+    expected = {
+        "text_color": None,
+        "stroke_color": None,
+        "highlight_color": None,
+        "placement": None,
+        "placement_y": 0.25,
+    }
+    assert created.status_code == 201
+    assert created.json()["caption_options"] == expected
+    assert (same.status_code, same.json()["highlights_id"]) == (
+        200,
+        created.json()["highlights_id"],
+    )
+    assert moved.status_code == 201
+    assert moved.json()["captions"] is True
+    assert bad.status_code == 422
+    assert bad.json()["error"]["details"]["fields"] == ["caption_options.placement_y"]
+
+
+def test_a_dragged_caption_height_reaches_the_renderer(make: Make) -> None:
+    seen: list[HighlightsRequest] = []
+
+    def recording(request: HighlightsRequest, /, **kwargs: object) -> HighlightsResult:
+        seen.append(request)
+        return _highlights(request, **kwargs)
+
+    client, _ = make(highlights_render=recording)
+    job_id = _job(client)["job_id"]
+
+    client.post(
+        f"{API}/highlights",
+        json={"job_id": job_id, "captions": True, "caption_options": {"placement_y": 0.3}},
+    )
+
+    assert [request.caption_options for request in seen] == [RenderCaptionOptions(placement_y=0.3)]
+
+
+def test_captioned_highlights_with_the_old_default_height_are_rendered_again(make: Make) -> None:
+    client, service = make()
+    job_id = _job(client)["job_id"]
+    default = {"job_id": job_id, "captions": True}
+
+    first = client.post(f"{API}/highlights", json=default)
+    assert first.status_code == 201
+    renders = service._renders  # pyright: ignore[reportPrivateUsage]
+    renders[first.json()["highlights_id"]].layout_key = None
+    again = client.post(f"{API}/highlights", json=default)
+    assert again.status_code == 201
+    assert again.json()["highlights_id"] != first.json()["highlights_id"]
+
+    # An explicit placement renders as it did before, so that render is still reused.
+    placed = {"job_id": job_id, "captions": True, "caption_options": {"placement": "top"}}
+    old = client.post(f"{API}/highlights", json=placed)
+    assert old.status_code == 201
+    renders[old.json()["highlights_id"]].layout_key = None
+    reused = client.post(f"{API}/highlights", json=placed)
+    assert reused.status_code == 200
+    assert reused.json()["highlights_id"] == old.json()["highlights_id"]
+
+
 def test_profiles_carry_caption_options_and_the_builtins_have_none(make: Make) -> None:
     client, _ = make()
     body = client.get(f"{API}/profiles").json()
@@ -401,6 +474,7 @@ def test_automatic_renders_follow_the_jobs_caption_options(make: Make) -> None:
         "stroke_color": None,
         "highlight_color": None,
         "placement": "top",
+        "placement_y": None,
     }
     # The results page's default request with the job's options gets the automatic render back.
     first = client.get(f"{API}/exports/{summary['exports'][-1]['render_id']}").json()

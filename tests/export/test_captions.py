@@ -451,3 +451,191 @@ def test_the_real_model_captions_synthesized_speech(tmp_path: Path) -> None:
     lines = group_words(result)
     assert lines
     assert all(len(line.text) <= captions.MAX_LINE_CHARS for line in lines)
+
+
+# --- Transcriber, WAV, grouping and cache edges ------------------------------------------------
+
+
+def _pcm_wav(path: Path, rate: int = 16_000, channels: int = 1, width: int = 2) -> Path:
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(channels)
+        handle.setsampwidth(width)
+        handle.setframerate(rate)
+        handle.writeframes(b"\x00\x00" * 160 * channels)
+    return path
+
+
+def test_faster_whisper_transcriber_reads_word_timestamps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wav = _pcm_wav(tmp_path / "clip.wav")
+    seen: dict[str, object] = {}
+
+    class FakeWhisperModel:
+        def __init__(self, size: str, **kwargs: object) -> None:
+            seen["init"] = (size, kwargs)
+
+        def transcribe(self, samples: object, **kwargs: object) -> tuple[object, None]:
+            seen["samples"] = samples
+            seen["kwargs"] = kwargs
+            segments = [
+                types.SimpleNamespace(
+                    words=[
+                        types.SimpleNamespace(word=" Hello ", start=0.1, end=0.4),
+                        types.SimpleNamespace(word="  ", start=0.45, end=0.5),
+                    ]
+                ),
+                types.SimpleNamespace(words=None),
+                types.SimpleNamespace(
+                    words=[types.SimpleNamespace(word="world", start=0.7, end=0.9)]
+                ),
+            ]
+            return iter(segments), None
+
+    monkeypatch.setattr(
+        captions.importlib,
+        "import_module",
+        lambda name: types.SimpleNamespace(WhisperModel=FakeWhisperModel),
+    )
+
+    result = FasterWhisperTranscriber("tiny")(wav)
+
+    assert [(word.text, word.start_s, word.end_s) for word in result] == [
+        ("Hello", 0.1, 0.4),
+        ("world", 0.7, 0.9),
+    ]
+    assert seen["init"] == ("tiny", {"device": "cpu", "compute_type": "int8"})
+    assert seen["kwargs"] == {"word_timestamps": True, "vad_filter": True, "beam_size": 1}
+    assert seen["samples"] is not None
+
+
+def test_faster_whisper_model_load_and_transcribe_failures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wav = _pcm_wav(tmp_path / "clip.wav")
+
+    class ExplodingModel:
+        def __init__(self, *_: object, **__: object) -> None:
+            raise RuntimeError("cannot download")
+
+    monkeypatch.setattr(
+        captions.importlib,
+        "import_module",
+        lambda name: types.SimpleNamespace(WhisperModel=ExplodingModel),
+    )
+    with pytest.raises(CaptioningError, match="can't load the faster-whisper model 'tiny'"):
+        FasterWhisperTranscriber("tiny")(wav)
+
+    class FailingModel:
+        def __init__(self, *_: object, **__: object) -> None:
+            pass
+
+        def transcribe(self, _samples: object, **_: object) -> object:
+            raise RuntimeError("transcription exploded")
+
+    monkeypatch.setattr(
+        captions.importlib,
+        "import_module",
+        lambda name: types.SimpleNamespace(WhisperModel=FailingModel),
+    )
+    with pytest.raises(CaptioningError, match="transcription failed: transcription exploded"):
+        FasterWhisperTranscriber("tiny")(wav)
+
+
+def test_read_wav_rejects_the_wrong_format(tmp_path: Path) -> None:
+    wrong = _pcm_wav(tmp_path / "wrong.wav", rate=8000, channels=2)
+    with pytest.raises(CaptioningError, match="isn't a 16 kHz mono 16-bit WAV"):
+        captions.read_wav(wrong)
+
+
+def test_overlapping_word_times_shorten_the_previous_line() -> None:
+    lines = group_words(words(("hello", 0.0, 0.5), ("world", 0.1, 0.9)), max_words=1)
+    assert [line.text for line in lines] == ["hello", "world"]
+    assert lines[0].end_s == pytest.approx(0.1)
+
+
+def test_word_timed_styles_skip_words_that_escape_to_nothing() -> None:
+    line = CaptionLine("hi", 0.0, 0.5, words=(Word("{}", 0.0, 0.2), Word("hi", 0.2, 0.5)))
+    document = ass_subtitles([line], style="bold")
+    assert "HI" in document
+    assert "{}" not in document
+
+
+def test_seam_for_timed_parts_with_different_split_rows_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from autoclipper.export.captions import caption_seam
+    from autoclipper.export.reframe import (
+        FixedRegion,
+        LayoutPart,
+        StackedLayout,
+        TimedLayout,
+        plan_reframe,
+    )
+
+    cam = FixedRegion(0.0, 0.5, 0.4, 0.5, fit="crop")
+    layout = TimedLayout(
+        (
+            LayoutPart(0.0, 1.0, StackedLayout(facecam=cam, facecam_fraction=0.18)),
+            LayoutPart(1.0, 2.0, StackedLayout(facecam=cam, facecam_fraction=0.35)),
+        )
+    )
+    plan = plan_reframe(layout, 1920, 1080)
+    with caplog.at_level("WARNING"):
+        seam = caption_seam(layout, plan)
+    assert seam is not None
+    assert seam.y == 346
+    assert seam.facecam_below is False
+    assert any("disagree on their seam rows" in record.getMessage() for record in caplog.records)
+
+
+def test_auto_transcript_cache_handles_missing_settings_dir_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "vod.mp4"
+    source.write_bytes(b"x")
+
+    def no_settings() -> object:
+        raise RuntimeError("no settings")
+
+    monkeypatch.setattr(captions, "get_settings", no_settings)
+    assert captions._auto_transcript_cache(source, "base") is None  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(
+        captions,
+        "get_settings",
+        lambda: types.SimpleNamespace(data_dir=tmp_path),
+    )
+    assert captions._auto_transcript_cache(source, "base") is None  # pyright: ignore[reportPrivateUsage]
+
+    (tmp_path / "interim" / "transcripts").mkdir(parents=True)
+    from autoclipper.features import transcript_cache as transcript_cache_module
+
+    def broken(*_: object, **__: object) -> object:
+        raise OSError("unreadable transcripts")
+
+    monkeypatch.setattr(transcript_cache_module, "find_cache_for_media", broken)
+    assert captions._auto_transcript_cache(source, "base") is None  # pyright: ignore[reportPrivateUsage]
+
+    sentinel = object()
+    monkeypatch.setattr(transcript_cache_module, "find_cache_for_media", lambda *_, **__: sentinel)
+    assert (
+        captions._auto_transcript_cache(source, "base") is sentinel  # pyright: ignore[reportPrivateUsage]
+    )
+
+
+def test_ffmpeg_supports_subtitles_is_false_when_ffmpeg_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.ffmpeg import FFmpegError
+
+    captions.ffmpeg_supports_subtitles.cache_clear()
+    try:
+
+        def failing(*_: object, **__: object) -> object:
+            raise FFmpegError("ffmpeg failed")
+
+        monkeypatch.setattr(captions, "run_command", failing)
+        assert captions.ffmpeg_supports_subtitles() is False
+    finally:
+        captions.ffmpeg_supports_subtitles.cache_clear()

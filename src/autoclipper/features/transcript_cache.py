@@ -207,11 +207,11 @@ def slice_words_for_interval(
     *,
     clip_relative: bool = False,
 ) -> list[Word]:
-    """Slice VOD-timed `words` to ``[start_s, end_s]`` and optionally shift to clip-local time.
+    """Slice VOD-timed `words` to ``[start_s, end_s)`` and optionally shift to clip-local time.
 
-    A word belongs to the interval when its midpoint lies inside ``[start_s, end_s]`` (using
-    strict upper bound except at exact `end_s` when zero-length), so adjacent clips never
-    duplicate a boundary word. Selected word boundaries are clamped to ``[start_s, end_s]``.
+    A word belongs to the interval when its midpoint lies inside ``[start_s, end_s)``, so two
+    clips that meet never both have the word between them. Selected word boundaries are clamped
+    to ``[start_s, end_s]``.
     """
     if not (math.isfinite(start_s) and math.isfinite(end_s) and end_s > start_s):
         raise ValueError(f"invalid interval [{start_s!r}, {end_s!r}]")
@@ -226,9 +226,7 @@ def slice_words_for_interval(
         if word.end_s < word.start_s:
             continue
         mid = 0.5 * (word.start_s + word.end_s)
-        if not (start_s <= mid <= end_s):
-            continue
-        if mid == end_s and word.start_s >= end_s:
+        if not (start_s <= mid < end_s):
             continue
         clipped_start = max(start_s, min(end_s, float(word.start_s)))
         clipped_end = max(clipped_start, min(end_s, float(word.end_s)))

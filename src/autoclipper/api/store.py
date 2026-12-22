@@ -50,7 +50,7 @@ DEFAULT_MOCK_DB_NAME: Final = "library-mock.db"
 _VALID_STATES: Final = frozenset({"queued", "running", "done", "failed"})
 _VALID_RUNNERS: Final = frozenset({"mock", "pipeline"})
 _VALID_RENDER_KINDS: Final = frozenset({"export", "highlights"})
-_VALID_ORDERS: Final = frozenset({"chronological", "rank"})
+_VALID_ORDERS: Final = frozenset({"chronological", "rank", "custom"})
 
 # SQLite extended/primary error codes that confirm file corruption or non-database content.
 _SQLITE_CORRUPT: Final = 11
@@ -159,6 +159,7 @@ CREATE TABLE IF NOT EXISTS renders (
     supersedes TEXT,
     superseded_by TEXT,
     copy_held INTEGER,
+    copy_pending INTEGER,
     copied_to TEXT,
     duration_s REAL,
     created_at TEXT NOT NULL,
@@ -270,10 +271,11 @@ class StoredRenderRecord:
     # replaced (or a failed replacement) the render that stands instead of it.
     supersedes: str | None = None
     superseded_by: str | None = None
-    # Its copy into the output folder waits for its job's settle pass (#313); and where its
-    # copy was saved, so a render replacing it saves its copy over that file. False and None
-    # before #313.
+    # Its copy into the output folder waits for its job's settle pass (#313); whether a copy
+    # was queued and is still to be made (survives a restart, § 9.9); and where its copy was
+    # saved, so a render replacing it saves its copy over that file. False and None before #313.
     copy_held: bool = False
+    copy_pending: bool = False
     copied_to: Path | None = None
 
 
@@ -559,6 +561,7 @@ class JobStore:
                 ("supersedes", "TEXT"),
                 ("superseded_by", "TEXT"),
                 ("copy_held", "INTEGER"),
+                ("copy_pending", "INTEGER"),
                 ("copied_to", "TEXT"),
             ):
                 if column not in render_cols:
@@ -767,6 +770,7 @@ class JobStore:
             record.supersedes,
             record.superseded_by,
             1 if record.copy_held else 0,
+            1 if record.copy_pending else 0,
             # As the copy returned it, not resolved: it's compared with the folder setting.
             None if record.copied_to is None else str(record.copied_to),
             record.duration_s,
@@ -782,11 +786,11 @@ class JobStore:
                     render_id, job_id, kind, video_id, captions, request_json, segments_json,
                     sort_order, state, progress_json, error_json, file_path, filename, layout_key,
                     effective_layout, layout_note, caption_style, caption_options_json,
-                    automatic, framing_json, supersedes, superseded_by, copy_held, copied_to,
-                    duration_s, created_at, started_at, updated_at, finished_at
+                    automatic, framing_json, supersedes, superseded_by, copy_held, copy_pending,
+                    copied_to, duration_s, created_at, started_at, updated_at, finished_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, ?
+                    ?, ?, ?
                 )
                 ON CONFLICT(render_id) DO UPDATE SET
                     job_id = excluded.job_id,
@@ -811,6 +815,7 @@ class JobStore:
                     supersedes = excluded.supersedes,
                     superseded_by = excluded.superseded_by,
                     copy_held = excluded.copy_held,
+                    copy_pending = excluded.copy_pending,
                     copied_to = excluded.copied_to,
                     duration_s = excluded.duration_s,
                     created_at = excluded.created_at,
@@ -939,13 +944,20 @@ def _row_to_job(row: sqlite3.Row, base_dir: Path) -> StoredJobRecord:
 
 
 def _options_json(options: JobOptions) -> str:
-    """A job's options as saved: without `caption_options` when it's null.
+    """A job's options as saved: without `caption_options` and `clip_count` when they're null.
 
-    Leaving the null field out keeps rows readable by builds from before #302, whose strict
-    `JobOptions` would reject an unknown key and skip the whole job.
+    Leaving a null field out keeps rows readable by older builds, whose strict `JobOptions`
+    would reject an unknown key and skip the whole job.
     """
-    exclude = {"caption_options"} if options.caption_options is None else None
-    return options.model_dump_json(exclude=exclude)
+    exclude = {
+        name
+        for name, value in (
+            ("caption_options", options.caption_options),
+            ("clip_count", options.clip_count),
+        )
+        if value is None
+    }
+    return options.model_dump_json(exclude=exclude or None)
 
 
 def _export_request_json(request: CreateExportRequest | None) -> str | None:
@@ -1092,5 +1104,6 @@ def _row_to_render(row: sqlite3.Row, base_dir: Path) -> StoredRenderRecord:
         supersedes=_parse_opt_str(_optional_column(row, "supersedes"), "supersedes"),
         superseded_by=_parse_opt_str(_optional_column(row, "superseded_by"), "superseded_by"),
         copy_held=bool(_optional_column(row, "copy_held")),
+        copy_pending=bool(_optional_column(row, "copy_pending")),
         copied_to=_parse_opt_path(_optional_column(row, "copied_to"), base_dir),
     )

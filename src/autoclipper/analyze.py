@@ -42,14 +42,20 @@ analyze`` writes and the API will return (#45):
    ``audio_partly_silent`` warning (whatever the scorer). Named baselines and ``--model`` runs
    rank unchanged.
 6. **Candidates** (`generate_candidates`): ranked, merged with the snapshot's moments, each as
-   long as the user's clip length allows (`clip_length`, `candidate_params_for`).
+   long as the user's clip length allows (`clip_length`, `candidate_params_for`). The result
+   keeps the whole ranked list (at most `MAX_CANDIDATES`) and records the resolved
+   `clip_count` (the requested count or the automatic count for the analyzed length), which
+   decides how many clips are shown and auto-rendered.
 
-**YouTube** (#376): a ``yt-<id>`` video has no chat or viewer clips, so neither is warned
-about (``n_viewer_clips_total`` is 0). With the default scorer it is ranked by YouTube's "Most
-replayed" curve (`heatmap_window_scores`, scorer ``most_replayed``) through the same candidate
-generation; a video without the curve falls back to ``loudness`` with the
-``most_replayed_missing`` warning. Neither the app's model (trained on Twitch chat) nor the
-ranking rules (stream start/end, greetings) apply.
+**YouTube** (#376): a ``yt-<id>`` video has no viewer clips (``n_viewer_clips_total`` is 0,
+and ``viewer_clips_missing`` is not warned about). A live-stream replay may have a chat replay
+(``autoclipper.ingest.youtube_chat``), read like a Twitch VOD's chat and warned about only when
+its fetch fails. With the default scorer, a video with a "Most replayed" curve is ranked by it
+(`heatmap_window_scores`, scorer ``most_replayed``) even when chat arrived; chat still feeds
+the Chat grade, explanations, the timeline and the AI helper. A video without the curve is
+ranked by ``chat_loudness`` plus the ranking rules when chat arrived, else by ``loudness``,
+with the ``most_replayed_missing`` warning either way. The app's model (trained on Twitch
+chat) is never used for a YouTube video, and it is not measured on YouTube yet.
 
 **Part of a VOD** (`range_start_s`, `range_end_s`, #265). Ingest and the features stay
 whole-VOD (cached and reused; the z-scores and the timeline's `activity` describe the whole
@@ -92,6 +98,8 @@ from autoclipper.analysis import (
     WindowScores,
     WindowSignals,
 )
+from autoclipper.clip_count import resolve_clip_count, validate_clip_count
+from autoclipper.disk_space import InsufficientDiskSpaceError
 from autoclipper.export.captions import DEFAULT_MODEL as DEFAULT_WHISPER_MODEL
 from autoclipper.export.captions import Transcriber
 from autoclipper.export.seek import covered_span, probe_media_and_times, probe_stream_ends
@@ -128,7 +136,6 @@ from autoclipper.ingest.youtube import (
     AUDIO_SHARE as YOUTUBE_AUDIO_SHARE,
 )
 from autoclipper.ingest.youtube import (
-    NO_SPACE_PREFIX,
     UNSUPPORTED_PREFIX,
     HeatmapPoint,
     heatmap_covers,
@@ -179,9 +186,19 @@ MOST_REPLAYED_MISSING: Final = (
     "views), so moments were ranked by loudness instead."
 )
 
+MOST_REPLAYED_MISSING_CHAT: Final = (
+    "YouTube has no Most replayed data for this video (it appears once a video has enough "
+    "views), so moments were ranked by chat and loudness instead."
+)
+
 MOST_REPLAYED_NOT_IN_RANGE: Final = (
     "YouTube's Most replayed data doesn't reach the part of the video you chose, so moments "
     "were ranked by loudness instead."
+)
+
+MOST_REPLAYED_NOT_IN_RANGE_CHAT: Final = (
+    "YouTube's Most replayed data doesn't reach the part of the video you chose, so moments "
+    "were ranked by chat and loudness instead."
 )
 
 YOUTUBE_VIDEO_MISSING: Final = (
@@ -232,6 +249,7 @@ download's fraction times this, and holds there while the tool finishes.
 `autoclipper.api.estimate.MEASURED_SHARES` uses the same figure."""
 
 type FailureCode = Literal[
+    "insufficient_disk_space",
     "invalid_range",
     "invalid_video_path",
     "vod_unavailable",
@@ -283,7 +301,7 @@ def analyze_vod(
     tools: IngestTools,
     lexicon: Lexicon,
     video_file: Path | None = None,
-    baseline: str = DEFAULT_SCORER,
+    baseline: str | None = None,
     model_dir: Path | None = None,
     app_model: Callable[[], AppModel] | None = None,
     out_path: Path | None = None,
@@ -302,6 +320,7 @@ def analyze_vod(
     range_start_s: float | None = None,
     range_end_s: float | None = None,
     clip_length: ClipLength = "auto",
+    clip_count: int | None = None,
     on_broadcaster: Callable[[Broadcaster], None] | None = None,
     on_stage_fraction: Callable[[str, float], None] | None = None,
 ) -> AnalysisResult:
@@ -315,8 +334,9 @@ def analyze_vod(
         lexicon: From `load_lexicon`, for the chat features.
         video_file: A video file of this VOD the user already has; its audio is used instead
             of downloading, and it is checked like the API's ``video_path`` (§ 3.1).
-        baseline: A scorer name from `BASELINES`. The default degrades to the families that
-            arrived; a named single-signal baseline fails when its signal is missing.
+        baseline: A scorer name from `BASELINES`, or None (the default) for the default
+            ranking. A named scorer runs exactly as named; the default degrades to the
+            families that arrived.
         model_dir: A saved model run (``artifacts/models/<run_id>``); overrides `baseline`.
             Strict: a model that can't load or run fails the analysis.
         app_model: The app's model for the default ranking (#47, `AppModelResolver`): used
@@ -361,6 +381,10 @@ def analyze_vod(
             its end).
         clip_length: The candidates' length bounds (`autoclipper.schemas.CLIP_LENGTHS_S`);
             ``auto`` is 20-45 s.
+        clip_count: How many clips to show and render (`1..20`), or None for the automatic
+            count for the analyzed length (`autoclipper.clip_count.resolve_clip_count`). The
+            result keeps every ranked candidate (at most `analysis.MAX_CANDIDATES`), and
+            records the resolved count as `AnalysisResult.clip_count`.
         on_broadcaster: Called with the channel (login, display name and, from Get Users, the
             avatar) once it's known, just before the result is written: from the Get Users call,
             else from the channel's row cached on disk (no avatar). Not called when neither has
@@ -385,16 +409,20 @@ def analyze_vod(
         AnalyzeError: The analysis failed with a contract code (§ 3.5); nothing is written.
             A range that isn't a span from 0 on is ``invalid_range``, and so is one that leaves
             less than `MIN_RANGE_S` of the VOD once its end is clamped to the VOD's (§ 3.5; at
-            ``resolving_vod``, before anything is downloaded).
+            ``resolving_vod``, before anything is downloaded). A free-space check that fails
+            before a download is ``insufficient_disk_space``.
         ScorerError: `baseline` isn't a known scorer name, or `model_dir` isn't a saved run.
     """
     validate_video_id(video_id)
     youtube = is_youtube_video_id(video_id)
     _check_range(range_start_s, range_end_s)
+    if clip_count is not None:
+        validate_clip_count(clip_count)
     candidate_params = candidate_params_for(clip_length)
     # The chosen scorer is validated before anything is downloaded: a bad name or model
     # directory is an input error, not something minutes of fetching should precede.
-    chosen = load_scorer(model_dir) if model_dir is not None else make_scorer(baseline)
+    effective_baseline = DEFAULT_SCORER if baseline is None else baseline
+    chosen = load_scorer(model_dir) if model_dir is not None else make_scorer(effective_baseline)
     del chosen  # _score_windows builds the scorer it runs; here it only had to be validated
     video_info = _probe_video_file(video_file, tools.runner)
 
@@ -487,7 +515,11 @@ def analyze_vod(
         # published before the next download runs. A skipped step never publishes: it stands
         # for an earlier ok (nothing to report) or an earlier unavailable (the classification
         # follows in moments, with no long download left to hide behind).
-        if step.step in ("chat", "audio") and step.outcome in ("failed", "unavailable"):
+        if (
+            step.step in ("chat", "audio")
+            and step.outcome in ("failed", "unavailable")
+            and not (youtube and step.step == "chat" and step.outcome == "unavailable")
+        ):
             add_warning(f"{step.step}_missing", *_missing_message(step.step, step.outcome))
 
     chat_reported = [0.0]
@@ -510,24 +542,36 @@ def analyze_vod(
             on_stage_fraction("downloading_audio", round(share, 4))
 
     def video_progress(fraction: float) -> None:
+        # The picture follows the audio inside the same download share, so the stage rises
+        # without a jump and ends where the estimate's measured share ends.
         if on_stage_fraction is not None:
-            share = audio_share + fraction * (1.0 - audio_share) * AUDIO_DOWNLOAD_SHARE
+            share = (audio_share + fraction * (1.0 - audio_share)) * AUDIO_DOWNLOAD_SHARE
             on_stage_fraction("downloading_audio", round(share, 4))
 
-    report = _timed(
-        "ingest",
-        lambda: ingest_vod(
+    try:
+        report = _timed(
+            "ingest",
+            lambda: ingest_vod(
+                video_id,
+                data_dir=data_dir,
+                tools=tools,
+                media_file=video_file,
+                after_vod_meta=check_vod,
+                on_step=None if (on_stage is None and on_warnings is None) else step_stage,
+                on_audio_progress=None if on_stage_fraction is None else audio_progress,
+                on_chat_progress=None if on_stage_fraction is None else chat_progress,
+                on_video_progress=None if on_stage_fraction is None else video_progress,
+            ),
+        )
+    except InsufficientDiskSpaceError as exc:
+        log.warning(
+            "disk space check failed video_id=%s what=%s needed_bytes=%d free_bytes=%d",
             video_id,
-            data_dir=data_dir,
-            tools=tools,
-            media_file=video_file,
-            after_vod_meta=check_vod,
-            on_step=None if (on_stage is None and on_warnings is None) else step_stage,
-            on_audio_progress=None if on_stage_fraction is None else audio_progress,
-            on_chat_progress=None if on_stage_fraction is None else chat_progress,
-            on_video_progress=None if on_stage_fraction is None else video_progress,
-        ),
-    )
+            exc.what,
+            exc.needed_bytes,
+            exc.free_bytes,
+        )
+        raise AnalyzeError("insufficient_disk_space", exc.message) from None
     catalog = read_catalog(data_dir)
     started = time.monotonic()
 
@@ -550,9 +594,13 @@ def analyze_vod(
     # --- Warnings: which inputs arrived (§ 3.5, published before the classification can raise,
     # so a job that fails on a fresh or a cached catalog carries what was already found) --------
     chat_entry = catalog.get(("chat", video_id))
-    chat_ok = chat_entry is not None and chat_entry.status == "ok" and not youtube
-    if not chat_ok and not youtube:  # a YouTube video has no chat to miss
-        add_warning("chat_missing", *_missing_reason("chat", chat_entry))
+    chat_ok = chat_entry is not None and chat_entry.status == "ok"
+    if not chat_ok:
+        if not youtube:
+            add_warning("chat_missing", *_missing_reason("chat", chat_entry))
+        elif chat_entry is not None and chat_entry.status == "failed":
+            # A YouTube video without a live chat replay skips cleanly; a failed fetch warns.
+            add_warning("chat_missing", *_missing_reason("chat", chat_entry))
     audio_entry = catalog.get(("audio", video_id))
     audio_ok = audio_entry is not None and audio_entry.status == "ok"
     if not audio_ok:
@@ -579,6 +627,8 @@ def analyze_vod(
 
     # The part of the VOD to rank (None: all of it); checked against the VOD in `check_vod`.
     span = _analysis_span(vod.duration_s, range_start_s, range_end_s)
+    analyzed_duration_s = (span[1] - span[0]) if span is not None else vod.duration_s
+    resolved_clip_count = resolve_clip_count(clip_count, analyzed_duration_s)
     muted_segments = [
         segment
         for segment in vod.muted_segments
@@ -607,13 +657,18 @@ def analyze_vod(
     viewer_moments: tuple[ViewerMoment, ...] | None = None
     n_viewer_clips_total: int | None = None
     # A YouTube video ranked by its "Most replayed" curve; None when it isn't (#376).
+    # Only the default ranking (no named scorer and no model) chooses the curve.
+    default_ranking = model_dir is None and baseline is None
     heatmap: tuple[HeatmapPoint, ...] | None = None
     if youtube:
         n_viewer_clips_total = 0  # YouTube has no viewer clips: nothing to warn about
-        if model_dir is None and baseline == DEFAULT_SCORER:
+        if default_ranking:
             heatmap = read_youtube_heatmap(data_dir, video_id)
             if heatmap is None:
-                add_warning("most_replayed_missing", MOST_REPLAYED_MISSING)
+                add_warning(
+                    "most_replayed_missing",
+                    MOST_REPLAYED_MISSING_CHAT if chat_ok else MOST_REPLAYED_MISSING,
+                )
     elif clips_ok and snapshot is not None:
         n_viewer_clips_total = int(
             snapshot.clips.filter(
@@ -668,7 +723,10 @@ def analyze_vod(
     if heatmap is not None and not heatmap_covers(ranked_windows, heatmap):
         # A curve that ends before the chosen part ranks nothing there (#376).
         heatmap = None
-        add_warning("most_replayed_missing", MOST_REPLAYED_NOT_IN_RANGE)
+        add_warning(
+            "most_replayed_missing",
+            MOST_REPLAYED_NOT_IN_RANGE_CHAT if chat_ok else MOST_REPLAYED_NOT_IN_RANGE,
+        )
     # The chat replay is read once: its features, and its message count for the result (#188).
     n_chat_messages: int | None = None
     # Kept for the optional AI helper's chat lines (#385); None without chat.
@@ -705,10 +763,10 @@ def analyze_vod(
     if chat_features is None and audio_features is None and not moments and heatmap is None:
         raise _nothing_to_rank(catalog, video_id)
     rules = ranking_rules if ranking_rules is not None else RankingRules()
-    default_ranking = model_dir is None and baseline == DEFAULT_SCORER
     # The app's model, on the default ranking only (#47); scored here so whether the ranking
     # rules apply is known before the silent-audio warning is worded. Any problem falls back.
-    # Not for a YouTube video (#376): it has no chat, and "Most replayed" or loudness ranks it.
+    # Not for a YouTube video (#376): its model was trained on Twitch chat and isn't measured on
+    # YouTube; its curve, or chat and loudness without a curve, ranks it.
     app: AppModel | None = None
     model_scores: pl.DataFrame | None = None
     fallback: tuple[str, str] | None = None
@@ -717,8 +775,14 @@ def analyze_vod(
             "model_scoring",
             lambda: _try_app_model(app_model, ranked_windows, chat_features, audio_features),
         )
+    # The ranking rules run on the default chat_loudness ranking: Twitch's fallback, and a
+    # YouTube video with chat but no curve (never on the Most replayed curve).
     use_rules = (
-        rules.enabled and default_ranking and not youtube and (app is None or app.ranking_rules)
+        rules.enabled
+        and default_ranking
+        and heatmap is None
+        and (not youtube or chat_ok)
+        and (app is None or app.ranking_rules)
     )
     if audio_features is not None:
         silent_s = silent_seconds(
@@ -746,8 +810,9 @@ def analyze_vod(
                         ranked_windows,
                         chat_features,
                         audio_features,
-                        baseline=baseline,
+                        baseline=effective_baseline,
                         model_dir=model_dir,
+                        allow_degrade=default_ranking,
                     )
                 ),
             )
@@ -768,7 +833,8 @@ def analyze_vod(
         # no signal scored anything (a zero score everywhere would invent a peak at 0 s).
         scorer_info = ScorerInfo(kind="heuristic", name="no_signals")
         candidates = _timed(
-            "candidates", lambda: _moments_only(moments, span or (0.0, vod.duration_s))
+            "candidates",
+            lambda: _moments_only(moments, span or (0.0, vod.duration_s)),
         )
     else:
         scores, scorer, run_id = scored
@@ -931,6 +997,7 @@ def analyze_vod(
         scorer=scorer_info,
         n_viewer_clips_total=n_viewer_clips_total,
         warnings=tuple(warnings),
+        clip_count=resolved_clip_count,
         candidates=tuple(candidates),
         n_chat_messages=n_chat_messages,
         n_windows=ranked_windows.height if scored is not None else None,
@@ -1016,7 +1083,7 @@ def _require_youtube_video(
 
     Raises:
         AnalyzeError: ``vod_unavailable`` when YouTube refused the video, else
-            ``upstream_unavailable`` (a network, tool or disk problem: trying again resumes it).
+            ``upstream_unavailable`` (a network or tool problem: trying again resumes it).
     """
     entry = catalog.get(("video", video_id))
     status = entry.status if entry is not None else None
@@ -1037,8 +1104,6 @@ def _require_youtube_video(
             "it anyway",
             detail=error,
         )
-    if error.startswith(NO_SPACE_PREFIX):
-        raise AnalyzeError("upstream_unavailable", error.removeprefix(NO_SPACE_PREFIX))
     raise AnalyzeError("upstream_unavailable", YOUTUBE_VIDEO_MISSING, detail=error)
 
 
@@ -1077,7 +1142,7 @@ def _moment_texts(
                 log.debug("AI helper: transcript lookup failed (%s)", type(exc).__name__)
                 words = None
             if words:
-                transcript = clean_transcript(" ".join(word.text for word in words))
+                transcript = clean_transcript(" ".join(word.text for word in words), names=names)
         texts.append(
             MomentText(
                 chat=chat_lines(messages, candidate.start_s, candidate.end_s, names=names),
@@ -1218,7 +1283,12 @@ def _clock(seconds: float) -> str:
 
 def _youtube_words(message: str) -> str:
     """A Twitch-worded warning (`_MISSING_MESSAGES`) as it reads for a YouTube video."""
-    return message.replace("Twitch", "YouTube").replace("VOD", "video")
+    return (
+        message.replace("Twitch", "YouTube")
+        .replace("VOD", "video")
+        .replace("this stream", "this video")
+        .replace(" and viewer clips", "")
+    )
 
 
 def _missing_reason(step: str, entry: CatalogEntry | None) -> tuple[str, str | None]:
@@ -1594,6 +1664,7 @@ def _try_app_model(
         features = _feature_frame(chat_features, audio_features)
         assert features is not None
         scores = model.scorer.score(features)
+        return model, _with_window_bounds(scores, windows), None
     except AppModelError as exc:
         return None, None, (exc.reason, exc.detail)
     except ScorerError as exc:
@@ -1601,7 +1672,6 @@ def _try_app_model(
     except Exception as exc:  # a bug in the model path must not fail the analysis
         log.exception("app model failed unexpectedly")
         return None, None, ("unexpected_error", repr(exc))
-    return model, _with_window_bounds(scores, windows), None
 
 
 def _feature_mismatch(model: AppModel, **families: pl.DataFrame) -> str | None:
@@ -1666,8 +1736,12 @@ def _score_windows(
     *,
     baseline: str,
     model_dir: Path | None,
+    allow_degrade: bool = True,
 ) -> tuple[pl.DataFrame, Scorer, str | None] | None:
     """Score the windows with a scorer that can run, or None when no signal arrived.
+
+    `allow_degrade` is True for the default ranking, whose ``chat_loudness`` degrades to the
+    families that arrived; a named scorer runs as named.
 
     Raises:
         _ScorerUnavailable: A named scorer's required features are missing; the caller
@@ -1686,7 +1760,7 @@ def _score_windows(
             ) from None
         return _with_window_bounds(scores, windows), scorer, model_dir.name
     name = baseline
-    if name == ChatLoudness.name:
+    if name == ChatLoudness.name and allow_degrade:
         # The composite default degrades to whichever family arrived; a named scorer runs
         # as named and fails with the § 3.5 codes when its signal is missing.
         if chat_features is None and audio_features is None:
@@ -1715,19 +1789,20 @@ def _most_replayed_scores(
     return heatmap_window_scores(windows, heatmap), None, None
 
 
-def _moments_only(moments: Sequence[MomentInput], span: tuple[float, float]) -> list[Candidate]:
+def _moments_only(
+    moments: Sequence[MomentInput], span: tuple[float, float], *, limit: int = MAX_CANDIDATES
+) -> list[Candidate]:
     """Viewer-clip moments as candidates in stream order, when no signal scored anything.
 
     Each keeps its own span, clamped to `span` (the VOD, or the analyzed part of it); a moment
-    that no longer fits is dropped. At most `MAX_CANDIDATES` rank (the first ones in stream
-    order).
+    that no longer fits is dropped. At most `limit` rank (the first ones in stream order).
     """
     lo, hi = span
     kept = [
         moment
         for moment in sorted(moments, key=lambda m: (m.start_s, m.moment_id))
         if max(moment.start_s, lo) < hi and min(moment.end_s, hi) > max(moment.start_s, lo)
-    ][:MAX_CANDIDATES]
+    ][:limit]
     return [
         Candidate(
             candidate_id=f"c{rank:03d}",
@@ -1877,7 +1952,9 @@ def _write_result(path: Path, result: AnalysisResult) -> None:
 __all__ = [
     "DEFAULT_SCORER",
     "MOST_REPLAYED_MISSING",
+    "MOST_REPLAYED_MISSING_CHAT",
     "MOST_REPLAYED_NOT_IN_RANGE",
+    "MOST_REPLAYED_NOT_IN_RANGE_CHAT",
     "MOST_REPLAYED_SCORER",
     "VIDEO_MISMATCH_TOLERANCE_S",
     "YOUTUBE_VIDEO_MISSING",

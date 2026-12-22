@@ -5,16 +5,23 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from autoclipper.api import mock
 from autoclipper.api.app import create_app
-from autoclipper.api.channels import _SharedHelix, list_channel_vods
-from autoclipper.api.service import MockService, SampleMedia
+from autoclipper.api.channels import (
+    ChannelVodsQuery,
+    _has_saved_analysis,
+    _SharedHelix,
+    list_channel_vods,
+    lookup_vod,
+)
+from autoclipper.api.service import ApiException, MockService, SampleMedia
 from autoclipper.config import MissingSettingError, TwitchCredentials
 from autoclipper.features.chat import load_lexicon
 from autoclipper.ingest.twitch_api import HelixClient, RetryPolicy
@@ -605,3 +612,343 @@ def test_bulk_queued_analysis_jobs_run_sequentially_fifo(
         assert order == vod_ids
     finally:
         service.close()
+
+
+# --- Lookup, query model and shared Helix ------------------------------------------------------
+
+
+LEXICON_PATH = Path(__file__).resolve().parents[2] / "configs" / "lexicon.yaml"
+YT_ID = "AbCdEfGhIjK"
+YT_VIDEO_ID = f"yt-{YT_ID}"
+YT_LINK = f"https://www.youtube.com/watch?v={YT_ID}"
+
+
+def _pipeline_service(tmp_path: Path, samples: SampleMedia) -> MockService:
+    return MockService(
+        samples=samples,
+        output_dir=tmp_path,
+        step_s=0.0,
+        synchronous=True,
+        job_runner="pipeline",
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        lexicon=load_lexicon(LEXICON_PATH),
+        tools_for=lambda: IngestTools(),
+        segment_fetcher=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
+    )
+
+
+def _video_fixture(**overrides: object) -> dict[str, object]:
+    body = cast(dict[str, Any], _load_fixture("helix_videos_by_id.json"))
+    video = body["data"][0]
+    assert isinstance(video, dict)
+    video.update(overrides)
+    return body
+
+
+def _yt_info(**overrides: object) -> dict[str, object]:
+    body: dict[str, object] = {
+        "id": YT_ID,
+        "title": "A YouTube replay",
+        "channel": "Some Channel",
+        "channel_id": "UCabcdefghijklmnopqrstuv",
+        "uploader_id": "@SomeChannel",
+        "duration": 3600,
+        "live_status": "was_live",
+        "timestamp": 1764000000,
+        "thumbnail": "https://i.ytimg.com/vi/x/maxresdefault.jpg",
+    }
+    body.update(overrides)
+    return body
+
+
+def test_channel_query_model_accepts_ints_and_rejects_bools() -> None:
+    query = ChannelVodsQuery(channel="user_001", limit=5)
+    assert query.limit == 5
+    with pytest.raises(ValidationError, match="limit must be an integer"):
+        ChannelVodsQuery(channel="user_001", limit=True)  # type: ignore[arg-type]
+
+
+def test_saved_analysis_check_rejects_a_malformed_video_id(tmp_path: Path) -> None:
+    assert _has_saved_analysis(tmp_path, "9100000001") is False
+    assert _has_saved_analysis(tmp_path, "not-a-video-id") is False
+
+
+def test_shared_helix_rebuilds_and_closes_when_credentials_change() -> None:
+    class FakeHelix:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    built: list[FakeHelix] = []
+
+    def build(_: TwitchCredentials) -> HelixClient:
+        client = FakeHelix()
+        built.append(client)
+        return cast("HelixClient", client)
+
+    creds = iter(
+        [
+            TwitchCredentials(SecretStr("id-1"), SecretStr("secret-1")),
+            TwitchCredentials(SecretStr("id-2"), SecretStr("secret-2")),
+        ]
+    )
+    shared = _SharedHelix(credentials_provider=lambda: next(creds), client_builder=build)
+
+    shared.run(lambda _: None)
+    shared.run(lambda _: None)
+
+    assert len(built) == 2
+    assert built[0].closed == 1
+    assert built[1].closed == 0
+    shared.close()
+    assert built[1].closed == 1
+    shared.close()
+    assert built[1].closed == 1
+
+
+def test_mock_lookup_route_success_error_and_shutdown(tmp_path: Path, samples: SampleMedia) -> None:
+    service = MockService(samples=samples, output_dir=tmp_path, step_s=0.0, synchronous=True)
+    done_job, _ = service.create_job(CreateJobRequest(vod="9000000001"))
+
+    info = lookup_vod(service, "9000000001")
+    assert info.video_id == "9000000001"
+    assert info.existing_job_id == done_job.job_id
+    with pytest.raises(ApiException) as caught:
+        lookup_vod(service, mock.LOOKUP_UNSUPPORTED_VIDEO_ID)
+    assert caught.value.status == 422
+    assert caught.value.error.code == "vod_unsupported"
+
+    with TestClient(create_app(service)) as client:
+        response = client.get(f"{API}/vods/lookup", params={"vod": "9000000001"})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["video_id"] == "9000000001"
+
+
+def test_lookup_vod_twitch_success_uses_factory_or_shared_client(
+    tmp_path: Path, samples: SampleMedia
+) -> None:
+    service = _pipeline_service(tmp_path / "factory", samples)
+
+    def responses() -> tuple[httpx.Response, ...]:
+        return (
+            httpx.Response(200, json=_load_fixture("helix_videos_by_id.json")),
+            httpx.Response(200, json=OFFLINE_STREAMS),
+            httpx.Response(200, json=_load_fixture("helix_users.json")),
+        )
+
+    info = lookup_vod(
+        service,
+        "https://www.twitch.tv/videos/9100000001",
+        helix_factory=lambda: _fake_helix(*responses()),
+    )
+    assert info.video_id == "9100000001"
+    assert info.title == "Synthetic stream one"
+    assert info.broadcaster_login == "user_001"
+    assert info.thumbnail_url == "https://example.invalid/thumb-320x180.jpg"
+    assert info.existing_job_id is None
+
+    with TestClient(create_app(service, helix_factory=lambda: _fake_helix(*responses()))) as client:
+        response = client.get(f"{API}/vods/lookup", params={"vod": "9100000001"})
+        assert response.status_code == 200
+        assert response.json()["video_id"] == "9100000001"
+
+    shared = _SharedHelix(
+        credentials_provider=lambda: TwitchCredentials(SecretStr("id"), SecretStr("secret")),
+        client_builder=lambda _: _fake_helix(*responses()),
+    )
+    try:
+        again = lookup_vod(service, "9100000001", shared_helix=shared)
+        assert again.video_id == "9100000001"
+        assert again.broadcaster_login == "user_001"
+    finally:
+        shared.close()
+
+
+def test_lookup_vod_twitch_validation_errors(
+    tmp_path: Path, samples: SampleMedia, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = _pipeline_service(tmp_path, samples)
+
+    with pytest.raises(ApiException) as caught:
+        lookup_vod(service, "not a VOD link")
+    assert caught.value.status == 422
+    assert caught.value.error.code == "invalid_vod_link"
+
+    # No credentials configured: the one-shot shared client's provider raises inside _run_helix.
+    with pytest.raises(ApiException) as no_creds:
+        lookup_vod(service, "9100000001")
+    assert no_creds.value.status == 503
+    assert no_creds.value.error.code == "twitch_credentials_missing"
+
+    def missing_creds() -> HelixClient:
+        raise MissingSettingError(
+            ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"],
+            needed_for="calling the Twitch API",
+            docs="docs/development/setup.md",
+        )
+
+    with pytest.raises(ApiException) as missing:
+        lookup_vod(service, "9100000001", helix_factory=missing_creds)
+    assert missing.value.status == 503
+    assert missing.value.error.code == "twitch_credentials_missing"
+    assert missing.value.error.details == {"missing": ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"]}
+
+    with pytest.raises(ApiException) as not_found:
+        lookup_vod(
+            service,
+            "9100000001",
+            helix_factory=lambda: _fake_helix(
+                httpx.Response(404, json={"status": 404, "message": "Not Found"})
+            ),
+        )
+    assert not_found.value.status == 404
+    assert not_found.value.error.code == "vod_unavailable"
+
+    with pytest.raises(ApiException) as auth:
+        lookup_vod(
+            service,
+            "9100000001",
+            helix_factory=lambda: _fake_helix(
+                httpx.Response(401, json={"status": 401, "message": "Invalid OAuth token"}),
+                httpx.Response(401, json={"status": 401, "message": "Invalid OAuth token"}),
+            ),
+        )
+    assert auth.value.status == 502
+    assert auth.value.error.code == "twitch_auth_failed"
+
+    with pytest.raises(ApiException) as rate:
+        lookup_vod(
+            service,
+            "9100000001",
+            helix_factory=lambda: _fake_helix(
+                httpx.Response(429, json={"status": 429, "message": "Too many requests"})
+            ),
+        )
+    assert rate.value.status == 503
+    assert rate.value.error.code == "upstream_unavailable"
+
+    with pytest.raises(ApiException) as api:
+        lookup_vod(
+            service,
+            "9100000001",
+            helix_factory=lambda: _fake_helix(
+                httpx.Response(503, json={"status": 503, "message": "Service unavailable"})
+            ),
+        )
+    assert api.value.status == 502
+    assert api.value.error.code == "upstream_unavailable"
+
+    with pytest.raises(ApiException) as highlight:
+        lookup_vod(
+            service,
+            "9100000001",
+            helix_factory=lambda: _fake_helix(
+                httpx.Response(200, json=_video_fixture(type="highlight"))
+            ),
+        )
+    assert highlight.value.status == 422
+    assert highlight.value.error.code == "vod_unsupported"
+
+    live = {"data": [{"id": "9200000001", "user_id": "9000000001", "type": "live"}]}
+    with pytest.raises(ApiException) as recording:
+        lookup_vod(
+            service,
+            "9100000001",
+            helix_factory=lambda: _fake_helix(
+                httpx.Response(200, json=_video_fixture()),
+                httpx.Response(200, json=live),
+            ),
+        )
+    assert recording.value.status == 422
+    assert recording.value.error.code == "vod_unsupported"
+    assert recording.value.error.details == {"reason": "live"}
+
+    with pytest.raises(ApiException) as live_rate:
+        lookup_vod(
+            service,
+            "9100000001",
+            helix_factory=lambda: _fake_helix(
+                httpx.Response(200, json=_video_fixture()),
+                httpx.Response(429, json={"status": 429, "message": "Too many requests"}),
+            ),
+        )
+    assert live_rate.value.status == 503
+    assert live_rate.value.error.code == "upstream_unavailable"
+
+    with caplog.at_level("WARNING"):
+        tolerated = lookup_vod(
+            service,
+            "9100000001",
+            helix_factory=lambda: _fake_helix(
+                httpx.Response(200, json=_video_fixture()),
+                httpx.Response(503, json={"status": 503, "message": "Service unavailable"}),
+                httpx.Response(200, json=_load_fixture("helix_users.json")),
+            ),
+        )
+    assert tolerated.video_id == "9100000001"
+    assert any(
+        "could not check whether video_id=9100000001" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    ("fetch_error", "overrides", "status", "code"),
+    [
+        ("ERROR: [youtube] x: Private video", None, 404, "vod_unavailable"),
+        (None, {"live_status": "is_live"}, 422, "vod_unsupported"),
+        (
+            "ERROR: [youtube] x: Sign in to confirm you're not a bot",
+            None,
+            502,
+            "upstream_unavailable",
+        ),
+    ],
+)
+def test_lookup_youtube_errors_use_contract_codes(
+    tmp_path: Path,
+    samples: SampleMedia,
+    fetch_error: str | None,
+    overrides: dict[str, object] | None,
+    status: int,
+    code: str,
+) -> None:
+    service = _pipeline_service(tmp_path, samples)
+
+    def fetch(_: str) -> dict[str, object]:
+        if fetch_error is not None:
+            raise RuntimeError(fetch_error)
+        return _yt_info(**(overrides or {}))
+
+    with pytest.raises(ApiException) as caught:
+        lookup_vod(service, YT_LINK, youtube_info=fetch)
+    assert caught.value.status == status
+    assert caught.value.error.code == code
+
+
+def test_lookup_youtube_success_through_direct_call_and_route(
+    tmp_path: Path, samples: SampleMedia
+) -> None:
+    service = _pipeline_service(tmp_path, samples)
+    asked: list[str] = []
+
+    def fetch(url: str) -> dict[str, object]:
+        asked.append(url)
+        return _yt_info()
+
+    info = lookup_vod(service, f"https://youtu.be/{YT_ID}", youtube_info=fetch)
+    assert info.video_id == YT_VIDEO_ID
+    assert info.broadcaster_login == "somechannel"
+    assert info.profile_image_url is None
+    assert info.thumbnail_url == "https://i.ytimg.com/vi/x/maxresdefault.jpg"
+
+    with TestClient(create_app(service, youtube_info=fetch)) as client:
+        response = client.get(f"{API}/vods/lookup", params={"vod": YT_LINK})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["video_id"] == YT_VIDEO_ID
+    assert YT_LINK in asked

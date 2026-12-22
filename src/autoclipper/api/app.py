@@ -9,6 +9,7 @@ import logging
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Final
 from urllib.parse import parse_qs, quote
 
@@ -30,10 +31,17 @@ from autoclipper.api.desktop_session import (
     DesktopSession,
 )
 from autoclipper.api.origins import OriginCheck, origin_forbidden
-from autoclipper.api.service import ApiException, MockService
+from autoclipper.api.service import (
+    EXPORT_FILE_MISSING_ERROR,
+    HIGHLIGHTS_FILE_MISSING_ERROR,
+    MEDIA_NOT_FOUND_ERROR,
+    ApiException,
+    MockService,
+)
 from autoclipper.api.tools import ToolSetupManager, create_tools_router
 from autoclipper.api.twitch_keys import TwitchKeyStore, create_twitch_keys_router
 from autoclipper.api.uploads import create_uploads_router
+from autoclipper.config import DEFAULT_CORS_ORIGINS
 from autoclipper.export.archive import stream_archive
 from autoclipper.ingest.youtube import InfoFetcher
 from autoclipper.preflight import run_preflight
@@ -66,6 +74,9 @@ from autoclipper.schemas import (
     PreflightReport,
     ProfileSettings,
     State,
+    StorageCleanupRequest,
+    StorageCleanupResult,
+    StorageUsage,
     UpdateAiHelperRequest,
     UpdateProfilesRequest,
     UpdateSettingsRequest,
@@ -74,7 +85,6 @@ from autoclipper.schemas import (
 log = logging.getLogger(__name__)
 
 API_PREFIX: Final = "/api/v1"
-DEFAULT_CORS_ORIGINS: Final = ("http://localhost:3000", "http://127.0.0.1:3000")
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 _INTERNAL: Final = "Something went wrong on the server. Try again."
 _HOST: Final = "This server only answers requests for its own local address."
@@ -166,6 +176,37 @@ class _ClosingStreamingResponse(StreamingResponse):
             self._source.close()
         except ValueError:  # still running in a worker thread; its file stays open until it ends
             log.warning("could not close a streamed download: its generator is still running")
+
+
+class _ContractFileResponse(FileResponse):
+    """A FileResponse that answers the contract's 404 when its file vanished (§ 9.3).
+
+    The service checks the file exists before returning it; a concurrent delete or replacement
+    can still remove it before Starlette stats it, which used to become a 500.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        missing: ApiError,
+        media_type: str,
+        filename: str | None = None,
+    ) -> None:
+        super().__init__(path, media_type=media_type, filename=filename)
+        self._missing = missing
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not Path(self.path).is_file():
+            await _error(404, self._missing)(scope, receive, send)
+            return
+        try:
+            await super().__call__(scope, receive, send)
+        except RuntimeError:
+            if not Path(self.path).is_file():
+                await _error(404, self._missing)(scope, receive, send)
+                return
+            raise
 
 
 def _json(model: BaseModel, status: int = 200, headers: dict[str, str] | None = None) -> Response:
@@ -450,6 +491,16 @@ def create_app(
             return origin_forbidden("Settings changes from this browser origin are not allowed.")
         return _json(service.check_ai_key(request), headers=_NO_STORE)
 
+    @app.get(f"{API_PREFIX}/storage", response_model=StorageUsage)
+    def get_storage() -> Response:
+        return _json(service.get_storage(), headers=_NO_STORE)
+
+    @app.post(f"{API_PREFIX}/storage/cleanup", response_model=StorageCleanupResult)
+    def cleanup_storage(http_request: Request, request: StorageCleanupRequest) -> Response:
+        if not settings_origins.allows(http_request):
+            return origin_forbidden("Storage cleanup from this browser origin is not allowed.")
+        return _json(service.cleanup_storage(request), headers=_NO_STORE)
+
     @app.get(f"{API_PREFIX}/profiles", response_model=ProfileSettings)
     def get_profiles() -> Response:
         return _json(service.get_profiles(), headers=_NO_STORE)
@@ -599,7 +650,11 @@ def create_app(
     def media_file(media_id: str) -> FileResponse:
         # FileResponse answers Range requests with 206, 416 and 400 itself (§ 5.1).
         path = service.media_path(media_id)
-        return FileResponse(path, media_type=_MEDIA_TYPES.get(path.suffix.lower(), "video/mp4"))
+        return _ContractFileResponse(
+            path,
+            missing=MEDIA_NOT_FOUND_ERROR,
+            media_type=_MEDIA_TYPES.get(path.suffix.lower(), "video/mp4"),
+        )
 
     @app.post(f"{API_PREFIX}/exports", response_model=Export, status_code=201)
     def create_export(request: CreateExportRequest) -> Response:
@@ -616,7 +671,9 @@ def create_app(
     @app.get(f"{API_PREFIX}/exports/{{export_id}}/file")
     def export_file(export_id: str) -> FileResponse:
         path, name = service.export_file(export_id)
-        return FileResponse(path, media_type="video/mp4", filename=name)
+        return _ContractFileResponse(
+            path, missing=EXPORT_FILE_MISSING_ERROR, media_type="video/mp4", filename=name
+        )
 
     @app.post(f"{API_PREFIX}/highlights", response_model=HighlightsVideo, status_code=201)
     def create_highlights(request: CreateHighlightsRequest) -> Response:
@@ -633,7 +690,9 @@ def create_app(
     @app.get(f"{API_PREFIX}/highlights/{{highlights_id}}/file")
     def highlights_file(highlights_id: str) -> FileResponse:
         path, name = service.highlights_file(highlights_id)
-        return FileResponse(path, media_type="video/mp4", filename=name)
+        return _ContractFileResponse(
+            path, missing=HIGHLIGHTS_FILE_MISSING_ERROR, media_type="video/mp4", filename=name
+        )
 
     close_channels = register_channel_routes(
         app,

@@ -801,8 +801,9 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
         `TimedReframePlan` for `TimedLayout` (one of the others per part).
 
     Raises:
-        InvalidLayoutError: The source, or a layout region of it, is smaller than
-            `MIN_CROP_PX` on a side.
+        InvalidLayoutError: The source, or a crop it derives (including the center crop, the
+            fixed or stacked panes, the ``fit`` background and the ``screenshare`` fill), is
+            smaller than `MIN_CROP_PX` on a side.
     """
     if source_width < MIN_CROP_PX or source_height < MIN_CROP_PX:
         raise InvalidLayoutError(
@@ -819,13 +820,15 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
     frame = PixelRect(0, 0, _even(source_width), _even(source_height))
     if isinstance(layout, FitLayout):
         fitted = _fit_with_padding(frame)
+        background = _crop_to_aspect(frame, OUTPUT_WIDTH, OUTPUT_HEIGHT)
+        _check_derived_crop(background, source_width, source_height, "a fit background")
         return FitReframePlan(
             frame=frame,
             scaled_width=fitted.scaled_width,
             scaled_height=fitted.scaled_height,
             x=fitted.pad_x,
             y=fitted.pad_y,
-            background=_crop_to_aspect(frame, OUTPUT_WIDTH, OUTPUT_HEIGHT),
+            background=background,
         )
     if isinstance(layout, ScreenShareLayout):
         # The whole frame at the output width, leaving the facecam pane at least its minimum.
@@ -838,6 +841,7 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
                 # A frame too narrow for the pane (a portrait source, with the pane at its cap)
                 # is centered over a blurred copy of its middle, as `fit` shows it, not on black.
                 fill = _crop_to_aspect(frame, OUTPUT_WIDTH, top_h)
+                _check_derived_crop(fill, source_width, source_height, "a screenshare fill")
         else:
             top = _plan_region(
                 replace(layout.crop, fit="crop"), source_width, source_height, OUTPUT_WIDTH, top_h
@@ -897,11 +901,9 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
                 OUTPUT_HEIGHT,
             )
         focus = _column(layout.focus, source_width, source_height)
-        return ReframePlan(
-            _crop_to_aspect(frame, OUTPUT_WIDTH, OUTPUT_HEIGHT, focus=focus),
-            OUTPUT_WIDTH,
-            OUTPUT_HEIGHT,
-        )
+        crop = _crop_to_aspect(frame, OUTPUT_WIDTH, OUTPUT_HEIGHT, focus=focus)
+        _check_derived_crop(crop, source_width, source_height, "a center crop")
+        return ReframePlan(crop, OUTPUT_WIDTH, OUTPUT_HEIGHT)
     return _plan_region(layout, source_width, source_height, OUTPUT_WIDTH, OUTPUT_HEIGHT)
 
 
@@ -996,6 +998,15 @@ def _region_pixels(region: FixedRegion, source_width: int, source_height: int) -
             f"{source_width}x{source_height} source; it needs at least {MIN_CROP_PX} px on a side"
         )
     return rect
+
+
+def _check_derived_crop(crop: PixelRect, source_width: int, source_height: int, what: str) -> None:
+    """Reject a crop derived from the frame (including blurred fills) under MIN_CROP_PX."""
+    if crop.width < MIN_CROP_PX or crop.height < MIN_CROP_PX:
+        raise InvalidLayoutError(
+            f"{what} of the {source_width}x{source_height} source keeps only "
+            f"{crop.width}x{crop.height} px; it needs at least {MIN_CROP_PX} px on a side"
+        )
 
 
 def _crop_to_aspect(

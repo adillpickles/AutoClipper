@@ -129,6 +129,14 @@ def test_an_unknown_placement_is_rejected_naming_the_field(value: str) -> None:
     assert raised.value.field == "placement"
 
 
+@pytest.mark.parametrize("value", [-0.1, 1.1, float("nan"), float("inf"), "0.5", True])
+def test_a_placement_y_outside_zero_to_one_is_rejected_naming_the_field(value: object) -> None:
+    with pytest.raises(InvalidCaptionOptionError, match="placement_y") as raised:
+        CaptionOptions(placement_y=value)  # type: ignore[arg-type]
+
+    assert raised.value.field == "placement_y"
+
+
 # --- Unset options: the style's own document --------------------------------------------------
 
 
@@ -424,6 +432,56 @@ def test_placement_heights_scale_with_the_frame() -> None:
             options=CaptionOptions(placement="top"),
         )
         assert anchors(top) == {(8, round(width / 2), round(300 * height / 1920))}
+
+
+@pytest.mark.parametrize("style", CAPTION_STYLES)
+@pytest.mark.parametrize(
+    ("play_res", "share", "expected_y"),
+    [((1080, 1920), 0.25, 480), ((1920, 1080), 0.9, 972)],
+)
+def test_placement_y_centres_every_style_at_that_height(
+    style: CaptionStyle,
+    play_res: tuple[int, int],
+    share: float,
+    expected_y: int,
+) -> None:
+    width, _ = play_res
+    document = ass_subtitles(
+        LINES, style=style, play_res=play_res, options=CaptionOptions(placement_y=share)
+    )
+
+    assert anchors(document) == {(5, round(width / 2), expected_y)}
+
+
+@pytest.mark.parametrize("style", CAPTION_STYLES)
+def test_placement_y_keeps_the_block_inside_the_frame(style: CaptionStyle) -> None:
+    for share in (0.0, 0.02, 0.98, 1.0):
+        document = ass_subtitles(LINES, style=style, options=CaptionOptions(placement_y=share))
+
+        ((alignment, _, y),) = anchors(document)
+
+        assert alignment == 5
+        assert 0 <= y <= 1920
+
+    top_y = next(
+        iter(anchors(ass_subtitles(LINES, style=style, options=CaptionOptions(placement_y=0.0))))
+    )
+    bottom_y = next(
+        iter(anchors(ass_subtitles(LINES, style=style, options=CaptionOptions(placement_y=1.0))))
+    )
+    assert top_y[2] < 0.15 * 1920
+    assert bottom_y[2] > 0.85 * 1920
+
+
+def test_placement_wins_over_placement_y_and_replaces_the_center_row() -> None:
+    both = CaptionOptions(placement="top", placement_y=0.25)
+    assert ass_subtitles(LINES, style="classic", options=both) == ass_subtitles(
+        LINES, style="classic", options=CaptionOptions(placement="top")
+    )
+    placed = ass_subtitles(
+        LINES, style="classic", center_y=608, options=CaptionOptions(placement_y=0.25)
+    )
+    assert anchors(placed) == {(5, 540, 480)}
 
 
 def test_an_explicit_placement_replaces_the_screenshare_seam() -> None:

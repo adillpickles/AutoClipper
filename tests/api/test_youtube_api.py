@@ -77,18 +77,19 @@ class FakeAnalyze:
         tools: IngestTools,
         lexicon: Lexicon,
         video_file: Path | None,
-        baseline: str,
+        baseline: str | None,
         clock: Callable[[], datetime],
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
         range_start_s: float | None = None,
         range_end_s: float | None = None,
         clip_length: str = "auto",
+        clip_count: int | None = None,
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
         on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del artifacts_dir, tools, lexicon, baseline, clock, on_warnings, on_broadcaster
-        del range_start_s, range_end_s, clip_length, on_stage_fraction
+        del range_start_s, range_end_s, clip_length, clip_count, on_stage_fraction
         self.calls.append({"video_id": video_id, "video_file": video_file, "data_dir": data_dir})
         for name, _ in mock.JOB_STAGES:
             on_stage(name)
@@ -254,7 +255,7 @@ def test_a_youtube_job_reads_the_video_its_analysis_downloaded(
 def test_the_progress_says_what_a_youtube_analysis_does() -> None:
     progress = mock.stage_progress(3, youtube=True)
     assert progress.stage == "downloading_chat"
-    assert "YouTube" in progress.message
+    assert progress.message == "Downloading chat replay"
     assert mock.stage_progress(4, youtube=True).message == "Downloading the video"
     assert mock.stage_progress(4).message == "Downloading audio"
 
@@ -307,7 +308,9 @@ def test_a_failed_picture_download_fails_the_job_and_posting_again_renders(
 
     def tools_for() -> IngestTools:
         return IngestTools(
-            downloader=fake, youtube_info=lambda _: info(duration=SHORT_S, heatmap=curve)
+            downloader=fake,
+            youtube_info=lambda _: info(duration=SHORT_S, heatmap=curve),
+            youtube_live_chat=lambda *_: False,
         )
 
     client, _ = make_client(

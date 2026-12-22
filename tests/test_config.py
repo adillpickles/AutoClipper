@@ -840,3 +840,324 @@ def test_twitch_keys_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not twitch_keys_in_environment()
     monkeypatch.setenv("TWITCH_CLIENT_SECRET", FAKE_CLIENT_SECRET)
     assert twitch_keys_in_environment()
+
+
+# --- Saving values to .env: what a save must not change or leak (#355 hardening) -----------
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+
+
+def test_save_env_values_keeps_blank_lines_indentation_and_export(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_bytes(
+        b"# Twitch keys\n"
+        b"\n"
+        b"  export TWITCH_CLIENT_ID=old\n"
+        b"\n"
+        b"TWITCH_CLIENT_SECRET=\n"
+        b"\n"
+        b"# tail\n"
+        b"AUTOCLIPPER_LOG_LEVEL=debug\n"
+        b"\n"
+        b"TWITCH_CLIENT_ID=dup\n"
+        b"# end\n"
+    )
+    save_env_values({"TWITCH_CLIENT_ID": "new1", "TWITCH_CLIENT_SECRET": "sec2"}, ENV_FILE)
+
+    assert (tmp_path / ".env").read_bytes() == (
+        b"# Twitch keys\n"
+        b"\n"
+        b"  export TWITCH_CLIENT_ID=new1\n"
+        b"\n"
+        b"TWITCH_CLIENT_SECRET=sec2\n"
+        b"\n"
+        b"# tail\n"
+        b"AUTOCLIPPER_LOG_LEVEL=debug\n"
+        b"\n"
+        # The duplicate's line goes (the last one would win); the blank line above it stays.
+        b"# end\n"
+    )
+    settings = get_settings()
+    assert settings.twitch_client_id is not None
+    assert settings.twitch_client_id.get_secret_value() == "new1"
+    assert settings.twitch_client_secret is not None
+    assert settings.twitch_client_secret.get_secret_value() == "sec2"
+
+
+def test_save_env_values_keeps_blank_lines_with_crlf_endings(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_bytes(b"# keys\r\n\r\nTWITCH_CLIENT_ID=old\r\n\r\n# end\r\n")
+    save_env_values({"TWITCH_CLIENT_ID": "new1"}, ENV_FILE)
+    assert (tmp_path / ".env").read_bytes() == (
+        b"# keys\r\n\r\nTWITCH_CLIENT_ID=new1\r\n\r\n# end\r\n"
+    )
+
+
+def test_save_env_values_replaces_a_quoted_multi_line_value(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_bytes(
+        b'TWITCH_CLIENT_ID="line one\nline two"\nAUTOCLIPPER_LOG_LEVEL=debug\n'
+    )
+    save_env_values({"TWITCH_CLIENT_ID": "new1"}, ENV_FILE)
+    assert (tmp_path / ".env").read_bytes() == (
+        b"TWITCH_CLIENT_ID=new1\nAUTOCLIPPER_LOG_LEVEL=debug\n"
+    )
+
+
+def test_save_env_values_drops_a_byte_order_mark(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_bytes(b"\xef\xbb\xbfAUTOCLIPPER_LOG_LEVEL=debug\n")
+    save_env_values({"TWITCH_CLIENT_ID": "abc"}, ENV_FILE)
+    assert (tmp_path / ".env").read_bytes() == (
+        b"AUTOCLIPPER_LOG_LEVEL=debug\nTWITCH_CLIENT_ID=abc\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "value", ["a=b", "a'b", "a\rb", "a\\b", "a$b", "a`b", "a;b", "\uff41bc", " abc", "abc\n"]
+)
+def test_save_env_values_refuses_values_a_dotenv_file_would_misread(
+    tmp_path: Path, value: str
+) -> None:
+    (tmp_path / ".env").write_bytes(b"AUTOCLIPPER_LOG_LEVEL=debug\n")
+    with pytest.raises(ValueError, match="TWITCH_CLIENT_SECRET") as excinfo:
+        save_env_values({"TWITCH_CLIENT_ID": "fine", "TWITCH_CLIENT_SECRET": value}, ENV_FILE)
+    assert value not in str(excinfo.value)
+    # Nothing was written, not even the value that was fine.
+    assert (tmp_path / ".env").read_bytes() == b"AUTOCLIPPER_LOG_LEVEL=debug\n"
+    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+
+
+@pytest.mark.parametrize("name", ["", "BAD NAME", "A=B", "A\nB", "#A"])
+def test_save_env_values_refuses_names_that_arent_plain(tmp_path: Path, name: str) -> None:
+    with pytest.raises(ValueError, match="must be letters, digits"):
+        save_env_values({name: "value"}, tmp_path / ".env")
+    assert not (tmp_path / ".env").exists()
+
+
+def test_save_env_values_leaves_an_unreadable_file_alone(tmp_path: Path) -> None:
+    broken = b"AUTOCLIPPER_LOG_LEVEL='unbalanced\n"
+    (tmp_path / ".env").write_bytes(broken)
+    with pytest.raises(ConfigError) as excinfo:
+        save_env_values({"TWITCH_CLIENT_ID": FAKE_CLIENT_ID}, ENV_FILE)
+    assert FAKE_CLIENT_ID not in str(excinfo.value)
+    assert (tmp_path / ".env").read_bytes() == broken
+    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+
+
+def test_save_env_values_keeps_the_old_file_when_the_swap_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = b"# mine\nTWITCH_CLIENT_ID=old\n"
+    (tmp_path / ".env").write_bytes(original)
+
+    def refuse(_src: Path, _dst: Path) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("autoclipper.config.replace_with_retry", refuse)
+    with pytest.raises(OSError, match="disk full"):
+        save_env_values({"TWITCH_CLIENT_ID": "new1"}, ENV_FILE)
+
+    assert (tmp_path / ".env").read_bytes() == original
+    # The half-finished copy, which holds the new value, is gone too.
+    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+
+
+def test_save_env_values_closes_the_temporary_file_when_wrapping_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from autoclipper import config
+
+    original = b"# mine\nTWITCH_CLIENT_ID=old\n"
+    (tmp_path / ".env").write_bytes(original)
+    fds: list[int] = []
+    real_mkstemp = config.tempfile.mkstemp
+
+    def mkstemp(
+        suffix: str | None = None, prefix: str | None = None, dir: str | Path | None = None
+    ) -> tuple[int, str]:
+        fd, name = real_mkstemp(suffix=suffix, prefix=prefix, dir=dir)
+        fds.append(fd)
+        return fd, name
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError("boom")
+
+    monkeypatch.setattr(config.tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(config.os, "fdopen", refuse)
+    with pytest.raises(OSError, match="boom"):
+        save_env_values({"TWITCH_CLIENT_ID": "new1"}, ENV_FILE)
+
+    assert (tmp_path / ".env").read_bytes() == original
+    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+    assert len(fds) == 1
+    with pytest.raises(OSError, match=r"(?i)bad file descriptor|handle is invalid"):
+        os.fstat(fds[0])
+
+
+def test_save_env_values_reaches_the_disk_before_the_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from autoclipper import config
+
+    events: list[str] = []
+    real_fsync, real_replace = os.fsync, config.replace_with_retry
+
+    def fsync(fd: int) -> None:
+        events.append("fsync")
+        real_fsync(fd)
+
+    def replace(src: Path, dst: Path) -> None:
+        events.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(config, "replace_with_retry", replace)
+    save_env_values({"TWITCH_CLIENT_ID": "abc"}, tmp_path / ".env")
+
+    # A power cut right after the swap must not leave an empty .env.
+    assert events == ["fsync", "replace"]
+
+
+def _windows_acl_lines(path: Path) -> list[str]:
+    """The access entries `icacls` lists for `path`, e.g. ``PC\\me:(F)``."""
+    import subprocess
+
+    listing = subprocess.run(
+        ["icacls", str(path)], capture_output=True, text=True, check=True
+    ).stdout
+    return [line.replace(str(path), "").strip() for line in listing.splitlines() if ":(" in line]
+
+
+@windows_only
+@pytest.mark.parametrize("existing", [False, True])
+def test_save_env_values_file_is_for_its_owner_only_on_windows(
+    tmp_path: Path, existing: bool
+) -> None:
+    folder = tmp_path / "appdata"
+    folder.mkdir()
+    env_file = folder / ".env"
+    if existing:
+        env_file.write_bytes(b"AUTOCLIPPER_LOG_LEVEL=debug\n")
+    # The folder hands its own access list down to new files: that is what must not stick.
+    assert any("(I)" in line for line in _windows_acl_lines(folder))
+
+    save_env_values({"TWITCH_CLIENT_SECRET": FAKE_CLIENT_SECRET}, env_file)
+
+    entries = _windows_acl_lines(env_file)
+    assert len(entries) == 1, entries
+    assert "(I)" not in entries[0]  # not inherited from the folder
+    assert entries[0].endswith(":(F)")
+    assert FAKE_CLIENT_SECRET in env_file.read_text(encoding="utf-8")  # still ours to read
+    # A second save keeps it that way.
+    save_env_values({"TWITCH_CLIENT_ID": FAKE_CLIENT_ID}, env_file)
+    assert _windows_acl_lines(env_file) == entries
+    assert [p.name for p in folder.iterdir()] == [".env"]
+
+
+@posix_only
+@pytest.mark.parametrize("existing_mode", [None, 0o644, 0o600])
+def test_save_env_values_file_is_for_its_owner_only_on_posix(
+    tmp_path: Path, existing_mode: int | None
+) -> None:
+    import os
+    import stat
+
+    env_file = tmp_path / ".env"
+    if existing_mode is not None:
+        env_file.write_bytes(b"AUTOCLIPPER_LOG_LEVEL=debug\n")
+        env_file.chmod(existing_mode)
+    previous = os.umask(0)  # even a wide-open umask must not widen the file
+    try:
+        save_env_values({"TWITCH_CLIENT_SECRET": FAKE_CLIENT_SECRET}, env_file)
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+
+@posix_only
+def test_save_env_values_ignores_a_stale_temporary_file_with_loose_permissions(
+    tmp_path: Path,
+) -> None:
+    import os
+    import stat
+
+    env_file = tmp_path / ".env"
+    # What a crashed earlier save (of this process id) could have left behind.
+    stale = tmp_path / f".{env_file.name}.{os.getpid()}.tmp"
+    stale.write_bytes(b"old")
+    stale.chmod(0o666)
+
+    save_env_values({"TWITCH_CLIENT_SECRET": FAKE_CLIENT_SECRET}, env_file)
+
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+
+def test_save_env_values_still_saves_where_the_file_cant_be_made_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A drive without access lists (FAT, some network shares): Windows refuses to set one.
+    def refuse(path: Path) -> None:
+        raise OSError(1, f"not supported: {path}")
+
+    monkeypatch.setattr("autoclipper.config._restrict_to_current_user", refuse)
+    with caplog.at_level("WARNING", logger="autoclipper.config"):
+        save_env_values({"TWITCH_CLIENT_SECRET": FAKE_CLIENT_SECRET}, tmp_path / ".env")
+
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == (
+        f"TWITCH_CLIENT_SECRET={FAKE_CLIENT_SECRET}\n"
+    )
+    assert "couldn't make the settings file private" in caplog.text
+    # Neither the secret nor where the file lives is logged.
+    assert FAKE_CLIENT_SECRET not in caplog.text
+    assert str(tmp_path) not in caplog.text
+
+
+@pytest.mark.parametrize("value", ["a\x00b", "a\tb", "a\x1fb", "a\x7fb", "abc "])
+def test_save_env_values_refuses_control_chars_and_trailing_spaces(
+    tmp_path: Path, value: str
+) -> None:
+    with pytest.raises(ValueError, match="TWITCH_CLIENT_SECRET") as excinfo:
+        save_env_values({"TWITCH_CLIENT_SECRET": value}, tmp_path / ".env")
+    assert value not in str(excinfo.value)
+    assert not (tmp_path / ".env").exists()
+
+
+def test_save_env_values_missing_parent_directory_raises_without_creating_it(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "does-not-exist" / ".env"
+    with pytest.raises(FileNotFoundError):
+        save_env_values({"TWITCH_CLIENT_ID": "abc"}, missing)
+    assert not missing.parent.exists()
+
+
+def test_save_env_values_rewrites_and_drops_case_insensitive_duplicates(tmp_path: Path) -> None:
+    # get_settings() reads .env case-insensitively, so a later lowercase entry would override
+    # an uppercase line rewritten in place.
+    (tmp_path / ".env").write_bytes(
+        b"# keys\nTWITCH_CLIENT_ID=old1\nAUTOCLIPPER_LOG_LEVEL=debug\ntwitch_client_id=old2\n"
+    )
+    save_env_values({"TWITCH_CLIENT_ID": "new1"}, ENV_FILE)
+
+    assert (tmp_path / ".env").read_bytes() == (
+        b"# keys\nTWITCH_CLIENT_ID=new1\nAUTOCLIPPER_LOG_LEVEL=debug\n"
+    )
+    settings = get_settings()
+    assert settings.twitch_client_id is not None
+    assert settings.twitch_client_id.get_secret_value() == "new1"
+
+
+def test_save_env_values_refuses_conflicting_case_keys_in_one_call(tmp_path: Path) -> None:
+    original = b"AUTOCLIPPER_LOG_LEVEL=debug\n"
+    (tmp_path / ".env").write_bytes(original)
+    with pytest.raises(ValueError, match="more than once"):
+        save_env_values({"TWITCH_CLIENT_ID": "one", "twitch_client_id": "two"}, ENV_FILE)
+    assert (tmp_path / ".env").read_bytes() == original
+
+
+def test_twitch_keys_in_environment_is_case_insensitive(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Simulate a case-sensitive POSIX environment where lowercase keys still win in Settings().
+    monkeypatch.setattr("autoclipper.config.os.environ", {"twitch_client_id": FAKE_CLIENT_ID})
+    assert twitch_keys_in_environment()

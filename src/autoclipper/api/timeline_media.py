@@ -615,8 +615,14 @@ def filmstrip(
 
 
 MAX_TRACKED_FILMSTRIPS: Final = 512
-"""Sprite states `TimelineFilmstrips` remembers; the oldest finished ones beyond it are dropped
-(a dropped sprite is found on disk again by its next request)."""
+"""Sprite states `TimelineFilmstrips` remembers, pending or finished; the oldest beyond it are
+dropped (a dropped pending build is skipped when its worker reaches it; a dropped sprite is found
+on disk again by its next request)."""
+
+MAX_PENDING_FILMSTRIPS: Final = 32
+"""Pending sprite builds `TimelineFilmstrips` keeps tracked; older ones beyond it are dropped with
+their requests, so a flood of timeline spans cannot queue an unbounded FFmpeg backlog. The clip
+editor polls one span at a time; 32 leaves room for several tabs and rapid clip changes."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,7 +653,9 @@ class TimelineFilmstrips:
     `get` never runs FFmpeg. It reports a sprite already on disk (`FilmstripCache`) as ready,
     giving it a media ID through `register`, and a new one as ``preparing`` with a key for the
     caller's worker to pass to `build`. A failure is reported once and then forgotten, so a
-    later request tries again.
+    later request tries again. At most `MAX_TRACKED_FILMSTRIPS` sprites are remembered and at
+    most `MAX_PENDING_FILMSTRIPS` of them may be preparing; older ones are evicted, and a
+    queued build for an evicted sprite becomes a no-op.
 
     Thread-safe. `register` runs with this object's lock held, so it must not call back here,
     and callers must not hold a lock `register` takes while calling in.
@@ -742,7 +750,8 @@ class TimelineFilmstrips:
             identity = None
         if identity != request.identity:
             with self._lock:
-                self._requests.pop(key, None)
+                if self._requests.get(key) is request:
+                    del self._requests[key]
                 if self._states.get(key) is state:
                     del self._states[key]
             return
@@ -750,21 +759,42 @@ class TimelineFilmstrips:
             built = self.cache.build(request)
         except (FFmpegError, OSError, ValueError) as exc:
             log.warning("filmstrip failed source=%s: %s", request.video_path, exc)
-            self.fail(key)
+            self.fail(key, request=request, state=state)
             return
         with self._lock:
-            self._requests.pop(key, None)
+            if self._requests.get(key) is request:
+                del self._requests[key]
             if self._states.get(key) is state:
                 self._ready_locked(key, built)
 
-    def fail(self, key: str) -> None:
-        """Mark the sprite queued under `key` failed (its build raised)."""
+    def fail(
+        self,
+        key: str,
+        *,
+        request: FilmstripRequest | None = None,
+        state: FilmstripState | None = None,
+    ) -> None:
+        """Mark the sprite queued under `key` failed (its build raised).
+
+        `build` passes the request and state it started with; if the key was evicted and
+        recreated meanwhile, that old build leaves the recreated entry alone. Called without
+        them (an unexpected build error on the worker), the current preparing sprite fails.
+        """
         with self._lock:
-            self._requests.pop(key, None)
-            state = self._states.get(key)
-            if state is not None and state.status == "preparing":
+            current_request = self._requests.get(key)
+            current_state = self._states.get(key)
+            if (request is not None and current_request is not request) or (
+                state is not None and current_state is not state
+            ):
+                return
+            if current_request is not None:
+                del self._requests[key]
+            if current_state is not None and current_state.status == "preparing":
                 self._states[key] = FilmstripState(
-                    "failed", state.frame_times_s, state.tile_width, state.tile_height
+                    "failed",
+                    current_state.frame_times_s,
+                    current_state.tile_width,
+                    current_state.tile_height,
                 )
 
     def _ready_locked(self, key: str, built: Filmstrip) -> FilmstripState:
@@ -782,11 +812,18 @@ class TimelineFilmstrips:
     def _remember_locked(self, key: str, state: FilmstripState) -> None:
         self._states.pop(key, None)  # newest last, so the oldest are dropped first
         self._states[key] = state
+        if state.status == "preparing":
+            preparing = [k for k, s in self._states.items() if s.status == "preparing" and k != key]
+            for old in preparing[: max(0, len(preparing) + 1 - MAX_PENDING_FILMSTRIPS)]:
+                self._drop_locked(old)
         excess = len(self._states) - MAX_TRACKED_FILMSTRIPS
         if excess > 0:
-            finished = [k for k, s in self._states.items() if s.status != "preparing" and k != key]
-            for old in finished[:excess]:
-                del self._states[old]
+            for old in [k for k in self._states if k != key][:excess]:
+                self._drop_locked(old)
+
+    def _drop_locked(self, key: str) -> None:
+        del self._states[key]
+        self._requests.pop(key, None)
 
 
 @dataclass(frozen=True, slots=True)

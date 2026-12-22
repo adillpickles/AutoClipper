@@ -124,3 +124,22 @@ def test_deno_is_pinned_for_every_supported_platform(plat: PlatformKey) -> None:
     (artifact,) = spec.artifacts
     assert artifact.url.startswith("https://github.com/denoland/deno/releases/download/v")
     assert artifact.url.endswith(".zip")
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"),
+    [
+        (PlatformKey("windows", "x86_64"), "win32"),
+        (PlatformKey("macos", "arm64"), "darwin"),
+        (PlatformKey("linux", "x86_64"), "linux"),
+    ],
+)
+def test_platform_key_sys_platform_matches_os(platform: PlatformKey, expected: str) -> None:
+    assert platform.sys_platform == expected
+
+
+@pytest.mark.parametrize("version", ["2", "x.y", "2.x", "not-a-version"])
+def test_detect_platform_rejects_malformed_glibc_version(version: str) -> None:
+    with pytest.raises(UnsupportedPlatformError, match=r"glibc >= 2\.28") as excinfo:
+        detect_platform(sys_platform="linux", machine="x86_64", libc_ver=("glibc", version))
+    assert f"glibc {version}" in str(excinfo.value)

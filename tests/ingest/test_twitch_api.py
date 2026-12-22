@@ -17,6 +17,7 @@ from autoclipper.ingest.twitch_api import (
     TOKEN_EXPIRY_MARGIN_S,
     HelixClient,
     MutedSegment,
+    ResponseRecord,
     RetryPolicy,
     TwitchAPIError,
     TwitchAuthError,
@@ -25,6 +26,7 @@ from autoclipper.ingest.twitch_api import (
     TwitchRequestError,
     TwitchResponseError,
     TwitchUnavailableError,
+    _utc_now,  # pyright: ignore[reportPrivateUsage]
     parse_duration_s,
     resolve_thumbnail_url,
 )
@@ -808,3 +810,152 @@ def test_get_live_stream_id_returns_active_id_or_none(make_client: MakeClient) -
     assert fake.helix_requests[0].url.params["type"] == "live"
     with pytest.raises(ValueError, match="user_id"):
         client.get_live_stream_id("   ")
+
+
+# --- Coverage edge cases -------------------------------------------------------------------------
+
+
+def test_default_clock_returns_timezone_aware_utc() -> None:
+    now = _utc_now()
+
+    assert now.tzinfo is UTC
+    assert now.utcoffset() == timedelta(0)
+
+
+def test_response_record_validation_helpers() -> None:
+    with pytest.raises(TwitchResponseError, match="isn't an object"):
+        ResponseRecord("not an object", endpoint="GET /videos", index=0)
+    record = ResponseRecord(
+        {"nullable": None, "negative": -1, "name": ""}, endpoint="GET /videos", index=1
+    )
+
+    assert record.maybe_str("nullable") is None
+    with pytest.raises(TwitchResponseError, match=r"field 'negative' is negative"):
+        record.require_int("negative")
+    with pytest.raises(TwitchResponseError, match=r"field 'name' is empty"):
+        record.require_str("name", allow_empty=False)
+
+
+def test_check_credentials_fetches_an_app_token(make_client: MakeClient) -> None:
+    client, fake = make_client()
+
+    client.check_credentials()
+
+    assert fake.tokens_issued == 1
+    assert len(fake.token_requests) == 1
+    assert "token_cached=True" in repr(client)
+    client.close()  # an injected HTTP client is not owned, so closing it is a no-op
+
+
+def test_the_client_closes_an_http_client_it_created_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.ingest import twitch_api as twitch_api_module
+
+    class FakeHttpClient:
+        def __init__(self, *, timeout: float) -> None:
+            self.timeout = timeout
+            self.closed = False
+            created.append(self)
+
+        def close(self) -> None:
+            self.closed = True
+
+    created: list[FakeHttpClient] = []
+
+    monkeypatch.setattr(twitch_api_module.httpx, "Client", FakeHttpClient)
+    credentials = TwitchCredentials(SecretStr(CLIENT_ID), SecretStr(CLIENT_SECRET))
+
+    helix = HelixClient(credentials)
+    with helix as entered:
+        assert entered is helix
+        assert len(created) == 1
+        assert not created[0].closed
+        assert created[0].timeout == 10.0
+    assert created[0].closed
+
+
+def test_archive_listing_rejects_a_blank_user_id(make_client: MakeClient) -> None:
+    client, fake = make_client()
+
+    with pytest.raises(ValueError, match="user_id is blank"):
+        client.get_archive_videos("   ")
+
+    assert fake.requests == []
+
+
+def test_get_rejects_a_path_without_a_leading_slash(make_client: MakeClient) -> None:
+    client, fake = make_client()
+
+    with pytest.raises(ValueError, match="path must start with '/'"):
+        client.get("videos", [])
+
+    assert fake.requests == []
+
+
+def test_get_live_stream_id_skips_records_that_are_not_live(make_client: MakeClient) -> None:
+    client, _ = make_client(
+        ok({"data": [{"id": "1", "type": "rerun"}, {"id": "9200000003", "type": "live"}]})
+    )
+
+    assert client.get_live_stream_id("9000000001") == "9200000003"
+
+
+def test_unexpected_3xx_status_is_a_response_error(make_client: MakeClient) -> None:
+    client, fake = make_client(httpx.Response(302, headers={"Location": "/elsewhere"}))
+
+    with pytest.raises(TwitchResponseError, match="unexpected status 302"):
+        client.get_users(["user_001"])
+
+    assert len(fake.helix_requests) == 1
+
+
+def test_an_empty_bucket_with_a_past_reset_does_not_sleep(
+    make_client: MakeClient, clock: FakeClock
+) -> None:
+    reset = START - timedelta(seconds=10)
+    client, fake = make_client(
+        ok(load("helix_users.json"), **ratelimit(0, reset)), ok(load("helix_users.json"))
+    )
+
+    client.get_users(["user_001"])
+    client.get_users(["user_001"])
+
+    assert clock.sleeps == []
+    assert len(fake.helix_requests) == 2
+
+
+def test_error_status_with_a_non_json_body_says_no_error_message(make_client: MakeClient) -> None:
+    client, _ = make_client(httpx.Response(400, text="<html>bad gateway</html>"))
+
+    with pytest.raises(TwitchRequestError, match=r"\(400: no error message\)"):
+        client.get_videos(["9100000001"])
+
+
+def test_redacting_skips_empty_credential_values(clock: FakeClock) -> None:
+    credentials = TwitchCredentials(SecretStr(""), SecretStr(CLIENT_SECRET))
+    fake = FakeTwitch(error(400, f"bad secret {CLIENT_SECRET}"))
+    http = httpx.Client(transport=httpx.MockTransport(fake))
+    client = HelixClient(credentials, http_client=http, clock=clock, sleep=clock.sleep)
+
+    with pytest.raises(TwitchRequestError, match=r"bad secret \[redacted\]"):
+        client.get_videos(["9100000001"])
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ([], "not a JSON object"),
+        ({"pagination": {}}, "no 'data' list"),
+        ({"data": [], "pagination": []}, "'pagination' is not an object"),
+        ({"data": [], "pagination": {"cursor": 7}}, "'pagination.cursor' is not a string"),
+    ],
+    ids=["json-list", "no-data-list", "pagination-list", "cursor-not-string"],
+)
+def test_malformed_response_shapes_raise_response_errors(
+    make_client: MakeClient, body: object, message: str
+) -> None:
+    client, _ = make_client(httpx.Response(200, json=body))
+
+    with pytest.raises(TwitchResponseError, match=message):
+        client.get("/videos", [])

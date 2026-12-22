@@ -3,9 +3,11 @@
 import contextlib
 import copy
 import gzip
+import io
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,11 +16,14 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
 
+from autoclipper.disk_space import InsufficientDiskSpaceError
+from autoclipper.ingest import chat as chat_module
 from autoclipper.ingest.chat import (
     CHAT_TIMEOUT_UNKNOWN_VOD_S,
     PINNED_TOOL_VERSION,
@@ -342,6 +347,9 @@ FORMAT_ERRORS: dict[str, Callable[[dict[str, Any]], object]] = {
     "no video": lambda root: root.pop("video"),
     "comments not a list": lambda root: root.update(comments={"user_001": "hi"}),
     "bad embeddedData": lambda root: root.update(embeddedData={"thirdParty": [{"id": "1"}]}),
+    "embeddedData thirdParty not list": lambda root: root.update(
+        embeddedData={"thirdParty": {"id": "1"}}
+    ),
 }
 
 
@@ -566,6 +574,52 @@ def test_embed_images_adds_the_flag(fake_binary: Path, raw_path: Path) -> None:
 def test_output_must_be_a_json_file(fake_binary: Path, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"\.json"):
         build_chatdownload_command(fake_binary, VIDEO_ID, tmp_path / "chat.txt")
+
+
+def test_download_chat_stops_before_running_the_tool_without_room(
+    fake_binary: Path, raw_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def disk_usage(_path: object) -> SimpleNamespace:
+        free = 10 * 1024 * 1024
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    runner = FakeRunner(payload=_dump(_fixture()))
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        download_chat(
+            VIDEO_ID,
+            raw_path,
+            salt=SALT,
+            binary=fake_binary,
+            runner=runner,
+            duration_s=3600.0,
+        )
+
+    assert caught.value.message == (
+        "Not enough disk space to download the chat replay. It needs about 0.3 GB and "
+        "0.0 GB is free. Free some space and try again."
+    )
+    assert runner.commands == []
+    assert not raw_path.parent.exists()
+
+
+def test_download_chat_runs_with_room_for_its_length(
+    fake_binary: Path, raw_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def disk_usage(_path: object) -> SimpleNamespace:
+        free = 10 * 1024**3
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    runner = FakeRunner(payload=_dump(_fixture()))
+
+    replay = download_chat(
+        VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner, duration_s=3600.0
+    )
+
+    assert len(replay.messages) == 8
+    assert len(runner.commands) == 1
 
 
 def test_download_runs_the_tool_parses_and_deletes_the_raw_file(
@@ -1197,3 +1251,126 @@ def test_download_chat_without_progress_runs_the_tool_as_before(
     download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=recording)
 
     assert seen == [None]
+
+
+# --- Coverage edge cases -------------------------------------------------------------------------
+
+
+def test_progress_drops_an_unterminated_segment_that_gets_too_long() -> None:
+    fractions: list[float] = []
+    progress = chat_module._DownloadProgress(fractions.append)  # pyright: ignore[reportPrivateUsage]
+
+    progress.feed("[STATUS] - Downloading 10%" + "x" * 5000)
+    assert fractions == []
+    progress.feed("\r[STATUS] - Downloading 20%")
+    assert fractions == [0.2]
+
+
+def test_stdout_readers_keep_what_they_read_when_the_pipe_breaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def reads_then_breaks(*chunks: bytes) -> Callable[..., bytes]:
+        pending = list(chunks)
+
+        def broken_read(_fd: int, _size: int) -> bytes:
+            if not pending:
+                raise OSError("pipe broke")
+            return pending.pop(0)
+
+        return broken_read
+
+    class FakeStream(io.BytesIO):
+        def fileno(self) -> int:
+            return 0
+
+    monkeypatch.setattr(chat_module.os, "read", reads_then_breaks(b"TwitchDownloaderCLI 1.56.6"))
+    parts: list[str] = []
+    fractions: list[float] = []
+    progress = chat_module._DownloadProgress(fractions.append)  # pyright: ignore[reportPrivateUsage]
+
+    chat_module._read_stdout(FakeStream(), parts, progress)  # pyright: ignore[reportPrivateUsage]
+
+    assert "".join(parts) == "TwitchDownloaderCLI 1.56.6"
+    assert fractions == []
+
+    monkeypatch.setattr(chat_module.os, "read", reads_then_breaks(b"partial"))
+    chunks: list[bytes] = []
+    chat_module._drain(FakeStream(), chunks)  # pyright: ignore[reportPrivateUsage]
+
+    assert chunks == [b"partial"]
+
+
+def test_wait_or_stop_without_a_stop_event_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(chat_module.time, "sleep", slept.append)
+
+    assert chat_module.wait_or_stop(1.5, None) is False
+
+    assert slept == [1.5]
+
+
+def test_find_twitchdownloader_reports_a_bad_configured_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.tools import discovery
+
+    def raise_configured(tool: str, **_kwargs: object) -> object:
+        assert tool == "twitch_downloader"
+        raise discovery.ConfiguredToolError(
+            "twitch_downloader",
+            "AUTOCLIPPER_TWITCH_DOWNLOADER_PATH",
+            Path("configured-path"),
+            reason="is not executable",
+        )
+
+    monkeypatch.setattr(discovery, "resolve_tool", raise_configured)
+
+    with pytest.raises(ChatDownloadError) as caught:
+        find_twitchdownloader()
+
+    assert "AUTOCLIPPER_TWITCH_DOWNLOADER_PATH" in str(caught.value)
+    assert "is not executable" in str(caught.value)
+    assert caught.value.__cause__ is None
+
+
+def test_an_empty_json_object_is_not_a_chat_replay() -> None:
+    with pytest.raises(ChatDownloadError, match=r"FileInfo\.Version"):
+        parse_chat_json(b"{}", video_id=VIDEO_ID, salt=SALT)
+
+
+def test_missing_comma_between_comments_is_reported_as_broken_json() -> None:
+    root = _fixture()
+    root["comments"] = [{"content_id": VIDEO_ID}, {"content_id": VIDEO_ID}]
+    text = _dump(root).decode()
+    start = text.index('"comments"')
+    assert "}, {" in text[start:]
+    broken = text[:start] + text[start:].replace("}, {", "} {", 1)
+
+    with pytest.raises(ChatDownloadError, match="not valid JSON"):
+        parse_chat_json(broken.encode(), video_id=VIDEO_ID, salt=SALT)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("fragments", "not a list", "bad_fragments"),
+        ("fragments", [{"text": "ok", "emoticon": None}, "oops"], "bad_fragments"),
+        ("fragments", [{"text": 7, "emoticon": None}], "bad_fragments"),
+        ("user_badges", "subscriber", "bad_badges"),
+    ],
+    ids=[
+        "fragments-not-list",
+        "fragment-not-object",
+        "fragment-text-not-string",
+        "badges-not-list",
+    ],
+)
+def test_more_malformed_message_shapes_are_counted(field: str, value: object, reason: str) -> None:
+    root = _fixture()
+    root["comments"] = [copy.deepcopy(root["comments"][0])]
+    root["comments"][0]["message"][field] = value
+
+    replay = _parse(root)
+
+    assert replay.messages == ()
+    assert dict(replay.malformed_reasons) == {reason: 1}

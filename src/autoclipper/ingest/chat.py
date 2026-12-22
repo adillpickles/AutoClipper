@@ -64,6 +64,7 @@ from typing import IO, Final, Literal, Protocol, TypeGuard
 
 from pydantic import SecretStr
 
+from autoclipper.disk_space import check_free_space
 from autoclipper.privacy import pseudonymize
 
 log = logging.getLogger(__name__)
@@ -401,6 +402,9 @@ more than twice that, and a 12-hour subathon gets 3 h 15 min."""
 CHAT_TIMEOUT_UNKNOWN_VOD_S: Final = 4 * 60 * 60.0
 """The bound when the VOD's length is unknown (its metadata step failed): four hours."""
 
+CHAT_BYTES_PER_VOD_HOUR: Final = 50 * 1024 * 1024
+"""Estimated raw JSON plus pseudonymized Parquet per VOD-hour, for the free-space check."""
+
 CHAT_RETRY_DELAYS_S: tuple[float, ...] = (2.0, 5.0)
 """Seconds to wait before each new try of a ``chatdownload`` that failed quickly (three tries in
 all). Read at call time."""
@@ -516,11 +520,15 @@ def download_chat(
     keep_raw: bool = False,
     stop: threading.Event | None = None,
     on_progress: Callable[[float], None] | None = None,
+    duration_s: float | None = None,
 ) -> ChatReplay:
     """Download a VOD's chat replay with TwitchDownloaderCLI and parse it.
 
     The raw file holds usernames. It is deleted after a successful parse unless ``keep_raw`` is
     set (docs/data/data-governance.md §2), and kept if parsing fails so it can be inspected.
+
+    Before running the tool, checks that the drive holding `raw_path` has room for the estimated
+    replay plus a safety margin (`autoclipper.disk_space.InsufficientDiskSpaceError`).
 
     Args:
         video_id: The Twitch video ID (digits only).
@@ -539,6 +547,8 @@ def download_chat(
         on_progress: Called with the fraction of the comments downloaded (0-1) while the tool
             runs, as it reports it (#333); passed to `runner`. Each try starts again from 0.
             None runs the tool as before #333, reporting nothing.
+        duration_s: The VOD's length in seconds, for the free-space estimate; None assumes at
+            least one VOD-hour.
 
     A run that exits with an error within `RETRY_WITHIN_S` is tried again after
     `CHAT_RETRY_DELAYS_S`, unless `stop` is set while it waits; each try is logged (exit code
@@ -549,6 +559,7 @@ def download_chat(
 
     Raises:
         ValueError: ``video_id``, ``raw_path`` or ``salt`` is invalid. Nothing is run.
+        InsufficientDiskSpaceError: The drive hasn't room for the replay.
         ChatDownloadError: The tool is missing, fails on every try, runs longer than
             `timeout_s` (it is killed and a partial raw file is deleted), does not report its
             version or writes no file, or the file is not a chat replay this parser supports.
@@ -558,6 +569,12 @@ def download_chat(
     _check_salt(salt)
     command = build_chatdownload_command(
         find_twitchdownloader(binary), video_id, raw_path, embed_images=embed_images
+    )
+    hours = max(1.0, (duration_s or 0.0) / 3600.0)
+    check_free_space(
+        raw_path.parent,
+        math.ceil(hours * CHAT_BYTES_PER_VOD_HOUR),
+        what="download the chat replay",
     )
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     delays = CHAT_RETRY_DELAYS_S

@@ -12,6 +12,7 @@ import pytest
 from pydantic import SecretStr
 
 from autoclipper.config import TwitchCredentials
+from autoclipper.ingest import clips as clips_module
 from autoclipper.ingest.clips import (
     SATURATION_RESULTS,
     TimeRange,
@@ -482,3 +483,31 @@ def test_time_range_splits_into_consecutive_whole_second_parts() -> None:
     assert all(a.ended_at == b.started_at for a, b in itertools.pairwise(parts))
     with pytest.raises(ValueError, match="can't split"):
         TimeRange(VOD_START, VOD_START + timedelta(seconds=1)).split(2)
+
+
+# --- Coverage edge cases -------------------------------------------------------------------------
+
+
+def test_time_range_requires_whole_seconds() -> None:
+    with pytest.raises(ValueError, match="started_at must be a whole second"):
+        TimeRange(VOD_START.replace(microsecond=1), VOD_START + timedelta(hours=1))
+    with pytest.raises(ValueError, match="ended_at must be a whole second"):
+        TimeRange(VOD_START, (VOD_START + timedelta(hours=1)).replace(microsecond=1))
+
+
+def test_default_clock_is_utc() -> None:
+    now = clips_module._utc_now()  # pyright: ignore[reportPrivateUsage]
+
+    assert now.tzinfo is UTC
+    assert now.utcoffset() == timedelta(0)
+
+
+def test_zero_initial_range_is_rejected() -> None:
+    with pytest.raises(ValueError, match="initial_range must be positive"):
+        fetch_channel_clips(
+            client_for(FakeGetClips([])),
+            [make_vod()],
+            salt=SALT,
+            captured_at=CAPTURED_AT,
+            initial_range=timedelta(0),
+        )

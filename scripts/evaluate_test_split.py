@@ -30,6 +30,7 @@ from autoclipper.eval.harness import (
     evaluate_mean,
 )
 from autoclipper.eval.metrics import TOL_S, TOP_CLIPS, TOP_K
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.models.app_model import (
     APP_MODEL_FEATURE_VERSIONS,
@@ -244,7 +245,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             staged = Path(tmp.name)
         try:
             staged.write_bytes(payload.encode("utf-8"))
-            staged.replace(args.out)
+            replace_with_retry(staged, args.out)
         finally:
             staged.unlink(missing_ok=True)
     except (

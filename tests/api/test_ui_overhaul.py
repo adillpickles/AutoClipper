@@ -257,6 +257,7 @@ DEFAULT_OPTIONS = {
     "range_start_s": None,
     "range_end_s": None,
     "clip_length": "auto",
+    "clip_count": None,
     "outputs": {"clips": True, "highlights": False},
     "layout": None,
     "caption_style": None,
@@ -289,7 +290,12 @@ def test_job_options_are_echoed_listed_and_persisted(make: Callable[..., TestCli
     }
     client = make()
     job = _done_job(client, **options)
-    expected = {**options, "range_start_s": None, "caption_options": None}
+    expected = {
+        **options,
+        "range_start_s": None,
+        "clip_count": None,
+        "caption_options": None,
+    }
     assert job["options"] == expected
     assert client.get(f"{API}/jobs").json()["items"][0]["options"] == expected
     status = client.post(f"{API}/jobs/status", json={"job_ids": [job["job_id"]]}).json()

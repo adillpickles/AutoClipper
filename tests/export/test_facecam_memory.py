@@ -413,3 +413,225 @@ def test_a_clip_seen_again_replaces_its_earlier_sighting(tmp_path: Path) -> None
         ("a.mp4@50.0-80.0", 4.0),
     ]
     assert len(channel["observations"]) == 3
+
+
+@pytest.mark.parametrize(
+    ("data", "error", "match"),
+    [
+        pytest.param(["not", "an", "object"], TypeError, "must be an object", id="not-object"),
+        pytest.param(
+            {"region": [0, 0, 0.2, 0.2], "kind": "other", "weight": 3},
+            ValueError,
+            "bad kind",
+            id="bad-kind",
+        ),
+        pytest.param(
+            {"region": [0, 0, 0.2, 0.2], "kind": "found", "weight": 0},
+            ValueError,
+            "bad weight",
+            id="zero-weight",
+        ),
+        pytest.param(
+            {"region": [0, 0, 0.2, 0.2], "kind": "found", "weight": float("inf")},
+            ValueError,
+            "bad weight",
+            id="infinite-weight",
+        ),
+        pytest.param(
+            {
+                "region": [0, 0, 0.2, 0.2],
+                "kind": "found",
+                "weight": 3,
+                "appearance": "nope",
+            },
+            TypeError,
+            "appearance must be a list",
+            id="appearance-not-list",
+        ),
+        pytest.param(
+            {"region": [0, 0, 0.2], "kind": "found", "weight": 3},
+            ValueError,
+            "bad region",
+            id="short-region",
+        ),
+        pytest.param(
+            {"region": "nope", "kind": "found", "weight": 3},
+            ValueError,
+            "bad region",
+            id="region-not-list",
+        ),
+    ],
+)
+def test_malformed_observations_are_rejected(
+    data: object, error: type[Exception], match: str
+) -> None:
+    with pytest.raises(error, match=match):
+        FacecamObservation.from_json(data)
+
+
+def test_union_holds_both_regions() -> None:
+    from autoclipper.export.facecam_memory import union
+
+    assert union((0.1, 0.2, 0.2, 0.2), (0.5, 0.6, 0.1, 0.1)) == pytest.approx((0.1, 0.2, 0.5, 0.5))
+
+
+def test_an_oversized_remembered_box_is_replaced_by_the_median() -> None:
+    accurate = (0.7, 0.0, 0.3, 0.3)
+    too_big = (0.5, 0.0, 0.5, 0.6)  # consensus would cover 30% of the frame
+
+    remembered = summarize([seen(accurate, 3), seen(too_big, 3)], "vod")
+
+    assert remembered is not None
+    # The weighted median is (0.5, 0.0, 0.5, 0.3), not the oversized consensus box.
+    assert remembered.region == pytest.approx((0.5, 0.0, 0.5, 0.3))
+
+
+def test_memory_updates_that_fail_to_write_are_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    memory = FacecamMemory(tmp_path)
+
+    def boom(self: FacecamMemory, path: Path, data: dict[str, object]) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(FacecamMemory, "_write", boom)
+    with caplog.at_level(logging.WARNING, logger="autoclipper.export.facecam_memory"):
+        memory.mark_scanned("123", ["a.mp4:10"])
+        memory.learn("123", None, seen())
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("couldn't update the facecam memory" in message for message in messages) == 2
+    assert memory.recall("123", None) is None
+
+
+def test_observations_that_are_not_a_list_are_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "vods" / "123.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"version": 1, "observations": "oops"}), encoding="utf-8")
+
+    assert FacecamMemory(tmp_path).recall("123", None) is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param([1, 2], id="not-an-object"),
+        pytest.param({"version": 99, "observations": [seen().to_json()]}, id="wrong-version"),
+    ],
+)
+def test_files_of_another_shape_or_version_count_as_empty(tmp_path: Path, payload: object) -> None:
+    path = tmp_path / "vods" / "123.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    memory = FacecamMemory(tmp_path)
+
+    assert memory.recall("123", None) is None
+    memory.learn("123", None, seen())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["version"] == 1
+    assert len(data["observations"]) == 1
+
+
+def test_a_temporary_replace_conflict_is_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    memory = FacecamMemory(tmp_path)
+    original = Path.replace
+    attempts: list[int] = []
+
+    def flaky(self: Path, target: Path) -> Path:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise PermissionError("a reader has the file open")
+        return original(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky)
+    monkeypatch.setattr(memory_module.time, "sleep", lambda _seconds: None)
+
+    memory.learn("123", None, seen())
+
+    assert len(attempts) == 2
+    assert memory.recall("123", None) is not None
+
+
+def test_a_replace_that_keeps_conflicting_is_logged_and_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    memory = FacecamMemory(tmp_path)
+    attempts: list[int] = []
+
+    def always_busy(self: Path, target: Path) -> Path:
+        attempts.append(1)
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "replace", always_busy)
+    monkeypatch.setattr(memory_module.time, "sleep", lambda _seconds: None)
+    with caplog.at_level(logging.WARNING, logger="autoclipper.export.facecam_memory"):
+        memory.learn("123", None, seen())
+
+    assert len(attempts) == memory_module._REPLACE_ATTEMPTS  # pyright: ignore[reportPrivateUsage]
+    assert memory.recall("123", None) is None
+    assert not list((tmp_path / "vods").glob("*.tmp"))
+    assert any("couldn't update the facecam memory" in r.getMessage() for r in caplog.records)
+
+
+def test_a_thread_lock_timeout_drops_the_update(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    memory = FacecamMemory(tmp_path, lock_timeout_s=0.05)
+    path = memory._path("vods", "123")  # pyright: ignore[reportPrivateUsage]
+    held = memory_module._thread_lock(path.resolve())  # pyright: ignore[reportPrivateUsage]
+    assert held.acquire(timeout=1.0)
+    try:
+        with caplog.at_level(logging.WARNING, logger="autoclipper.export.facecam_memory"):
+            memory.learn("123", None, seen())
+    finally:
+        held.release()
+
+    assert memory.recall("123", None) is None
+    assert any("couldn't update the facecam memory" in r.getMessage() for r in caplog.records)
+
+
+def test_a_file_system_without_locks_warns_once_per_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import errno
+    import logging
+
+    def no_locks(_fd: int) -> None:
+        raise OSError(errno.ENOLCK, "no locks available")
+
+    monkeypatch.setattr(memory_module, "_os_lock", no_locks)
+    monkeypatch.setattr(memory_module, "_no_os_lock_warned", set())
+    memory = FacecamMemory(tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="autoclipper.export.facecam_memory"):
+        memory.learn("123", None, seen())
+        memory.learn("123", None, seen())
+
+    warnings = [r.getMessage() for r in caplog.records if "can't lock" in r.getMessage()]
+    assert len(warnings) == 1
+    assert memory.recall("123", None) is not None
+
+
+def test_the_default_memory_is_none_when_settings_cannot_load(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    import autoclipper.config as config
+
+    def broken() -> object:
+        raise RuntimeError("bad .env")
+
+    monkeypatch.setattr(config, "get_settings", broken)
+    with caplog.at_level(logging.WARNING, logger="autoclipper.export.facecam_memory"):
+        assert memory_module.default_facecam_memory() is None
+
+    assert any("facecam memory unavailable" in r.getMessage() for r in caplog.records)

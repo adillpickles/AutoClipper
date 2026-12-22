@@ -26,6 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -35,19 +36,24 @@ from yt_dlp.networking import Response
 from yt_dlp.networking.exceptions import HTTPError, TransportError
 from yt_dlp.utils import DownloadError, ExtractorError
 
+from autoclipper.disk_space import InsufficientDiskSpaceError
 from autoclipper.ffmpeg import (
+    AudioStream,
     CommandResult,
     FFmpegCommand,
     FFmpegExitError,
     FFmpegNotFoundError,
     FFmpegOutputError,
     FFmpegTimeoutError,
+    MediaInfo,
+    VideoStream,
     ffmpeg_command,
     ffprobe_command,
     probe,
     run_command,
     run_subprocess,
 )
+from autoclipper.ingest import media as media_module
 from autoclipper.ingest.media import (
     AUDIO_FORMAT_SELECTOR,
     MAX_RETRY_SLEEP_S,
@@ -67,6 +73,7 @@ from autoclipper.ingest.media import (
     VodUnavailableError,
     YtDlpDownloader,
     build_videodownload_command,
+    classify_video_download_error,
     download_audio,
     download_fraction,
     download_video_segment,
@@ -79,6 +86,7 @@ from autoclipper.ingest.media import (
     scan_mpegts,
     validate_video_id,
     vod_url,
+    youtube_ytdlp_options,
     ytdlp_options,
 )
 
@@ -93,6 +101,13 @@ GENERATE_TIMEOUT_S = 60.0
 @pytest.fixture
 def data_dir(tmp_path: Path) -> Path:
     return tmp_path / "data"
+
+
+def fake_disk_usage(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    def disk_usage(_path: object) -> SimpleNamespace:
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
 
 
 # --- Video IDs and paths -----------------------------------------------------------------------
@@ -323,6 +338,59 @@ def test_invalid_video_id_fails_before_anything_is_created(data_dir: Path) -> No
 
     assert downloader.requests == []
     assert not data_dir.exists()
+
+
+def test_download_audio_stops_before_downloading_without_room(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_disk_usage(monkeypatch, 10 * 1024 * 1024)
+    downloader = FakeDownloader()
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        download_audio(VIDEO_ID, data_dir=data_dir, downloader=downloader, duration_s=3600.0)
+
+    assert caught.value.message == (
+        "Not enough disk space to download this video's audio. It needs about 0.5 GB and "
+        "0.0 GB is free. Free some space and try again."
+    )
+    assert downloader.requests == []
+    assert not data_dir.exists()
+
+
+def test_download_audio_proceeds_with_room_for_its_length(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_disk_usage(monkeypatch, 10 * 1024**3)
+    downloader = FakeDownloader()
+
+    path = download_audio(
+        VIDEO_ID,
+        data_dir=data_dir,
+        downloader=downloader,
+        runner=downloaded_probe(),
+        duration_s=3600.0,
+    )
+
+    assert len(downloader.requests) == 1
+    assert path.is_file()
+
+
+def test_download_video_segment_stops_before_downloading_without_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_disk_usage(monkeypatch, 10 * 1024 * 1024)
+    output_dir = tmp_path / "segments"
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        download_video_segment(
+            VIDEO_ID, begin_s=0.0, end_s=120.0, output_dir=output_dir, runner=FakeFFmpeg()
+        )
+
+    assert caught.value.message == (
+        "Not enough disk space to download this part of the video. It needs about 0.4 GB and "
+        "0.0 GB is free. Free some space and try again."
+    )
+    assert not output_dir.exists()
 
 
 @pytest.mark.parametrize(
@@ -968,6 +1036,26 @@ def source(tmp_path: Path) -> Path:
     path = tmp_path / "source.mp4"
     path.write_bytes(NULL_TS)
     return path
+
+
+def test_normalize_audio_stops_before_writing_without_room(
+    source: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 4 s of 16 kHz mono PCM is 128,000 bytes; 10 MB free is far less than the 256 MB margin.
+    fake_disk_usage(monkeypatch, 10 * 1024 * 1024)
+    runner = FakeFFmpeg()
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner)
+
+    assert caught.value.message.startswith("Not enough disk space to convert this video's audio.")
+    assert "GB" in caught.value.message
+    assert [
+        command
+        for command in runner.commands
+        if command.program == "ffmpeg" and "-progress" not in command.args
+    ] == []
+    assert normalized_files(data_dir) == []
 
 
 def test_normalize_converts_to_16_khz_mono_pcm_via_a_partial_file(
@@ -2433,3 +2521,328 @@ def test_only_a_quick_segment_failure_is_tried_again(
         )
 
     assert len(tool.commands) == tries
+
+
+# --- Coverage edge cases -------------------------------------------------------------------------
+
+
+def test_classify_video_download_error_keeps_a_missing_tool_error_unchanged() -> None:
+    error = MissingDownloadToolError(VIDEO_ID, "no tool", tool="TwitchDownloaderCLI")
+
+    assert classify_video_download_error(error, VIDEO_ID) is error
+
+
+def test_classify_video_download_error_recognizes_a_missing_twitchdownloader() -> None:
+    classified = classify_video_download_error(
+        RuntimeError("failed"), VIDEO_ID, stdout="TwitchDownloaderCLI was not found on PATH"
+    )
+
+    assert isinstance(classified, MissingDownloadToolError)
+    assert classified.tool == "TwitchDownloaderCLI"
+
+
+def test_youtube_ytdlp_options_without_settings_keeps_the_default_cache(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import autoclipper.config as config_module
+    from autoclipper.tools import discovery
+
+    monkeypatch.setattr(discovery, "youtube_runtime", lambda *args, **kwargs: None)
+
+    def no_settings() -> object:
+        raise RuntimeError("settings unavailable")
+
+    monkeypatch.setattr(config_module, "get_settings", no_settings)
+    with caplog.at_level(logging.DEBUG, logger="autoclipper.ingest.media"):
+        options = youtube_ytdlp_options()
+
+    assert "cachedir" not in options
+    assert options["remote_components"] == ["ejs:github"]
+    runtimes = options["js_runtimes"]
+    assert isinstance(runtimes, dict)
+    assert set(runtimes) == {"deno", "node"}
+    assert "yt-dlp cache stays in its default folder" in caplog.text
+
+
+def test_ytdlp_logger_sends_info_messages_to_debug(caplog: pytest.LogCaptureFixture) -> None:
+    logger = media_module._YtDlpLogger()  # pyright: ignore[reportPrivateUsage]
+
+    with caplog.at_level(logging.DEBUG, logger="autoclipper.ingest.media"):
+        logger.info("progress line")
+
+    assert "yt-dlp message=progress line" in caplog.text
+
+
+def test_ytdlp_downloader_progress_hook_skips_statuses_without_a_fraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / f"{STEM}.m4a"
+    seen: list[float] = []
+    request = DownloadRequest("https://example.invalid/v", tmp_path, STEM, on_progress=seen.append)
+
+    def fake_extract(request: DownloadRequest, options: dict[str, Any]) -> object:
+        del request
+        hooks = options["progress_hooks"]
+        assert isinstance(hooks, list)
+        assert hooks
+        hooks[-1]({"status": "downloading"})
+        hooks[-1]({"status": "finished"})
+        output.write_bytes(b"audio")
+        return {"requested_downloads": [{"filepath": str(output)}], "duration": 4}
+
+    monkeypatch.setattr(media_module, "_extract", fake_extract)
+
+    media = YtDlpDownloader()(request)
+
+    assert media == DownloadedMedia(output, 4.0)
+    assert seen == [1.0]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {},
+        {"requested_downloads": []},
+        {"requested_downloads": [{"filepath": "a"}, {"filepath": "b"}]},
+    ],
+    ids=["missing", "zero", "two"],
+)
+def test_ytdlp_downloader_rejects_unexpected_download_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict[str, object]
+) -> None:
+    def fake_extract(request: DownloadRequest, options: dict[str, Any]) -> object:
+        del request, options
+        return result
+
+    monkeypatch.setattr(media_module, "_extract", fake_extract)
+
+    with pytest.raises(RuntimeError, match="expected yt-dlp to report one downloaded file"):
+        YtDlpDownloader()(DownloadRequest("https://example.invalid/v", tmp_path, STEM))
+
+
+@pytest.mark.parametrize(
+    "downloads",
+    [[None], [{}], [{"filepath": 5}]],
+    ids=["item-not-object", "filepath-missing", "filepath-not-string"],
+)
+def test_ytdlp_downloader_rejects_download_entries_without_a_file_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, downloads: list[object]
+) -> None:
+    result = {"requested_downloads": downloads}
+
+    def fake_extract(request: DownloadRequest, options: dict[str, Any]) -> object:
+        del request, options
+        return result
+
+    monkeypatch.setattr(media_module, "_extract", fake_extract)
+
+    with pytest.raises(RuntimeError, match="no file path"):
+        YtDlpDownloader()(DownloadRequest("https://example.invalid/v", tmp_path, STEM))
+
+
+def test_discard_unresumable_partials_ignores_a_missing_directory(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+
+    media_module._discard_unresumable_partials(missing, STEM)  # pyright: ignore[reportPrivateUsage]
+
+    assert not missing.exists()
+
+
+def test_delete_staging_files_skips_directories(tmp_path: Path) -> None:
+    (tmp_path / f"{STEM}.part").write_bytes(b"partial")
+    (tmp_path / f"{STEM}.dir").mkdir()
+    (tmp_path / "other.part").write_bytes(b"other")
+
+    media_module._delete_staging_files(tmp_path, STEM)  # pyright: ignore[reportPrivateUsage]
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == [f"{STEM}.dir", "other.part"]
+
+
+def test_a_broken_configured_ffmpeg_is_a_download_tool_error(
+    data_dir: Path, video_tool_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.tools import discovery
+
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+
+    def resolve(tool: str, **_kwargs: object) -> discovery.ResolvedTool:
+        if tool == "ffmpeg":
+            raise discovery.ConfiguredToolError(
+                "ffmpeg",
+                "AUTOCLIPPER_FFMPEG_PATH",
+                Path("bad-ffmpeg"),
+                reason="is not executable",
+            )
+        return discovery.ResolvedTool("twitch_downloader", video_tool_binary, "path")
+
+    monkeypatch.setattr(discovery, "resolve_tool", resolve)
+    directory = raw_video_dir(data_dir) / VIDEO_ID
+
+    with pytest.raises(DownloadToolError, match="AUTOCLIPPER_FFMPEG_PATH"):
+        download_video_segment(
+            VIDEO_ID,
+            begin_s=50.0,
+            end_s=60.0,
+            output_dir=directory,
+            runner=FakeVideoTool(data_dir / "vod.mp4"),
+        )
+
+    assert not directory.exists()  # the tool is resolved before anything is written
+
+
+def test_a_segment_ffprobe_failure_is_a_download_integrity_error(
+    data_dir: Path, video_tool_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+    directory = raw_video_dir(data_dir) / VIDEO_ID
+
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del timeout_s
+        if "videodownload" in command.args:
+            output = Path(command.args[command.args.index("-o") + 1])
+            output.write_bytes(b"fake-segment")
+            return CommandResult(0)
+        raise FFmpegOutputError("bad probe output")
+
+    with pytest.raises(DownloadIntegrityError, match="FFmpeg can't read it"):
+        download_video_segment(
+            VIDEO_ID, begin_s=50.0, end_s=60.0, output_dir=directory, runner=runner
+        )
+
+    assert not any(directory.iterdir())
+
+
+def test_segment_problem_requires_video_and_audio_and_reports_damage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "segment.mp4"
+    path.write_bytes(b"")
+    audio = AudioStream(index=0, codec_name="aac", sample_rate_hz=48_000, channels=2)
+    video = VideoStream(index=0, codec_name="h264", width=64, height=36)
+
+    no_video = MediaInfo(path, "mp4", 10.0, (audio,))
+    assert (
+        media_module._segment_problem(no_video, 10.0, None)  # pyright: ignore[reportPrivateUsage]
+        == "segment.mp4 has no video stream"
+    )
+    no_audio = MediaInfo(path, "mp4", 10.0, (video,))
+    assert (
+        media_module._segment_problem(no_audio, 10.0, None)  # pyright: ignore[reportPrivateUsage]
+        == "segment.mp4 has no audio stream"
+    )
+    monkeypatch.setattr(media_module, "_byte_damage", lambda info: ByteDamage(0.5, 0.0))
+    both = MediaInfo(path, "mp4", 10.0, (video, audio))
+
+    assert (
+        media_module._segment_problem(both, 10.0, None)  # pyright: ignore[reportPrivateUsage]
+        == "segment.mp4 is damaged: 50.0% of its bytes are not intact MPEG-TS packets"
+    )
+
+
+def test_segment_problem_reports_too_many_undecoded_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "segment.mp4"
+    path.write_bytes(b"")
+    audio = AudioStream(index=0, codec_name="aac", sample_rate_hz=48_000, channels=2)
+    video = VideoStream(index=0, codec_name="h264", width=64, height=36)
+    info = MediaInfo(path, "mp4", 10.0, (video, audio))
+    monkeypatch.setattr(media_module, "_byte_damage", lambda info: None)
+    monkeypatch.setattr(media_module, "_undecoded_fraction", lambda *args, **kwargs: 0.5)
+
+    assert (
+        media_module._segment_problem(info, 10.0, None)  # pyright: ignore[reportPrivateUsage]
+        == "segment.mp4 is damaged: 50.0% of its audio frames fail to decode"
+    )
+
+
+def test_byte_damage_scans_raw_adts_files(tmp_path: Path) -> None:
+    path = tmp_path / "audio.aac"
+    path.write_bytes(b"")
+    audio = AudioStream(index=0, codec_name="aac", sample_rate_hz=48_000, channels=2)
+    info = MediaInfo(path, "aac", 0.0, (audio,))
+
+    assert media_module._byte_damage(info) == ByteDamage(0.0, 0.0)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_empty_mpegts_file_has_no_damage(tmp_path: Path) -> None:
+    path = written(tmp_path, "empty.ts", b"")
+
+    assert scan_mpegts(path) == ByteDamage(0.0, 0.0)
+
+
+def test_mpegts_packet_whose_adaptation_field_overruns_is_damaged(tmp_path: Path) -> None:
+    content = bytearray(mpegts(FRAME * 8, FRAME * 8))
+    content[4] = 200  # adaptation_field_length pushes the payload start past the packet
+
+    damage = scan_mpegts(written(tmp_path, "bad-adaptation.ts", bytes(content)))
+
+    assert damage.transport == pytest.approx(188 / len(content))
+
+
+def test_mpegts_with_only_a_lone_sync_byte_is_all_damaged(tmp_path: Path) -> None:
+    path = written(tmp_path, "lone-sync.ts", b"\x47" + bytes(800))
+
+    assert scan_mpegts(path) == ByteDamage(1.0, 0.0)
+
+
+def test_psi_sections_reject_empty_short_and_other_table_payloads() -> None:
+    assert media_module._psi_section(b"", 0) == b""  # pyright: ignore[reportPrivateUsage]
+    assert media_module._psi_section(b"\x00", 0) == b""  # pyright: ignore[reportPrivateUsage]
+    assert (
+        media_module._psi_section(psi(0x02, b""), 0) == b""  # pyright: ignore[reportPrivateUsage]
+    )
+
+
+def test_program_and_stream_map_parsers_handle_missing_entries() -> None:
+    network_only = psi(0x00, bytes([0, 0, 0xE0, 0x10]))
+
+    assert media_module._first_program_pid(network_only) is None  # pyright: ignore[reportPrivateUsage]
+    assert media_module._adts_stream_pid(psi(0x02, b"")) is None  # pyright: ignore[reportPrivateUsage]
+
+
+def test_adts_scan_waits_for_a_complete_header_between_batches() -> None:
+    scan = media_module._AdtsScan()  # pyright: ignore[reportPrivateUsage]
+    data = FRAME * 1400 + b"\xff\xf1"
+
+    scan.feed(data)
+
+    assert scan.finish() == pytest.approx(2 / len(data))
+
+
+def test_played_duration_requires_ffmpeg_progress_output() -> None:
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return CommandResult(0, stdout=b"progress=end\n")
+
+    with pytest.raises(FFmpegOutputError, match="no out_time_us"):
+        media_module._played_duration_s(Path("segment.ts"), runner)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        b"not json",
+        b"{}",
+        b'{"streams": [{"nb_read_frames": "x", "nb_read_packets": "1"}]}',
+    ],
+    ids=["not-json", "no-streams", "not-a-number"],
+)
+def test_undecoded_fraction_requires_frame_and_packet_counts(stdout: bytes) -> None:
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return CommandResult(0, stdout=stdout)
+
+    with pytest.raises(FFmpegOutputError, match="no frame and packet counts"):
+        media_module._undecoded_fraction(Path("audio.ts"), runner, timeout_s=1.0)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_undecoded_fraction_requires_at_least_one_packet() -> None:
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return CommandResult(
+            0, stdout=b'{"streams": [{"nb_read_frames": "0", "nb_read_packets": "0"}]}'
+        )
+
+    with pytest.raises(FFmpegOutputError, match="no audio packets"):
+        media_module._undecoded_fraction(Path("audio.ts"), runner, timeout_s=1.0)  # pyright: ignore[reportPrivateUsage]

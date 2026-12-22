@@ -12,7 +12,13 @@ from typer.testing import CliRunner
 
 from autoclipper.cli import ExitCode, app
 from autoclipper.export import clip as clip_module
-from autoclipper.export.clip import ClipSpec, LayoutWarning, frame_clip, render_clip
+from autoclipper.export.clip import (
+    ClipSpec,
+    LayoutWarning,
+    NoFacecamConfiguredError,
+    frame_clip,
+    render_clip,
+)
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import ExportRequest
 from autoclipper.export.facecam import (
@@ -25,6 +31,8 @@ from autoclipper.export.facecam import (
 from autoclipper.export.framing import ClipFraming
 from autoclipper.export.reframe import (
     CenterCrop,
+    FitLayout,
+    FixedRegion,
     ScreenShareLayout,
     StackedLayout,
     TimedLayout,
@@ -365,3 +373,210 @@ def test_the_export_command_prints_no_facecam_region_without_a_facecam_part(
     assert result.exit_code == ExitCode.SUCCESS, result.output
     assert "Facecam region" not in result.output
     assert "Framing: full_camera 10.0-35.0" in result.output
+
+
+# --- Framing fallbacks and callback branches ---------------------------------------------------
+
+
+def _source(tmp_path: Path) -> Path:
+    source = tmp_path / "vod.mp4"
+    source.write_bytes(b"video")
+    return source
+
+
+def _never_detector(_source: Path, _interval: Interval) -> FacecamDetection:
+    raise AssertionError("detection must not run")
+
+
+def test_frame_clip_asks_frame_size_once_when_the_box_crosses_the_edge(tmp_path: Path) -> None:
+    asked: list[int] = []
+
+    def frame_size() -> tuple[int, int]:
+        asked.append(1)
+        return (1920, 1080)
+
+    past_edge = FacecamDetection(
+        "found", (0.8, 0.75, 0.3, 0.3), (0.85, 0.8, 0.1, 0.1), 7, 7, "past the edge"
+    )
+    framing = frame_clip(
+        tmp_path / "vod.mp4",
+        Interval(10.0, 35.0),
+        detector=lambda *_: past_edge,
+        frame_size=frame_size,
+    )
+
+    assert framing.facecam_source == "detected"
+    assert framing.facecam is not None
+    assert framing.facecam.facecam.width == pytest.approx(0.2)
+    assert len(asked) == 1
+
+
+def test_stacked_warning_without_callbacks_and_full_camera_with_crop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
+) -> None:
+    monkeypatch.setattr(
+        clip_module, "detect_facecam", Detector(detection("------FFFF", "not_found"))
+    )
+    spec = ClipSpec(_source(tmp_path), Interval(10.0, 35.0), tmp_path / "out.mp4", layout="stacked")
+    render_clip(spec)
+    assert isinstance(rendered[-1].layout, CenterCrop)
+
+    layout, warnings, _, _ = _render(
+        tmp_path,
+        monkeypatch,
+        detection("CCCCCCCCCC", "full_camera"),
+        crop=(0.1, 0.0, 0.3, 1.0),
+    )
+    assert isinstance(layout, CenterCrop)
+    assert layout.crop == FixedRegion(0.1, 0.0, 0.3, 1.0, fit="crop")
+    assert warnings[0].kind == "full_camera"
+
+
+def test_detection_off_uses_preset_or_raises_and_failed_detection_with_preset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
+) -> None:
+    layout, _, _, _ = _render(
+        tmp_path,
+        monkeypatch,
+        detection("FFFFFFFFFF"),
+        detect_facecam=False,
+        stacked_fallback=PRESET,
+    )
+    assert isinstance(layout, StackedLayout)
+    assert layout == PRESET
+
+    layout, warnings, _, _ = _render(
+        tmp_path,
+        monkeypatch,
+        RuntimeError("boom"),
+        stacked_fallback=PRESET,
+    )
+    assert isinstance(layout, StackedLayout)
+    assert layout == PRESET
+    assert [w.detection_failed for w in warnings] == [True]
+    assert "using the channel's stacked_layout preset" in warnings[0].message
+    assert "saved facecam position" in warnings[0].note
+
+    spec = ClipSpec(
+        _source(tmp_path),
+        Interval(10.0, 35.0),
+        tmp_path / "out.mp4",
+        layout="stacked",
+        detect_facecam=False,
+    )
+    monkeypatch.setattr(clip_module, "detect_facecam", Detector(detection("FFFFFFFFFF")))
+    with pytest.raises(NoFacecamConfiguredError, match="stacked"):
+        render_clip(spec)
+
+
+def test_screenshare_fallback_without_callbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
+) -> None:
+    monkeypatch.setattr(clip_module, "detect_facecam", Detector(detection("------", "not_found")))
+    spec = ClipSpec(
+        _source(tmp_path), Interval(10.0, 35.0), tmp_path / "out.mp4", layout="screenshare"
+    )
+    render_clip(spec)
+    assert rendered[-1].layout == FitLayout()
+
+
+def test_screenshare_detection_off_uses_preset_or_needs_it(
+    tmp_path: Path, rendered: list[ExportRequest]
+) -> None:
+    source = _source(tmp_path)
+    spec = ClipSpec(
+        source,
+        Interval(10.0, 35.0),
+        tmp_path / "out.mp4",
+        layout="screenshare",
+        detect_facecam=False,
+        stacked_fallback=PRESET,
+    )
+    render_clip(spec, facecam_detector=_never_detector)
+    assert rendered[-1].layout == ScreenShareLayout(facecam=PRESET.facecam)
+
+    spec = ClipSpec(
+        source,
+        Interval(10.0, 35.0),
+        tmp_path / "out2.mp4",
+        layout="screenshare",
+        detect_facecam=False,
+    )
+    with pytest.raises(NoFacecamConfiguredError, match="screenshare"):
+        render_clip(spec, facecam_detector=_never_detector)
+
+
+def test_screenshare_failed_detection_with_and_without_preset(
+    tmp_path: Path, rendered: list[ExportRequest]
+) -> None:
+    def broken(_source: Path, _interval: Interval) -> FacecamDetection:
+        raise RuntimeError("couldn't load the face cascade")
+
+    source = _source(tmp_path)
+    warnings: list[LayoutWarning] = []
+    spec = ClipSpec(
+        source,
+        Interval(10.0, 35.0),
+        tmp_path / "out.mp4",
+        layout="screenshare",
+        stacked_fallback=PRESET,
+    )
+    render_clip(spec, facecam_detector=broken, on_warning=warnings.append)
+    assert rendered[-1].layout == ScreenShareLayout(facecam=PRESET.facecam)
+    assert warnings[0].detection_failed is True
+    assert warnings[0].effective_layout == "screenshare"
+    assert "using the channel's stacked_layout preset" in warnings[0].message
+
+    warnings = []
+    spec = ClipSpec(source, Interval(10.0, 35.0), tmp_path / "out2.mp4", layout="screenshare")
+    render_clip(spec, facecam_detector=broken, on_warning=warnings.append)
+    assert rendered[-1].layout == FitLayout()
+    assert warnings[0].detection_failed is True
+    assert warnings[0].effective_layout == "fit"
+    assert "whole frame" in warnings[0].note
+
+
+def test_screenshare_estimated_box_warns_with_and_without_preset(
+    tmp_path: Path, rendered: list[ExportRequest]
+) -> None:
+    answer = detection("FFFFFFFFFF", "found_padded")
+    source = _source(tmp_path)
+    warnings: list[LayoutWarning] = []
+    spec = ClipSpec(
+        source,
+        Interval(10.0, 35.0),
+        tmp_path / "out.mp4",
+        layout="screenshare",
+        stacked_fallback=PRESET,
+    )
+    render_clip(spec, facecam_detector=lambda *_: answer, on_warning=warnings.append)
+    layout = rendered[-1].layout
+    assert isinstance(layout, ScreenShareLayout)
+    assert layout.face == FACE
+    assert "the face isn't in the channel's stacked_layout preset" in warnings[0].message
+    assert "estimated from the streamer's face" in warnings[0].note
+
+    warnings = []
+    spec = ClipSpec(source, Interval(10.0, 35.0), tmp_path / "out2.mp4", layout="screenshare")
+    render_clip(spec, facecam_detector=lambda *_: answer, on_warning=warnings.append)
+    assert isinstance(rendered[-1].layout, ScreenShareLayout)
+    assert "the face isn't in the channel's" not in warnings[0].message
+    assert "using that estimate" in warnings[0].message
+
+
+def test_screenshare_estimated_box_inside_preset_uses_it_silently(
+    tmp_path: Path, rendered: list[ExportRequest]
+) -> None:
+    face_inside = (0.05, 0.65, 0.05, 0.1)
+    answer = FacecamDetection("found_padded", CAM, face_inside, 7, 7, "found padded")
+    warnings: list[LayoutWarning] = []
+    spec = ClipSpec(
+        _source(tmp_path),
+        Interval(10.0, 35.0),
+        tmp_path / "out.mp4",
+        layout="screenshare",
+        stacked_fallback=PRESET,
+    )
+    render_clip(spec, facecam_detector=lambda *_: answer, on_warning=warnings.append)
+    assert rendered[-1].layout == ScreenShareLayout(facecam=PRESET.facecam, face=face_inside)
+    assert warnings == []

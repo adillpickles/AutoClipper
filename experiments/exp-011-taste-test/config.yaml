@@ -1,0 +1,34 @@
+# exp-011: do people rate the app's clips higher than the chat-spike baseline's? (#69)
+# A blind 1-5 rating test: N clips from each method, shuffled under neutral IDs, each rated on its
+# own. Written before any clip was rated; the decision rule below may not change after the first
+# answer file arrives (amendments go in the README, dated, with the reason).
+#
+# Decision rule (fixed before rating): "ours rated higher" when at least min_raters raters rated
+# clips of both methods AND the 95% two-way bootstrap interval of the paired difference (per
+# rater: mean rating of ours' clips minus mean rating of the baseline's, averaged over raters) is
+# above 0; "baseline rated higher" when it is below 0; otherwise "no clear difference" (or "too
+# few raters"). Nothing in the app changes with this experiment.
+experiment_id: exp-011-taste-test
+issue: 69
+methods:
+  ours: the app's scorer as shipped (autoclipper analyze with no --scorer or --model)
+  baseline: chat_spike # autoclipper analyze --scorer chat_spike
+build: # scripts/taste_test_build.py
+  n_per_method: 10
+  max_rank: 10 # only each VOD's top 10, what the app shows
+  shared_iou: 0.5 # moments both methods picked are left out of both
+  balance: same number of clips from both methods in every VOD, taken rank by rank
+  profanity_check:
+    spoken: any listed word in the transcript cache flags the clip
+    chat_share: 0.25 # and at least chat_min_hits profane messages
+    chat_min_hits: 3
+  layout: center_crop
+  captions: false
+  seed: TBD # chosen before the build and recorded in key.json
+analysis: # scripts/taste_test_analyze.py
+  seed: 0
+  n_resamples: 2000
+  bootstrap: resample raters and, within each method, clips, both with replacement
+  interval: percentile 95%
+  min_raters: 10
+  headline: paired_difference

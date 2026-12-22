@@ -77,9 +77,10 @@ def clip_interval(clips: pl.DataFrame, rule: ClipPositionRule = CLIP_POSITION_RU
     """
     offset = pl.col("vod_offset_s").cast(pl.Float64)
     duration = pl.col("duration_s").cast(pl.Float64)
+    placed = pl.when(offset.is_not_null())
     return clips.with_columns(
-        start_s=rule.start(offset, duration).cast(pl.Float64),
-        end_s=rule.end(offset, duration).cast(pl.Float64),
+        start_s=placed.then(rule.start(offset, duration).cast(pl.Float64)),
+        end_s=placed.then(rule.end(offset, duration).cast(pl.Float64)),
     )
 
 

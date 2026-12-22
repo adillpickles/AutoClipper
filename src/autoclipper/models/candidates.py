@@ -18,7 +18,8 @@ The same rules apply to every scorer, baselines included:
    ``[min_len_s, max_len_s]`` (`candidate_params_for`, the contract's
    `autoclipper.schemas.CLIP_LENGTHS_S`).
 5. **Shortlist:** the ``shortlist_k`` best peaks by score (the peak window's raw score; ties to
-   the earlier start). The top 10 are rendered and evaluated.
+   the earlier start). The analysis keeps every candidate and shows/renders
+   ``clip_count`` of them; evaluation always scores the top 10.
 6. **Viewer clips (product mode only):** a viewer-clip moment overlapping a discovered candidate
    turns it into ``both`` (kept even past the shortlist); other moments become ``viewer_clips``
    candidates, scored by the highest window score over their span and cut to the same length

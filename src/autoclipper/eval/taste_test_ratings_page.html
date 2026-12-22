@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rate the clips: __TITLE__</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --muted: #888; --accent: #2f6fd6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { margin: 8px 0; }
+  .muted { color: var(--muted); }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 14px 0; }
+  .grow { flex: 1; }
+  video { width: 100%; max-height: 70vh; aspect-ratio: 9 / 16; background: #000; display: block;
+    border-radius: 6px; }
+  fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 14px 0 0; padding: 10px 14px; }
+  legend { padding: 0 4px; }
+  .scale { display: flex; gap: 8px; }
+  .scale button { flex: 1; font-size: 18px; padding: 10px 0; }
+  .scale button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .ends { display: flex; justify-content: space-between; font-size: 13px; }
+  textarea { width: 100%; min-height: 3.5em; padding: 6px; font: inherit; }
+  button { font: inherit; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px;
+    background: transparent; color: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  .dots { display: flex; gap: 4px; flex-wrap: wrap; }
+  .dots button { padding: 0; width: 26px; height: 26px; font-size: 12px; }
+  .dots button.done { border-color: var(--accent); }
+  .dots button.here { outline: 2px solid var(--accent); }
+  code { font-size: 14px; }
+  #status { min-height: 1.5em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Rate the clips</h1>
+  <p class="muted">Test <span id="test-id"></span>. Watch each short clip from a stream and rate
+    it from 1 to 5: would you watch it, or post it as a short? There are no right answers, and
+    you don't need to know the streamer.</p>
+  <p class="muted">Your rater code is <code id="code"></code>. It is random; this page asks for
+    no name and sends nothing anywhere.</p>
+
+  <div class="bar">
+    <strong id="where"></strong>
+    <div class="dots grow" id="dots"></div>
+  </div>
+
+  <video id="video" controls preload="metadata" playsinline></video>
+
+  <fieldset>
+    <legend>Your rating</legend>
+    <div class="scale" id="scale"></div>
+    <div class="ends muted"><span>1 = wouldn't watch</span><span>5 = would post it</span></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Optional comment</legend>
+    <textarea id="comment" placeholder="What made it good or bad? (Please don't write names.)"></textarea>
+  </fieldset>
+
+  <div class="bar">
+    <button id="prev">Previous</button>
+    <button id="next" class="primary">Next</button>
+  </div>
+  <p id="status" class="muted"></p>
+  <div class="bar">
+    <button id="download-json" class="primary">Download answers</button>
+    <button id="download-csv">Download as CSV</button>
+    <span class="grow"></span>
+    <button id="reset">New rater / start over</button>
+  </div>
+  <p class="muted">Answers are saved in this browser as you go. When you are done, press
+    <em>Download answers</em> and send the file back. If someone else will rate on this browser
+    afterwards, press <em>New rater / start over</em> so they get a fresh code and no answers.
+    Keys: 1-5 rate, arrows move between clips.</p>
+</main>
+
+<script>
+"use strict";
+const TEST = __TEST_DATA__;
+const STORE = "autoclipper-taste-ratings-" + TEST.test_id;
+const $ = (id) => document.getElementById(id);
+
+function randomCode() {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(6);
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return "R-" + Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+}
+
+// Each rater sees the clips in their own order (seeded by the code), so a clip's place in the
+// list doesn't favour it for everyone.
+function orderFor(code) {
+  let h = 2166136261;
+  for (const ch of code) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  const next = () => {
+    h = (h + 0x6d2b79f5) >>> 0;
+    let t = h;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const ids = TEST.clips.map((c) => c.id);
+  for (let i = ids.length - 1; i > 0; i--) {
+    const j = Math.floor(next() * (i + 1));
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+  }
+  return ids;
+}
+
+function emptyState() {
+  const code = randomCode();
+  const order = orderFor(code);
+  return {
+    rater_code: code,
+    index: 0,
+    order: order,
+    answers: Object.fromEntries(order.map((id, i) => [id,
+      { clip_id: id, position: i + 1, rating: null, played: false, comment: "" }])),
+  };
+}
+
+let state = emptyState();
+try {
+  const saved = JSON.parse(localStorage.getItem(STORE) || "null");
+  const known = new Set(TEST.clips.map((c) => c.id));
+  if (saved && Array.isArray(saved.order) && saved.order.length === known.size &&
+      saved.order.every((id) => known.has(id)) && saved.answers && saved.rater_code) {
+    state = saved;
+    state.index = Math.min(Math.max(0, state.index | 0), state.order.length - 1);
+  }
+} catch (e) { /* storage unavailable: answers live until the tab closes */ }
+
+function save() {
+  try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) { /* ignore */ }
+}
+
+const srcById = Object.fromEntries(TEST.clips.map((c) => [c.id, c.src]));
+const scaleButtons = [1, 2, 3, 4, 5].map((value) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = String(value);
+  button.addEventListener("click", () => rate(value));
+  $("scale").appendChild(button);
+  return button;
+});
+let dots = [];
+
+function buildDots() {
+  $("dots").replaceChildren();
+  dots = state.order.map((id, i) => {
+    const button = document.createElement("button");
+    button.textContent = String(i + 1);
+    button.title = "Clip " + (i + 1);
+    button.addEventListener("click", () => show(i));
+    $("dots").appendChild(button);
+    return button;
+  });
+}
+
+function current() { return state.answers[state.order[state.index]]; }
+function rated() { return Object.values(state.answers).filter((a) => a.rating != null).length; }
+
+function show(index) {
+  state.index = index;
+  const answer = current();
+  const video = $("video");
+  video.pause();
+  video.src = srcById[answer.clip_id];
+  $("comment").value = answer.comment || "";
+  $("where").textContent = "Clip " + (index + 1) + " of " + state.order.length;
+  $("prev").disabled = index === 0;
+  $("next").textContent = index === state.order.length - 1 ? "Finish" : "Next";
+  refresh();
+  save();
+}
+
+function refresh() {
+  const answer = current();
+  scaleButtons.forEach((b, i) => b.classList.toggle("on", answer.rating === i + 1));
+  dots.forEach((dot, i) => {
+    dot.classList.toggle("done", state.answers[state.order[i]].rating != null);
+    dot.classList.toggle("here", i === state.index);
+  });
+  $("code").textContent = state.rater_code;
+  $("status").textContent = rated() + " of " + state.order.length + " clips rated.";
+}
+
+function rate(value) {
+  current().rating = value;
+  refresh();
+  save();
+}
+
+$("video").addEventListener("play", () => { current().played = true; save(); });
+$("comment").addEventListener("input", (event) => { current().comment = event.target.value; save(); });
+$("prev").addEventListener("click", () => { if (state.index > 0) show(state.index - 1); });
+$("next").addEventListener("click", () => {
+  if (state.index < state.order.length - 1) { show(state.index + 1); return; }
+  $("status").textContent = rated() === state.order.length
+    ? "All clips rated. Press Download answers and send the file back. Thank you!"
+    : rated() + " of " + state.order.length + " rated; the numbers without a blue border are still open.";
+});
+document.addEventListener("keydown", (event) => {
+  if (event.target === $("comment") || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key >= "1" && event.key <= "5") rate(Number(event.key));
+  else if (event.key === "ArrowRight" && state.index < state.order.length - 1) show(state.index + 1);
+  else if (event.key === "ArrowLeft" && state.index > 0) show(state.index - 1);
+});
+
+function rows() {
+  return state.order.map((id) => {
+    const a = state.answers[id];
+    return { clip_id: id, position: a.position, rating: a.rating, played: a.played,
+             comment: a.comment || "" };
+  });
+}
+
+function saveFile(text, type, extension) {
+  const blob = new Blob([text], { type: type });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "ratings-" + TEST.test_id + "-" + state.rater_code + "." + extension;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  $("status").textContent = "Saved " + link.download + ". Send it back. If someone else will " +
+    "rate on this browser, press New rater / start over.";
+}
+
+function confirmPartial() {
+  return rated() === state.order.length ||
+    confirm(rated() + " of " + state.order.length + " clips rated. Download anyway?");
+}
+
+$("download-json").addEventListener("click", () => {
+  if (!confirmPartial()) return;
+  const data = {
+    format: TEST.format,
+    test_id: TEST.test_id,
+    rater_code: state.rater_code,
+    submitted_at: new Date().toISOString(),
+    answers: rows(),
+  };
+  saveFile(JSON.stringify(data, null, 2), "application/json", "json");
+});
+
+function csvCell(value) {
+  const text = value == null ? "" : String(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+$("download-csv").addEventListener("click", () => {
+  if (!confirmPartial()) return;
+  const submitted = new Date().toISOString();
+  const lines = [TEST.columns.join(",")];
+  for (const row of rows()) {
+    const record = { format: TEST.format, test_id: TEST.test_id, rater_code: state.rater_code,
+                     submitted_at: submitted, ...row };
+    lines.push(TEST.columns.map((c) => csvCell(record[c])).join(","));
+  }
+  saveFile(lines.join("\r\n") + "\r\n", "text/csv", "csv");
+});
+
+$("reset").addEventListener("click", () => {
+  if (rated() > 0 &&
+      !confirm("Clear all answers in this browser and start over for a new rater? " +
+               "Download the current answers first if you haven't.")) return;
+  try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+  state = emptyState();
+  buildDots();
+  show(0);
+  $("status").textContent = "Started over with a new rater code: no answers yet.";
+});
+
+$("test-id").textContent = TEST.test_id;
+buildDots();
+show(state.index);
+</script>
+</body>
+</html>

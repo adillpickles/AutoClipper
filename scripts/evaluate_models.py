@@ -50,6 +50,7 @@ from autoclipper.eval.harness import (
     evaluate_mean,
 )
 from autoclipper.eval.metrics import TOL_S, TOP_CLIPS, TOP_K
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.labels.splits import validate_version
 from autoclipper.models.base import Scorer, load_scorer, make_scorer
 from autoclipper.models.baselines import BASELINES, RANDOM_SEEDS, random_scorers
@@ -405,7 +406,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             path = Path(tmp.name)
         try:
             path.write_bytes(payload.encode("utf-8"))
-            path.replace(args.out)
+            replace_with_retry(path, args.out)
         finally:
             path.unlink(missing_ok=True)
     except (

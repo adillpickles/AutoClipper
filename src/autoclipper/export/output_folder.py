@@ -55,16 +55,19 @@ class OutputFolderError(Exception):
 
 def validate_output_folder(raw: str) -> Path:
     """Return `raw` as an absolute folder that exists (created if needed) and is writable."""
-    path = Path(raw.strip()).expanduser()
+    try:
+        path = Path(raw.strip()).expanduser()
+    except (OSError, ValueError) as exc:
+        raise OutputFolderError("not_creatable") from exc
     if not path.is_absolute():
         raise OutputFolderError("not_absolute")
-    if path.exists() and not path.is_dir():
-        raise OutputFolderError("not_a_directory")
     try:
+        if path.exists() and not path.is_dir():
+            raise OutputFolderError("not_a_directory")
         path.mkdir(parents=True, exist_ok=True)
     except (FileExistsError, NotADirectoryError) as exc:  # a file somewhere along the way
         raise OutputFolderError("not_a_directory") from exc
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise OutputFolderError("not_creatable") from exc
     _check_writable(path)
     return path
@@ -76,7 +79,7 @@ def _check_writable(folder: Path) -> None:
     # scanner still has it open, and a plain delete is retried past such a brief lock (#276).
     try:
         handle, name = tempfile.mkstemp(dir=folder, prefix=_PARTIAL_PREFIX, suffix=".tmp")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise OutputFolderError("not_writable") from exc
     os.close(handle)
     probe = Path(name)
@@ -101,10 +104,23 @@ def copy_into_folder(
     `replacing`: a file in `folder` this copy takes the place of (the earlier copy of a clip
     rendered again, #313). The finished copy is then renamed over it and keeps its name; if
     that fails (on Windows, while another program has the file open), the copy gets a name of
-    its own as without `replacing`. `stop` is checked between chunks; once set, the partial
-    file is removed and `CopyCancelled` raised. Raises `OutputFolderError` if the folder is
-    gone or unusable, `FileNotFoundError` if `source` is gone, `OSError` for other failures.
+    its own as without `replacing`. `stop` is checked before reading each chunk; once set, the
+    partial file is removed and `CopyCancelled` raised. Trailing dots and spaces, which Windows
+    strips from names itself, are stripped first so the returned path matches the file on disk.
+    Raises `ValueError` if `filename` is not a plain file name (empty, a dot name or containing
+    a path separator), `OutputFolderError` if the folder is gone or unusable, `FileNotFoundError`
+    if `source` is gone, `OSError` for other failures.
     """
+    given = filename
+    filename = filename.rstrip(". ")
+    if (
+        not filename
+        or filename in {".", ".."}
+        or "/" in filename
+        or "\\" in filename
+        or Path(filename).name != filename
+    ):
+        raise ValueError(f"filename must be a plain file name, got {given!r}")
     if not folder.is_dir():
         raise OutputFolderError("not_creatable")
     remove_stale_partials(folder)
@@ -118,9 +134,12 @@ def copy_into_folder(
         partial_path = Path(partial.name)
         try:
             with partial:
-                while chunk := src.read(_COPY_BUFFER_BYTES):
+                while True:
                     if stop is not None and stop.is_set():
                         raise CopyCancelled
+                    chunk = src.read(_COPY_BUFFER_BYTES)
+                    if not chunk:
+                        break
                     partial.write(chunk)
             if replacing is not None and replacing.parent == folder:
                 try:

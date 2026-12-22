@@ -11,19 +11,26 @@ import shutil
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
+import polars as pl
 import pytest
+from pydantic import SecretStr
 from yt_dlp.networking.common import Response
 from yt_dlp.networking.exceptions import HTTPError
 
+from autoclipper import tables
 from autoclipper.analyze import (
     MOST_REPLAYED_MISSING,
+    MOST_REPLAYED_MISSING_CHAT,
     MOST_REPLAYED_NOT_IN_RANGE,
+    MOST_REPLAYED_NOT_IN_RANGE_CHAT,
     MOST_REPLAYED_SCORER,
     YOUTUBE_VIDEO_MISSING,
     AnalyzeError,
     analyze_vod,
 )
+from autoclipper.disk_space import MARGIN_BYTES, InsufficientDiskSpaceError
 from autoclipper.export.clip import ClipSpec, render_clip
 from autoclipper.export.cut import Interval
 from autoclipper.features.chat import Lexicon, load_lexicon
@@ -38,18 +45,26 @@ from autoclipper.ingest import vod as vod_mod
 from autoclipper.ingest import youtube as youtube_mod
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
 from autoclipper.ingest.media import DownloadedMedia, DownloadRequest
-from autoclipper.ingest.vod import IngestTools, StepResult, ingest_vod, read_broadcaster
+from autoclipper.ingest.vod import (
+    IngestTools,
+    StepResult,
+    chat_path,
+    ingest_vod,
+    read_broadcaster,
+)
 from autoclipper.ingest.youtube import (
     CURVE_RECHECK_AFTER,
-    FREE_SPACE_MARGIN_BYTES,
-    NO_SPACE_PREFIX,
     VIDEO_BYTES_PER_S_ESTIMATE,
     VIDEO_FORMAT_SELECTOR,
     youtube_meta_path,
     youtube_video_path,
 )
+from autoclipper.ingest.youtube_chat import youtube_live_chat_raw_path
+from autoclipper.models.app_model import AppModel
 
 LEXICON_PATH = Path(__file__).parents[2] / "configs" / "lexicon.yaml"
+LIVE_CHAT_FIXTURE = Path(__file__).parents[1] / "ingest" / "fixtures" / "youtube_live_chat.jsonl"
+CHAT_SALT = SecretStr("fake-salt-5b1e")
 YT = "AbCdEfGhIjK"
 VIDEO_ID = f"yt-{YT}"
 CHANNEL_ID = "UCabcdefghijklmnopqrstuv"
@@ -121,8 +136,32 @@ def media(make_test_media: Callable[..., Path]) -> FakeYtDlp:
     return FakeYtDlp(audio, silent)
 
 
-def tools(fake: FakeYtDlp | None, fetch: Callable[[str], Mapping[str, object]]) -> IngestTools:
-    return IngestTools(downloader=fake, clock=lambda: NOW, youtube_info=fetch)
+def no_live_chat(_video_id: str, _raw_path: Path) -> bool:
+    """A fake live chat fetcher: the video has no chat replay."""
+    return False
+
+
+def writes_live_chat(_video_id: str, raw_path: Path) -> bool:
+    """A fake live chat fetcher: writes the hand-written fixture as the raw replay."""
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_path.write_bytes(LIVE_CHAT_FIXTURE.read_bytes())
+    return True
+
+
+def tools(
+    fake: FakeYtDlp | None,
+    fetch: Callable[[str], Mapping[str, object]],
+    *,
+    live_chat: Callable[[str, Path], bool] | None = None,
+    salt: SecretStr | None = None,
+) -> IngestTools:
+    return IngestTools(
+        downloader=fake,
+        clock=lambda: NOW,
+        youtube_info=fetch,
+        youtube_live_chat=no_live_chat if live_chat is None else live_chat,
+        salt=salt,
+    )
 
 
 @pytest.mark.ffmpeg
@@ -190,9 +229,15 @@ def test_a_youtube_video_is_ranked_by_most_replayed(
     assert not list(joined.parent.glob("video.download.*"))
     assert media.formats[-1] == VIDEO_FORMAT_SELECTOR
     assert youtube_meta_path(data, VIDEO_ID).is_file()
-    # The Twitch-only steps leave no catalog rows; the channel is cached for the result.
+    # The Twitch-only clip step leaves no catalog row; chat (no replay) and the channel do.
     catalog = read_catalog(data)
-    assert {step for step, key in catalog if key == VIDEO_ID} == {"vod_meta", "audio", "video"}
+    assert {step for step, key in catalog if key == VIDEO_ID} == {
+        "vod_meta",
+        "chat",
+        "audio",
+        "video",
+    }
+    assert catalog[("chat", VIDEO_ID)].status == "unavailable"
     channel = read_broadcaster(data, CHANNEL_ID)
     assert channel is not None
     assert channel.login == "somechannel"
@@ -221,7 +266,7 @@ def test_without_most_replayed_it_falls_back_to_loudness_and_says_why(
 
 
 @pytest.mark.ffmpeg
-def test_the_ingest_reports_the_twitch_only_steps_as_skipped(
+def test_the_ingest_skips_viewer_clips_and_records_no_chat_replay(
     tmp_path: Path, media: FakeYtDlp
 ) -> None:
     steps: list[StepResult] = []
@@ -236,7 +281,7 @@ def test_the_ingest_reports_the_twitch_only_steps_as_skipped(
     assert outcomes == {
         "vod_meta": "ok",
         "clips": "skipped",
-        "chat": "skipped",
+        "chat": "unavailable",
         "audio": "ok",
         "video": "ok",
     }
@@ -380,7 +425,7 @@ def test_a_full_drive_stops_before_the_picture_download(
     tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # R8: the free space is checked before the download (and again before the join).
-    monkeypatch.setattr(youtube_mod, "free_bytes", lambda _directory: 10 * 1024 * 1024)
+    set_free_space(monkeypatch, 10 * 1024 * 1024)
     with pytest.raises(AnalyzeError) as caught:
         analyze_vod(
             VIDEO_ID,
@@ -390,9 +435,37 @@ def test_a_full_drive_stops_before_the_picture_download(
             lexicon=lexicon,
             clock=lambda: NOW,
         )
-    assert caught.value.code == "upstream_unavailable"
-    assert "free disk space" in caught.value.message
+    assert caught.value.code == "insufficient_disk_space"
+    assert "Not enough disk space" in caught.value.message
     assert "GB" in caught.value.message
+    assert VIDEO_FORMAT_SELECTOR not in media.formats
+
+
+@pytest.mark.ffmpeg
+def test_a_full_drive_stops_before_the_video_download(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Room for the audio preflight, download and conversion, then not enough for the picture.
+    answers = iter([10**12, 10**12, 10**12, 10 * 1024 * 1024])
+
+    def disk_usage(_path: object) -> SimpleNamespace:
+        free = next(answers)
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(media, lambda _: info()),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+    assert caught.value.code == "insufficient_disk_space"
+    assert caught.value.message.startswith("Not enough disk space to download this video.")
+    assert "GB" in caught.value.message
+    assert len(media.formats) == 1  # the audio downloaded; the picture never started
     assert VIDEO_FORMAT_SELECTOR not in media.formats
 
 
@@ -400,14 +473,19 @@ def test_a_full_drive_stops_before_the_picture_download(
 def test_a_full_drive_stops_before_the_join(
     tmp_path: Path, media: FakeYtDlp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answers = iter([10**12, 1])  # room for the download, then none left for the join
-    monkeypatch.setattr(youtube_mod, "free_bytes", lambda _directory: next(answers))
     data = tmp_path / "data"
-    report = ingest_vod(VIDEO_ID, data_dir=data, tools=tools(media, lambda _: info()))
 
-    video = next(step for step in report.steps if step.step == "video")
-    assert video.outcome == "failed"
-    assert video.detail.startswith(NO_SPACE_PREFIX)
+    def disk_usage(path: str | Path) -> SimpleNamespace:
+        # Plenty while the audio and picture download; none once the video folder exists.
+        free = 10**12 if Path(path) == data else 1
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        ingest_vod(VIDEO_ID, data_dir=data, tools=tools(media, lambda _: info()))
+
+    assert caught.value.message.startswith("Not enough disk space to download this video.")
+    assert "GB" in caught.value.message
     assert not youtube_video_path(data, VIDEO_ID).exists()
     assert not list(youtube_video_path(data, VIDEO_ID).parent.glob("full.part.*"))
 
@@ -479,7 +557,12 @@ def test_a_missing_curve_is_asked_for_again_later(
             asked.append(url)
             return info() if curve_now else info(heatmap=None)
 
-        ingest = IngestTools(downloader=media, clock=lambda: at, youtube_info=fetch)
+        ingest = IngestTools(
+            downloader=media,
+            clock=lambda: at,
+            youtube_info=fetch,
+            youtube_live_chat=no_live_chat,
+        )
         result = analyze_vod(
             VIDEO_ID,
             data_dir=tmp_path / "data",
@@ -607,6 +690,16 @@ def disk_full() -> BaseException:
             return exc
 
 
+def set_free_space(monkeypatch: pytest.MonkeyPatch, free: int | Callable[[Path], int]) -> None:
+    """Replace `shutil.disk_usage` with a fake reporting `free` bytes."""
+
+    def disk_usage(path: str | Path) -> SimpleNamespace:
+        value = free(Path(path)) if callable(free) else free
+        return SimpleNamespace(total=value, used=0, free=value)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+
+
 def run_args(data: Path, artifacts: Path, fake: FakeYtDlp, lexicon: Lexicon) -> dict[str, object]:
     return {
         "data_dir": data,
@@ -707,6 +800,25 @@ def test_a_media_host_404_is_tried_again(
 
 
 @pytest.mark.ffmpeg
+def test_a_drive_filling_up_with_unreadable_free_space_keeps_the_disk_space_error(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def disk_usage(_path: object) -> SimpleNamespace:
+        raise OSError("network drive gone")
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    fake = PictureFails(media, disk_full)
+    run = run_args(tmp_path / "data", tmp_path / "artifacts", fake, lexicon)
+
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+
+    assert caught.value.code == "insufficient_disk_space"
+    assert caught.value.message.startswith("Not enough disk space to download this video.")
+    assert "GB" in caught.value.message
+
+
+@pytest.mark.ffmpeg
 def test_a_drive_filling_up_during_the_download_says_so_even_without_the_catalog(
     tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -724,9 +836,9 @@ def test_a_drive_filling_up_during_the_download_says_so_even_without_the_catalog
     run = run_args(tmp_path / "data", tmp_path / "artifacts", fake, lexicon)
     with pytest.raises(AnalyzeError) as caught:
         analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
-    assert caught.value.code == "upstream_unavailable"
-    assert "free disk space" in caught.value.message
-    assert "filled up" in caught.value.message
+    assert caught.value.code == "insufficient_disk_space"
+    assert caught.value.message.startswith("Not enough disk space to download this video.")
+    assert "GB" in caught.value.message
 
     # The next run downloads it; its own catalog write failing doesn't fail the analysis.
     result = analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
@@ -755,13 +867,21 @@ def test_a_failed_join_keeps_the_picture_only_when_the_drive_was_full(
     data = tmp_path / "data"
     fake = FakeYtDlp(media.audio, media.video)
     ingest = IngestTools(
-        downloader=fake, runner=runner, clock=lambda: NOW, youtube_info=lambda _: info()
+        downloader=fake,
+        runner=runner,
+        clock=lambda: NOW,
+        youtube_info=lambda _: info(),
+        youtube_live_chat=no_live_chat,
     )
-    report = ingest_vod(VIDEO_ID, data_dir=data, tools=ingest)
-
-    video = next(s for s in report.steps if s.step == "video")
-    assert video.outcome == "failed"
-    assert video.detail.startswith(NO_SPACE_PREFIX) is kept
+    if kept:
+        with pytest.raises(InsufficientDiskSpaceError) as caught:
+            ingest_vod(VIDEO_ID, data_dir=data, tools=ingest)
+        assert caught.value.message.startswith("Not enough disk space to download this video.")
+        assert "GB" in caught.value.message
+    else:
+        report = ingest_vod(VIDEO_ID, data_dir=data, tools=ingest)
+        video = next(s for s in report.steps if s.step == "video")
+        assert video.outcome == "failed"
     folder = youtube_video_path(data, VIDEO_ID).parent
     assert not (folder / "full.part.mp4").exists()
     assert bool(list(folder.glob("video.download.*"))) is kept
@@ -777,10 +897,10 @@ def test_a_finished_picture_needs_room_only_for_the_join(
     folder.mkdir(parents=True)
     staged = folder / "video.download.mp4"
     shutil.copyfile(media.video, staged)
-    room = FREE_SPACE_MARGIN_BYTES + staged.stat().st_size + media.audio.stat().st_size + 2**20
-    estimate = 2 * int(DURATION_S * VIDEO_BYTES_PER_S_ESTIMATE) + FREE_SPACE_MARGIN_BYTES
+    room = MARGIN_BYTES + staged.stat().st_size + media.audio.stat().st_size + 2**20
+    estimate = 2 * int(DURATION_S * VIDEO_BYTES_PER_S_ESTIMATE) + MARGIN_BYTES
     assert room < estimate
-    monkeypatch.setattr(youtube_mod, "free_bytes", lambda _directory: room)
+    set_free_space(monkeypatch, room)
 
     joined = youtube_mod.download_youtube_video(
         VIDEO_ID, data_dir=data, audio_file=media.audio, duration_s=DURATION_S, downloader=media
@@ -788,3 +908,284 @@ def test_a_finished_picture_needs_room_only_for_the_join(
 
     assert media.formats == []  # the staged picture was used
     assert youtube_mod._joined_problem(joined, DURATION_S, None) is None
+
+
+class ReportingYtDlp(FakeYtDlp):
+    """`FakeYtDlp` that reports the picture download's fractions like yt-dlp."""
+
+    def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+        if request.format == VIDEO_FORMAT_SELECTOR and request.on_progress is not None:
+            request.on_progress(0.5)
+            request.on_progress(1.0)
+        return super().__call__(request)
+
+
+@pytest.mark.ffmpeg
+def test_a_named_baseline_skips_the_heatmap_and_reports_picture_progress(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE
+    from autoclipper.ingest.youtube import AUDIO_SHARE
+
+    def not_read(_data_dir: Path, _video_id: str) -> object:
+        raise AssertionError("a named baseline must not read the heatmap")
+
+    monkeypatch.setattr("autoclipper.analyze.read_youtube_heatmap", not_read)
+    downloader = ReportingYtDlp(media.audio, media.video)
+    fractions: list[tuple[str, float]] = []
+
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(downloader, lambda _: info()),
+        lexicon=lexicon,
+        baseline="loudness",
+        clock=lambda: NOW,
+        on_stage_fraction=lambda stage, fraction: fractions.append((stage, fraction)),
+    )
+
+    assert result.scorer.name == "loudness"
+    assert "most_replayed_missing" not in {w.code for w in result.warnings}
+    assert fractions == [
+        (
+            "downloading_audio",
+            round(
+                (AUDIO_SHARE + fraction * (1.0 - AUDIO_SHARE)) * AUDIO_DOWNLOAD_SHARE,
+                4,
+            ),
+        )
+        for fraction in (0.5, 1.0)
+    ]
+
+
+# --- YouTube live chat replay ------------------------------------------------------------------
+
+
+@pytest.mark.ffmpeg
+def test_a_youtube_video_with_chat_keeps_most_replayed_and_grades_chat(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    data = tmp_path / "data"
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=data,
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(media, lambda _: info(), live_chat=writes_live_chat, salt=CHAT_SALT),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+    )
+
+    # The curve stays the default ranking; chat feeds the grades, explanations and timeline.
+    assert result.scorer.name == MOST_REPLAYED_SCORER
+    assert result.n_chat_messages == 5
+    codes = {w.code for w in result.warnings}
+    assert "chat_missing" not in codes
+    assert "most_replayed_missing" not in codes
+    assert result.activity is not None
+    assert result.activity.chat is not None
+    top = result.candidates[0]
+    assert top.grades is not None
+    assert top.grades.most_replayed is not None
+    assert top.grades.chat.grade in {"A", "B", "C", "D"}
+    assert "no chat replay" not in top.grades.chat.note
+    assert top.grades.viewer_clips.grade is None
+    assert top.signal_strength is not None
+    assert top.signal_strength.chat_z is not None
+    assert any(d.kind == "chat_rate" for d in top.signal_details)
+
+    chat = pl.read_parquet(chat_path(data, VIDEO_ID))
+    assert chat.height == 5
+    assert chat.columns == tables.CHAT_MESSAGES.names
+    assert read_catalog(data)[("chat", VIDEO_ID)].status == "ok"
+    assert not youtube_live_chat_raw_path(data, VIDEO_ID).exists()
+
+
+@pytest.mark.ffmpeg
+def test_a_youtube_video_with_chat_and_no_curve_ranks_by_chat_and_loudness(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    def app_model() -> AppModel:
+        raise AssertionError("the app model must not be used for a YouTube video")
+
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(
+            media,
+            lambda _: info(heatmap=None),
+            live_chat=writes_live_chat,
+            salt=CHAT_SALT,
+        ),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        app_model=app_model,
+    )
+
+    assert result.scorer.name == "chat_loudness"
+    assert result.scorer.kind == "heuristic"
+    warning = next(w for w in result.warnings if w.code == "most_replayed_missing")
+    assert warning.message == MOST_REPLAYED_MISSING_CHAT
+    assert result.n_chat_messages == 5
+    assert result.window_scores is not None
+    assert result.window_scores.rules_median is not None
+    top = result.candidates[0]
+    assert top.grades is not None
+    assert top.grades.most_replayed is None
+    assert top.grades.chat.grade is not None
+
+
+@pytest.mark.ffmpeg
+def test_an_explicit_chat_loudness_scorer_wins_over_the_curve(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(media, lambda _: info(), live_chat=writes_live_chat, salt=CHAT_SALT),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        baseline="chat_loudness",
+    )
+
+    assert result.scorer.name == "chat_loudness"
+    assert result.n_chat_messages == 5
+    top = result.candidates[0]
+    assert top.grades is not None
+    assert top.grades.chat.grade is not None
+    assert top.grades.most_replayed is None
+
+
+@pytest.mark.ffmpeg
+def test_a_youtube_video_with_chat_and_an_explicit_scorer_uses_chat(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(media, lambda _: info(), live_chat=writes_live_chat, salt=CHAT_SALT),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        baseline="chat_spike",
+    )
+
+    assert result.scorer.name == "chat_spike"
+    assert result.n_chat_messages == 5
+    top = result.candidates[0]
+    assert top.grades is not None
+    assert top.grades.chat.grade is not None
+    assert top.grades.most_replayed is None
+
+
+@pytest.mark.ffmpeg
+def test_a_youtube_video_with_chat_and_a_curve_out_of_range_ranks_by_chat(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    short = [{"start_time": 0.0, "end_time": 20.0, "value": 1.0}]
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(
+            media, lambda _: info(heatmap=short), live_chat=writes_live_chat, salt=CHAT_SALT
+        ),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        range_start_s=60.0,
+        range_end_s=DURATION_S,
+    )
+
+    assert result.scorer.name == "chat_loudness"
+    warning = next(w for w in result.warnings if w.code == "most_replayed_missing")
+    assert warning.message == MOST_REPLAYED_NOT_IN_RANGE_CHAT
+    assert result.window_scores is not None
+    assert result.window_scores.rules_median is not None
+
+
+@pytest.mark.ffmpeg
+def test_a_failed_youtube_chat_fetch_warns_and_still_ranks_by_most_replayed(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    def failing_live_chat(_video_id: str, _raw_path: Path) -> bool:
+        raise RuntimeError("network failed")
+
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(media, lambda _: info(), live_chat=failing_live_chat, salt=CHAT_SALT),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+    )
+
+    assert result.scorer.name == MOST_REPLAYED_SCORER
+    warning = next(w for w in result.warnings if w.code == "chat_missing")
+    assert warning.reason == "download_failed"
+    assert warning.message.startswith("The chat couldn't be downloaded from YouTube")
+    assert result.n_chat_messages is None
+    top = result.candidates[0]
+    assert top.grades is not None
+    assert top.grades.chat.grade is None
+    assert "couldn't be downloaded" in top.grades.chat.note
+    assert top.grades.most_replayed is not None
+    assert not youtube_live_chat_raw_path(tmp_path / "data", VIDEO_ID).exists()
+
+
+@pytest.mark.ffmpeg
+def test_ingest_reads_and_saves_a_youtube_live_chat(tmp_path: Path, media: FakeYtDlp) -> None:
+    data = tmp_path / "data"
+    report = ingest_vod(
+        VIDEO_ID,
+        data_dir=data,
+        tools=tools(media, lambda _: info(), live_chat=writes_live_chat, salt=CHAT_SALT),
+    )
+
+    chat_step = next(s for s in report.steps if s.step == "chat")
+    assert chat_step.outcome == "ok"
+    assert "5 messages" in chat_step.detail
+    chat = pl.read_parquet(chat_path(data, VIDEO_ID))
+    assert chat.height == 5
+    assert chat.columns == tables.CHAT_MESSAGES.names
+    entry = read_catalog(data)[("chat", VIDEO_ID)]
+    assert entry.status == "ok"
+    assert entry.tool is not None
+    assert entry.tool.startswith("yt-dlp@")
+    assert not youtube_live_chat_raw_path(data, VIDEO_ID).exists()
+
+    calls: list[str] = []
+
+    def counting_live_chat(video_id: str, raw_path: Path) -> bool:
+        calls.append(video_id)
+        return writes_live_chat(video_id, raw_path)
+
+    again = ingest_vod(
+        VIDEO_ID,
+        data_dir=data,
+        tools=tools(media, lambda _: info(), live_chat=counting_live_chat, salt=CHAT_SALT),
+    )
+    assert next(s for s in again.steps if s.step == "chat").outcome == "skipped"
+    assert calls == []
+
+
+@pytest.mark.ffmpeg
+def test_without_a_salt_a_youtube_live_chat_fails_with_chat_missing(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(media, lambda _: info(), live_chat=writes_live_chat, salt=None),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+    )
+
+    warning = next(w for w in result.warnings if w.code == "chat_missing")
+    assert warning.reason == "download_failed"
+    assert result.n_chat_messages is None
+    assert not youtube_live_chat_raw_path(tmp_path / "data", VIDEO_ID).exists()
+    # The video's curve still ranked it; the raw chat was never parsed or kept.
+    assert result.scorer.name == MOST_REPLAYED_SCORER

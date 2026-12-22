@@ -47,13 +47,16 @@ Detection costs about 0.5-1.5 s per clip on a laptop CPU (`detect_facecam`'s log
 time): 640 px colour keyframes read with four FFmpeg seeks in parallel, and about 10 ms of YuNet
 per frame. `FacecamCache` keeps results per source file, interval, detector and remembered
 facecam, in memory and optionally on disk, so exporting the same clip again doesn't detect
-again.
+again. Both are bounded: the most recently used detections are kept (`MAX_CACHED_DETECTIONS` in
+memory, `MAX_DISK_DETECTIONS` files in the folder).
 """
 
+import contextlib
 import hashlib
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -92,7 +95,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
-from autoclipper.fsutil import replace_with_retry
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +113,17 @@ _STATES_VERSION: Final = 2
 
 # Detections a `FacecamCache` keeps in memory (the most recently used).
 MAX_CACHED_DETECTIONS: Final = 128
+# Files a `FacecamCache` keeps in its folder (the most recently used): about 16 KB each, so
+# about 30 MB, some sixty VODs' clips. The folder is pruned on a cache's first write to it and
+# then once every `_PRUNE_EVERY` writes.
+MAX_DISK_DETECTIONS: Final = 2048
+_PRUNE_EVERY: Final = 64
+# A temporary file this old was left by a writer that died; a newer one may still be written.
+_STALE_TEMPORARY_S: Final = 3600.0
+# The cache's own files, the only ones it ever deletes: an entry (`<key>.json`), the sighting
+# kept next to one (`<key>.pending.json`) and their temporary files while they're written.
+_CACHE_FILE = re.compile(r"[0-9a-f]{32}(\.pending)?\.json")
+_CACHE_TEMPORARY = re.compile(r"[0-9a-f]{32}(\.pending)?\.[0-9a-f]{32}\.tmp")
 # The fewest and most frames sampled per clip, and the spacing between them in between.
 DEFAULT_SAMPLES: Final = 7
 MAX_SAMPLES: Final = 24
@@ -241,6 +255,8 @@ def _region_of(value: object) -> Region | None:
     if not isinstance(value, list | tuple) or len(value) != 4:
         raise ValueError(f"bad region {value!r}")
     x, y, w, h = (float(v) for v in value)
+    if not all(math.isfinite(v) for v in (x, y, w, h)):
+        raise ValueError(f"bad region {value!r}")
     return (x, y, w, h)
 
 
@@ -331,9 +347,13 @@ class FacecamDetection:
         origin = data.get("origin", "clip")
         if origin not in _ORIGINS:
             raise ValueError(f"bad origin {origin!r}")
+        region = _region_of(data.get("region"))
+        if (region is None) == (status in ("found", "found_padded")):
+            # A found facecam always has its region, and nothing else has one (class docs).
+            raise ValueError(f"status {status!r} doesn't go with region {region!r}")
         return cls(
             status=status,
-            region=_region_of(data.get("region")),
+            region=region,
             face=_region_of(data.get("face")),
             frames=frames,
             face_frames=face_frames,
@@ -1541,20 +1561,35 @@ class FacecamCache:
     """Detections per source file and interval, in memory and optionally as JSON in `directory`.
 
     The key is the resolved path, size and modification time of the source plus the interval
-    (to the millisecond), the sample count, `DETECTOR_VERSION` and a context (the face detector
-    and the remembered facecam the detection used), so an edited or replaced file, or a facecam
-    learned since, is detected again. In memory it keeps the `max_entries` most recently used
+    (to the millisecond), the sample count, `DETECTOR_VERSION` and a context (the face detector,
+    the VOD/channel the detection learns to and the remembered facecam the detection used), so
+    an edited or replaced file, or a facecam learned since, is detected again. In memory it
+    keeps the `max_entries` most recently used
     detections (each carries its samples' motion grids, about 100 KB), so a long-running server
-    doesn't grow without end; the files on disk are kept.
+    doesn't grow without end. On disk it keeps the `max_disk_entries` most recently used files
+    (`prune`): an entry is one file, written whole under a temporary name and moved into place,
+    so two processes (the server and the CLI) can share the folder, and a reader never sees
+    half of one.
     """
 
     def __init__(
-        self, directory: Path | None = None, *, max_entries: int = MAX_CACHED_DETECTIONS
+        self,
+        directory: Path | None = None,
+        *,
+        max_entries: int = MAX_CACHED_DETECTIONS,
+        max_disk_entries: int = MAX_DISK_DETECTIONS,
+        prune_every: int = _PRUNE_EVERY,
     ) -> None:
         self.directory = directory
         self.max_entries = max_entries
+        self.max_disk_entries = max_disk_entries
+        self.prune_every = max(1, prune_every)
         self._memory: OrderedDict[str, FacecamDetection] = OrderedDict()
         self._lock = threading.Lock()
+        # The folder last pruned and the writes to it since, so pruning runs now and then.
+        self._pruned: Path | None = None
+        self._writes = 0
+        self._pruning = threading.Lock()
 
     def _keep(self, key: str, detection: FacecamDetection) -> None:
         """Keep `detection` as the most recently used; the caller holds the lock."""
@@ -1598,6 +1633,8 @@ class FacecamCache:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             log.warning("ignoring unreadable facecam cache entry %s: %s", path, exc)
             return None
+        with contextlib.suppress(OSError):
+            os.utime(path)  # used just now: `prune` drops the files unused the longest
         with self._lock:
             self._keep(key, detection)
         return detection
@@ -1606,17 +1643,131 @@ class FacecamCache:
         """Keep `detection` under `key`; a failed disk write is logged, not raised."""
         with self._lock:
             self._keep(key, detection)
+        self._write(f"{key}.json", detection.to_json())
+
+    def keep_sighting(
+        self, key: str, video_id: str | None, channel: str | None, observation: FacecamObservation
+    ) -> None:
+        """Save what the read-only detection under `key` would have learned, next to its entry.
+
+        On disk only (`_PENDING` holds it in memory): the entry outlives the process, so the
+        sighting must too, or the render that gets that answer after a restart learns nothing
+        (#356). `take_sighting` reads it back.
+        """
+        self._write(
+            f"{key}.pending.json",
+            {"video_id": video_id, "channel": channel, "observation": observation.to_json()},
+        )
+
+    def take_sighting(self, key: str) -> tuple[str | None, str | None, FacecamObservation] | None:
+        """The sighting saved under `key`, removed from the disk; None if there is none.
+
+        A file that can't be read is removed too: it would never be learned.
+        """
         if self.directory is None:
-            return
+            return None
+        path = self.directory / f"{key}.pending.json"
         try:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            path = self.directory / f"{key}.json"
-            # A unique temporary name, so two processes writing one entry don't collide.
-            tmp = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
-            tmp.write_text(json.dumps(detection.to_json()), encoding="utf-8")
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:
+            log.warning("ignoring an unreadable facecam sighting %s: %s", path, exc)
+            _remove(path)
+            return None
+        _remove(path)
+        try:
+            if not isinstance(data, dict):
+                raise TypeError(f"a sighting must be an object, got {data!r}")
+            video_id, channel = data.get("video_id"), data.get("channel")
+            return (
+                video_id if isinstance(video_id, str) else None,
+                channel if isinstance(channel, str) else None,
+                FacecamObservation.from_json(data.get("observation")),
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            log.warning("ignoring an unreadable facecam sighting %s: %s", path, exc)
+            return None
+
+    def drop_sighting(self, key: str) -> None:
+        """Forget the sighting saved under `key`, if any."""
+        if self.directory is not None:
+            _remove(self.directory / f"{key}.pending.json")
+
+    def _write(self, name: str, data: dict[str, object]) -> None:
+        """Write `data` as the file `name` in the folder, whole or not at all (never raises)."""
+        directory = self.directory
+        if directory is None:
+            return
+        path = directory / name
+        # A unique temporary name, so two writers of one entry don't collide.
+        tmp = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(data), encoding="utf-8")
             replace_with_retry(tmp, path)
         except OSError as exc:
-            log.warning("couldn't write facecam cache entry in %s: %s", self.directory, exc)
+            log.warning("couldn't write facecam cache entry in %s: %s", directory, exc)
+        finally:
+            # Still there only when the write or the move failed. A scanner can hold a new file
+            # open for a moment on Windows, so this waits that out like the move does.
+            with contextlib.suppress(OSError):
+                retry_windows_lock(lambda: tmp.unlink(missing_ok=True))
+        with self._lock:
+            due = self._pruned != directory or self._writes + 1 >= self.prune_every
+            self._writes = 0 if due else self._writes + 1
+            self._pruned = directory
+        if due:
+            self.prune()
+
+    def prune(self) -> None:
+        """Delete the folder's least recently used files beyond `max_disk_entries` (best effort).
+
+        Entries and saved sightings count alike, by when they were last written or read
+        (`get` touches a file it reads). Temporary files a dead writer left are deleted once
+        they're `_STALE_TEMPORARY_S` old. Only the cache's own files are touched
+        (`_CACHE_FILE`), whatever else is in the folder. Another process may be pruning or
+        writing at the same time: a file that's already gone, or can't be deleted now, is
+        skipped.
+        """
+        directory = self.directory
+        if directory is None or not self._pruning.acquire(blocking=False):
+            return  # a prune of this cache is already running
+        try:
+            now = time.time()
+            entries: list[tuple[float, str]] = []
+            try:
+                with os.scandir(directory) as found:
+                    for entry in found:
+                        temporary = _CACHE_TEMPORARY.fullmatch(entry.name) is not None
+                        if not temporary and _CACHE_FILE.fullmatch(entry.name) is None:
+                            continue
+                        try:
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
+                            modified = entry.stat(follow_symlinks=False).st_mtime
+                        except OSError:
+                            continue
+                        if not temporary:
+                            entries.append((modified, entry.name))
+                        elif now - modified > _STALE_TEMPORARY_S:
+                            _remove(directory / entry.name)
+            except OSError as exc:
+                log.debug("couldn't prune the facecam cache %s: %s", directory, exc)
+                return
+            excess = len(entries) - max(0, self.max_disk_entries)
+            if excess > 0:
+                for _, name in sorted(entries)[:excess]:
+                    _remove(directory / name)
+                log.info("facecam cache pruned directory=%s removed=%d", directory, excess)
+        finally:
+            self._pruning.release()
+
+
+def _remove(path: Path) -> None:
+    """Delete a cache file if it's there; one that can't be deleted now is left (best effort)."""
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
 
 
 # Shared by every export in this process (the API server exports many clips of one VOD).
@@ -1630,7 +1781,8 @@ def keep_detections_on_disk(directory: Path | None) -> None:
     uses, so a restart doesn't detect every clip's facecam again: the results page's reuse
     checks and the editor's framing read what the last run found. Entries are keyed on the
     source file's identity and `DETECTOR_VERSION` (`FacecamCache.key`), so a changed file or
-    detector is detected again.
+    detector is detected again. The folder keeps its `MAX_DISK_DETECTIONS` most recently used
+    files (`FacecamCache.prune`), so it doesn't grow with every VOD analyzed.
     """
     _DEFAULT_CACHE.directory = directory
 
@@ -1638,7 +1790,8 @@ def keep_detections_on_disk(directory: Path | None) -> None:
 # What read-only detections (`detect_facecam(learn=False)`, #313) would have saved, by their
 # cache key: a learning call that later gets the same answer from the cache saves it then, so a
 # clip framed or checked first is still learned when it's rendered. The oldest are dropped
-# beyond `_MAX_PENDING`; losing one only means a clip isn't learned.
+# beyond `_MAX_PENDING`; losing one only means a clip isn't learned. A cache with a folder keeps
+# each next to its entry too (`FacecamCache.keep_sighting`), for the render after a restart.
 _MAX_PENDING: Final = 256
 _PENDING: "OrderedDict[str, tuple[FacecamMemory, str | None, str | None, FacecamObservation]]" = (
     OrderedDict()
@@ -1652,27 +1805,39 @@ def _keep_pending(
     video_id: str | None,
     channel: str | None,
     observation: FacecamObservation,
+    results: FacecamCache,
 ) -> None:
     with _PENDING_LOCK:
         _PENDING[key] = (store, video_id, channel, observation)
         _PENDING.move_to_end(key)
         while len(_PENDING) > _MAX_PENDING:
             _PENDING.popitem(last=False)
+    results.keep_sighting(key, video_id, channel, observation)
 
 
-def _drop_pending(key: str) -> None:
+def _drop_pending(key: str, results: FacecamCache) -> None:
     """Forget the sighting a read-only detection left under `key`: its answer has changed."""
     with _PENDING_LOCK:
         _PENDING.pop(key, None)
+    results.drop_sighting(key)
 
 
-def _learn_pending(key: str) -> None:
-    """Save the sighting a read-only detection left under `key`, if any (best effort)."""
+def _learn_pending(key: str, results: FacecamCache, store: FacecamMemory | None) -> None:
+    """Save the sighting a read-only detection left under `key`, if any (best effort).
+
+    From this process's memory, else from `results`' folder into `store` (the sighting of a
+    question asked before a restart, #356); without a `store` the saved one is left where it is.
+    """
     with _PENDING_LOCK:
         pending = _PENDING.pop(key, None)
     if pending is not None:
-        store, video_id, channel, observation = pending
-        store.learn(video_id, channel, observation)
+        kept, video_id, channel, observation = pending
+        kept.learn(video_id, channel, observation)
+        results.drop_sighting(key)
+    elif store is not None:
+        saved = results.take_sighting(key)
+        if saved is not None:
+            store.learn(*saved)
 
 
 class _Memo:
@@ -1718,8 +1883,16 @@ def _sighting_key(video_id: str | None, span: str) -> str:
     return f"{video_id or ''}|{span}"
 
 
-def _context(detector: FaceDetector, remembered: RememberedFacecam | None) -> str:
-    return f"{detector_name(detector)}|{'-' if remembered is None else remembered.fingerprint}"
+def _context(
+    detector: FaceDetector,
+    remembered: RememberedFacecam | None,
+    vod: str | None,
+    channel: str | None,
+) -> str:
+    memory = "-" if remembered is None else remembered.fingerprint
+    return json.dumps(
+        [detector_name(detector), vod or "", channel or "", memory], separators=(",", ":")
+    )
 
 
 def detect_facecam(
@@ -1774,12 +1947,17 @@ def detect_facecam(
         store = memory if memory is not None else default_facecam_memory()
     remembered = None if store is None else store.recall(vod, channel)
     results = _DEFAULT_CACHE if cache is None else cache
-    key = FacecamCache.key(source, interval, count, context=_context(detector, remembered))
+    key = FacecamCache.key(
+        source, interval, count, context=_context(detector, remembered, vod, channel)
+    )
     cached = results.get(key)
     # A read-only answer that skipped the VOD-wide search a render would run is kept apart
     # (under `read_only_key`), so the next render runs that search itself.
     read_only_key = FacecamCache.key(
-        source, interval, count, context=f"{_context(detector, remembered)}|read-only"
+        source,
+        interval,
+        count,
+        context=f"{_context(detector, remembered, vod, channel)}|read-only",
     )
     answered = results.get(read_only_key) if cached is None else None
     if answered is not None and not learn:
@@ -1790,14 +1968,16 @@ def detect_facecam(
             results.put(key, answered)
             cached = answered
         else:  # the clip is resolved again with what the search found
-            _drop_pending(key)
+            _drop_pending(key, results)
             remembered = again
-            key = FacecamCache.key(source, interval, count, context=_context(detector, again))
+            key = FacecamCache.key(
+                source, interval, count, context=_context(detector, again, vod, channel)
+            )
             cached = results.get(key)
     if cached is not None:
         log.debug("facecam cache hit source=%s status=%s", source, cached.status)
         if learn:
-            _learn_pending(key)
+            _learn_pending(key, results, store)
         return cached
     read = read_frames(source, sample_times(interval, count), runner=runner)
     frames = [frame for _, frame in read]
@@ -1825,10 +2005,14 @@ def detect_facecam(
     ):
         detection, learned = _resolve(clip, whole, again, sighting)
         remembered = again
-        keys.append(FacecamCache.key(source, interval, count, context=_context(detector, again)))
+        keys.append(
+            FacecamCache.key(
+                source, interval, count, context=_context(detector, again, vod, channel)
+            )
+        )
     if store is not None and learned is not None and not learn:
         observation = replace(learned, source=span, video_id=vod, detector=detector_name(detector))
-        _keep_pending(key, store, vod, channel, observation)
+        _keep_pending(key, store, vod, channel, observation, results)
     elif store is not None and learned is not None:
         store.learn(
             vod,
@@ -1839,7 +2023,9 @@ def detect_facecam(
         if after is not None and after != remembered:
             # The next render of this clip asks with what was just learned; it's this answer.
             keys.append(
-                FacecamCache.key(source, interval, count, context=_context(detector, after))
+                FacecamCache.key(
+                    source, interval, count, context=_context(detector, after, vod, channel)
+                )
             )
     states = "".join(
         {"facecam": "F", "full_camera": "C", "no_face": "-"}[s.state] for s in detection.samples

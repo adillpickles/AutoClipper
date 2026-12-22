@@ -218,8 +218,9 @@ def list_channel_vods(
         raise ApiException(
             503,
             "twitch_credentials_missing",
-            "Twitch API credentials aren't configured on this server. Set "
-            "TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env to browse channel VODs.",
+            "Twitch API credentials aren't configured on this server. Add "
+            "your Twitch keys in Settings, or set TWITCH_CLIENT_ID and "
+            "TWITCH_CLIENT_SECRET in .env, to browse channel VODs.",
             {"missing": list(exc.names)},
         ) from None
     except TwitchNotFoundError:
@@ -387,8 +388,9 @@ def lookup_vod(
         raise ApiException(
             503,
             "twitch_credentials_missing",
-            "Twitch API credentials aren't configured on this server. Set "
-            "TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env to look up VODs.",
+            "Twitch API credentials aren't configured on this server. Add "
+            "your Twitch keys in Settings, or set TWITCH_CLIENT_ID and "
+            "TWITCH_CLIENT_SECRET in .env, to look up VODs.",
             {"missing": list(exc.names)},
         ) from None
     except TwitchNotFoundError:

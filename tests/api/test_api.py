@@ -39,6 +39,7 @@ from autoclipper.api.service import (
     ensure_sample_media,
 )
 from autoclipper.config import TwitchCredentials
+from autoclipper.disk_space import InsufficientDiskSpaceError
 from autoclipper.export.captions import (
     CaptioningError,
     CaptionLine,
@@ -51,6 +52,7 @@ from autoclipper.export.clip import (
     IntervalOutsideMediaError,
     LayoutWarning,
     SourceMissingError,
+    render_clip,
 )
 from autoclipper.export.cut import IntervalTooShortError
 from autoclipper.export.errors import ExportError
@@ -1666,6 +1668,15 @@ def test_configured_region_without_a_region_is_an_invalid_request(client: TestCl
         (IntervalOutsideMediaError("short"), "render_failed", "doesn't cover this whole clip"),
         (IntervalTooShortError("starts after the end"), "render_failed", "doesn't cover"),
         (OSError(28, "No space left on device"), "render_failed", "couldn't be rendered"),
+        (
+            InsufficientDiskSpaceError(
+                what="render this clip",
+                needed_bytes=400_000_000,
+                free_bytes=100_000_000,
+            ),
+            "insufficient_disk_space",
+            "Not enough disk space to render this clip.",
+        ),
         (SourceMissingError("gone"), "media_unavailable", "missing or can't be read"),
         (RuntimeError("a bug"), "internal_error", "Something went wrong"),
     ],
@@ -1676,6 +1687,7 @@ def test_configured_region_without_a_region_is_an_invalid_request(client: TestCl
         "outside_media",
         "after_media",
         "disk",
+        "not_enough_disk_space",
         "source_missing",
         "bug",
     ],
@@ -1700,6 +1712,27 @@ def test_render_failures_get_the_contract_codes(
     assert (file.status_code, error_code(file)) == (409, "export_not_done")
     if code == "media_unavailable":
         assert export["error"]["details"] == {"reason": "local_file_missing"}
+
+
+def test_an_export_with_low_disk_space_fails_with_the_contract_code(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def disk_usage(_path: object) -> SimpleNamespace:
+        free = 10 * 1024 * 1024
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    client, _ = make_client(render=render_clip)
+    job = done_job(client)
+
+    created = client.post(f"{API}/exports", json=export_body(job["job_id"])).json()
+    export = client.get(f"{API}/exports/{created['export_id']}").json()
+
+    assert export["state"] == "failed"
+    assert export["error"]["code"] == "insufficient_disk_space"
+    assert "Not enough disk space to render this clip." in export["error"]["message"]
+    assert "GB" in export["error"]["message"]
 
 
 def test_a_video_path_removed_after_the_analysis_is_local_file_missing(
@@ -2177,6 +2210,33 @@ def test_highlights_default_to_the_top_candidates_and_rank_order_puts_the_best_f
     assert [s["candidate_id"] for s in by_rank["segments"]] == ["c001", "c002"]
 
 
+def test_highlights_custom_order_keeps_the_sent_order(client: TestClient) -> None:
+    job = done_job(client)
+    body = {
+        "job_id": job["job_id"],
+        "segments": [
+            {"candidate_id": "c002", "start_s": 251.5, "end_s": 276.5},
+            {"candidate_id": "c003", "start_s": 40.0, "end_s": 62.0},
+            {"candidate_id": "c001", "start_s": 115.5, "end_s": 150.0},
+        ],
+        "order": "custom",
+    }
+
+    created = client.post(f"{API}/highlights", json=body)
+
+    assert created.status_code == 201
+    video = client.get(f"{API}/highlights/{created.json()['highlights_id']}").json()
+    assert video["order"] == "custom"
+    assert [s["candidate_id"] for s in video["segments"]] == ["c002", "c003", "c001"]
+    again = client.post(f"{API}/highlights", json=body)
+    assert again.status_code == 200
+    assert again.json()["highlights_id"] == created.json()["highlights_id"]
+
+    bad = client.post(f"{API}/highlights", json={"job_id": job["job_id"], "order": "sideways"})
+    assert bad.status_code == 422
+    assert bad.json()["error"]["details"]["fields"] == ["order"]
+
+
 @pytest.mark.parametrize(
     ("changes", "code", "index"),
     [
@@ -2292,8 +2352,16 @@ def test_the_highlights_render_gets_the_job_and_reports_its_stages(
         (SourceMissingError("gone"), "media_unavailable"),
         (ExportError("boom"), "render_failed"),
         (OSError("disk"), "render_failed"),
+        (
+            InsufficientDiskSpaceError(
+                what="render the highlights video",
+                needed_bytes=500_000_000,
+                free_bytes=100_000_000,
+            ),
+            "insufficient_disk_space",
+        ),
     ],
-    ids=["captions", "missing", "render", "os"],
+    ids=["captions", "missing", "render", "os", "not_enough_disk_space"],
 )
 def test_a_failing_highlights_render_keeps_the_contract_code(
     make_client: Callable[..., tuple[TestClient, MockService]],
@@ -3536,13 +3604,14 @@ class PipelineProbe:
         tools: IngestTools,
         lexicon: Lexicon,
         video_file: Path | None,
-        baseline: str,
+        baseline: str | None,
         clock: Callable[[], datetime],
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
         range_start_s: float | None = None,
         range_end_s: float | None = None,
         clip_length: str = "auto",
+        clip_count: int | None = None,
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
         on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
@@ -3558,6 +3627,7 @@ class PipelineProbe:
             "baseline": baseline,
             "range": (range_start_s, range_end_s),
             "clip_length": clip_length,
+            "clip_count": clip_count,
         }
         self.calls.append(call)
         (record,) = list(self.service._jobs.values())
@@ -3643,7 +3713,7 @@ def test_a_pipeline_job_reports_each_stage_and_finishes(
     assert call["data_dir"] == tmp_path / "data"
     assert call["artifacts_dir"] == tmp_path / "artifacts"
     assert call["video_file"] is None
-    assert call["baseline"] == "chat_loudness"
+    assert call["baseline"] is None
     assert isinstance(call["tools"], IngestTools)  # the service builds the tools per job
     assert call["progress_seen"] == [
         (name, index) for index, (name, _) in enumerate(mock.JOB_STAGES, start=1)
@@ -3676,6 +3746,29 @@ def test_a_pipeline_failure_keeps_the_contract_code_and_its_last_stage(
     assert job["progress"] is not None  # failed keeps the last value (§ 3.4)
     assert job["progress"]["stage"] == "fetching_clips"
     assert job["progress"]["stage_index"] == 2
+
+
+def test_a_pipeline_disk_space_failure_keeps_the_contract_code(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    message = (
+        "Not enough disk space to download the chat replay. It needs about 0.3 GB and "
+        "0.0 GB is free. Free some space and try again."
+    )
+    probe = PipelineProbe(
+        _scenario_result("9000000001"),
+        error=AnalyzeError("insufficient_disk_space", message),
+    )
+    client, _ = pipeline_client(make_client, probe, tmp_path)
+
+    job = done_job(client, PIPELINE_VIDEO_ID)
+
+    assert job["state"] == "failed"
+    assert job["error"] == {
+        "code": "insufficient_disk_space",
+        "message": message,
+        "details": None,
+    }
 
 
 def test_the_pipeline_receives_the_jobs_video_path(
@@ -3730,18 +3823,20 @@ class GatedAnalysis:
         tools: IngestTools,
         lexicon: Lexicon,
         video_file: Path | None,
-        baseline: str,
+        baseline: str | None,
         clock: Callable[[], datetime],
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
         range_start_s: float | None = None,
         range_end_s: float | None = None,
         clip_length: str = "auto",
+        clip_count: int | None = None,
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
         on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, baseline, clock, on_warnings
-        del range_start_s, range_end_s, clip_length, on_broadcaster, on_stage_fraction
+        del range_start_s, range_end_s, clip_length, clip_count, on_broadcaster
+        del on_stage_fraction
         with self._lock:
             self.started.append((video_id, video_file))
             self.active.append(video_id)
@@ -4034,18 +4129,20 @@ class ScriptedAnalysis:
         tools: IngestTools,
         lexicon: Lexicon,
         video_file: Path | None,
-        baseline: str,
+        baseline: str | None,
         clock: Callable[[], datetime],
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
         range_start_s: float | None = None,
         range_end_s: float | None = None,
         clip_length: str = "auto",
+        clip_count: int | None = None,
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
         on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_warnings
-        del range_start_s, range_end_s, clip_length, on_broadcaster, on_stage_fraction
+        del range_start_s, range_end_s, clip_length, clip_count, on_broadcaster
+        del on_stage_fraction
         assert self.service is not None
         jobs = self.service._jobs.items()  # pyright: ignore[reportPrivateUsage]
         (job_id,) = [job_id for job_id, record in jobs if record.state == "running"]

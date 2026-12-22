@@ -58,10 +58,15 @@ def balance_classes(labels: NDArray[np.int_], weights: NDArray[np.float64]) -> N
 
 
 def _number(value: object, name: str, *, low: float, high: float = math.inf) -> float:
-    ok = isinstance(value, int | float) and not isinstance(value, bool)
-    if not ok or not low <= float(value) <= high:  # pyright: ignore[reportArgumentType]
+    number: float | None = None
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:
+            number = None
+    if number is None or not math.isfinite(number) or not low <= number <= high:
         raise ValueError(f"{name} must be a number between {low} and {high}, got {value!r}")
-    return float(value)  # pyright: ignore[reportArgumentType]
+    return number
 
 
 def _whole(value: object, name: str, *, low: int) -> int:
@@ -144,12 +149,21 @@ class TrainedScorer(Scorer):
 
     @classmethod
     def load(cls, directory: Path, params: dict[str, object]) -> Self:
-        """Rebuild a saved model, ready to score."""
-        scorer = cls(**params)
-        columns: object = json.loads((directory / FEATURES_FILE).read_text(encoding="utf-8"))
-        if not isinstance(columns, list) or not all(isinstance(c, str) for c in columns):
-            raise ValueError(f"{FEATURES_FILE} must list feature names")
-        scorer._load_model(directory, tuple(columns))
+        """Rebuild a saved model, ready to score.
+
+        Raises:
+            ScorerError: The saved artifacts are missing, unreadable or malformed.
+        """
+        try:
+            scorer = cls(**params)
+            columns: object = json.loads((directory / FEATURES_FILE).read_text(encoding="utf-8"))
+            if not isinstance(columns, list) or not all(isinstance(c, str) for c in columns):
+                raise ValueError(f"{FEATURES_FILE} must list feature names")
+            scorer._load_model(directory, tuple(columns))
+        except ScorerError:
+            raise
+        except Exception as exc:  # corrupt artifacts fail in many ways (KeyError, LightGBMError)
+            raise ScorerError(f"can't load saved {cls.name} from {directory}: {exc}") from exc
         scorer.required_features = tuple(columns)
         return scorer
 
@@ -256,11 +270,19 @@ class LogisticRegressionScorer(TrainedScorer):
 
     def _load_model(self, directory: Path, columns: tuple[str, ...]) -> None:
         state = json.loads((directory / LOGREG_FILE).read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError(f"{LOGREG_FILE} must be a JSON object")
+        missing = [key for key in ("mean", "scale", "coef", "intercept") if key not in state]
+        if missing:
+            raise ValueError(f"{LOGREG_FILE} is missing {', '.join(missing)}")
         arrays = [np.asarray(state[k], dtype=np.float64) for k in ("mean", "scale", "coef")]
         if any(a.shape != (len(columns),) for a in arrays):
             raise ValueError(f"{LOGREG_FILE} doesn't match the feature list")
+        intercept = float(state["intercept"])
+        if not all(np.isfinite(a).all() for a in arrays) or not math.isfinite(intercept):
+            raise ValueError(f"{LOGREG_FILE} has non-finite values")
         self._mean, self._scale, self._coef = arrays
-        self._intercept = float(state["intercept"])
+        self._intercept = intercept
 
 
 @register_scorer

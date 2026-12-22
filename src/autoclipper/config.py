@@ -17,11 +17,14 @@ An empty value counts as unset, so the blank ``TWITCH_CLIENT_ID=`` lines copied 
 `get_settings()` caches its result, and tests reset it with ``get_settings.cache_clear()``.
 """
 
+import contextlib
 import functools
 import io
+import logging
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +35,8 @@ from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_va
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from autoclipper.fsutil import replace_with_retry
+
+log = logging.getLogger(__name__)
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 """The values ``AUTOCLIPPER_LOG_LEVEL`` accepts, in any letter case."""
@@ -46,6 +51,9 @@ MAX_ANALYSIS_WORKERS: Final = 4
 
 ENV_FILE: Final = Path(".env")
 """The dotenv file `get_settings()` reads, relative to the current working directory."""
+
+DEFAULT_CORS_ORIGINS: Final = ("http://localhost:3000", "http://127.0.0.1:3000")
+"""Browser origins allowed by default: the local Next.js dev server."""
 
 _SETUP_DOCS: Final = "docs/development/setup.md"
 
@@ -152,7 +160,8 @@ class Settings(BaseSettings):
             Defaults to ``INFO``.
         cors_origins: ``AUTOCLIPPER_CORS_ORIGINS``: browser origins the API (``autoclipper
             serve``) accepts requests from, comma-separated. Defaults to the local Next.js dev
-            server, ``http://localhost:3000`` and ``http://127.0.0.1:3000``.
+            server, ``http://localhost:3000`` and ``http://127.0.0.1:3000``; an empty or
+            whitespace value uses that default, never "allow every origin".
         whisper_model: ``AUTOCLIPPER_WHISPER_MODEL``: the faster-whisper model that captions
             exported clips, e.g. ``tiny``, ``base``, ``small``. Defaults to ``base``, which runs
             on a laptop CPU.
@@ -272,7 +281,7 @@ class Settings(BaseSettings):
         default=False, validation_alias="AUTOCLIPPER_RECORD_RENDERED_CAPTIONS"
     )
     cors_origins: Annotated[tuple[str, ...], NoDecode] = Field(
-        default=("http://localhost:3000", "http://127.0.0.1:3000"),
+        default=DEFAULT_CORS_ORIGINS,
         validation_alias="AUTOCLIPPER_CORS_ORIGINS",
     )
     desktop_session_token: SecretStr | None = Field(
@@ -370,6 +379,7 @@ class Settings(BaseSettings):
         "data_dir",
         "artifacts_dir",
         "tools_dir",
+        "model_dir",
         "ffmpeg_path",
         "ffprobe_path",
         "twitch_downloader_path",
@@ -399,6 +409,7 @@ class Settings(BaseSettings):
         "data_dir",
         "artifacts_dir",
         "tools_dir",
+        "model_dir",
         "ffmpeg_path",
         "ffprobe_path",
         "twitch_downloader_path",
@@ -439,13 +450,17 @@ class Settings(BaseSettings):
     def _parse_origins(cls, value: object) -> object:
         if not isinstance(value, str):
             return value
+        if not value.strip():
+            return DEFAULT_CORS_ORIGINS
         origins = tuple(part.strip().rstrip("/") for part in value.split(",") if part.strip())
-        for origin in origins:
-            if not origin.startswith(("http://", "https://")) or origin.count("/") != 2:
-                raise ValueError(
-                    "must be comma-separated origins like http://localhost:3000 (scheme, host and "
-                    "port, no path)"
-                )
+        if not origins or any(
+            not origin.startswith(("http://", "https://")) or origin.count("/") != 2
+            for origin in origins
+        ):
+            raise ValueError(
+                "must be comma-separated origins like http://localhost:3000 (scheme, host and "
+                "port, no path)"
+            )
         return origins
 
     @field_validator("export_region", "export_facecam_region", mode="before")
@@ -542,24 +557,30 @@ TWITCH_KEY_NAMES: Final = ("TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET")
 """The two settings that hold the Twitch app's keys."""
 
 _ENV_VALUE_PATTERN: Final = re.compile(r"[A-Za-z0-9._-]+")
+# What python-dotenv reads before a setting's name and hands to that setting: the blank lines
+# above it, its indentation and an "export " prefix.
+_BINDING_LEAD: Final = re.compile(r"\s*(?:export[^\S\r\n]+)?")
 
 
 def twitch_keys_in_environment() -> bool:
     """Whether the process environment sets either Twitch key.
 
     The environment wins over ``.env``, so keys saved to ``.env`` would be ignored on the next
-    start while either variable is set there.
+    start while either variable is set there. Matched case-insensitively to mirror `Settings`.
     """
-    return any(os.environ.get(name, "").strip() for name in TWITCH_KEY_NAMES)
+    names = frozenset(TWITCH_KEY_NAMES)
+    return any(key.upper() in names and value.strip() for key, value in os.environ.items())
 
 
 def save_env_values(values: Mapping[str, str], path: Path = ENV_FILE) -> None:
     """Set `values` in the dotenv file at `path`, keeping every other line as it was.
 
-    A name already in the file gets its first line rewritten (later duplicates are dropped, since
-    python-dotenv would let the last one win); a new name is appended. The file is written to a
-    temporary file next to it and moved into place, so a crash never leaves it half written. On
-    POSIX the new file is readable by its owner only, since it holds secrets.
+    A name already in the file gets its first line rewritten, keeping the blank lines above it,
+    its indentation and an ``export`` prefix (later duplicates are dropped, since python-dotenv
+    would let the last one win); a new name is appended. The file is written to a temporary file
+    next to it, flushed to disk and moved into place, so a crash never leaves it half written.
+    It holds secrets, so the new file is readable by its owner only: mode ``0600`` on POSIX, and
+    on Windows an access list naming only the current user, as the Windows app's launcher sets.
 
     Values must be plain tokens (letters, digits, ``.``, ``_``, ``-``), so they need no quoting.
 
@@ -568,45 +589,187 @@ def save_env_values(values: Mapping[str, str], path: Path = ENV_FILE) -> None:
         ConfigError: The existing file can't be read, isn't UTF-8 or can't be parsed.
         OSError: The file can't be written.
     """
+    targets: dict[str, tuple[str, str]] = {}
     for name, value in values.items():
         if not _ENV_VALUE_PATTERN.fullmatch(name) or not _ENV_VALUE_PATTERN.fullmatch(value):
             # The message names the setting, never the value: it may be a secret.
             raise ValueError(f"{name} must be letters, digits, '.', '_' or '-' only")
+        upper = name.upper()
+        if upper in targets:
+            raise ValueError(f"{upper} was given more than once")
+        targets[upper] = (name, value)
     _check_env_file(path)
     try:
         # newline="": keep each line's own ending (Notepad writes CRLF).
         with path.open(encoding="utf-8", newline="") as handle:
-            text = handle.read().removeprefix("﻿")  # the file is rewritten without a BOM
+            text = handle.read().removeprefix("\ufeff")  # the file is rewritten without a BOM
     except FileNotFoundError:
         text = ""
-    pending = dict(values)
+    pending = dict(targets)
     written: set[str] = set()
     parts: list[str] = []
     for binding in parse_stream(io.StringIO(text)):
         raw = binding.original.string
         key = binding.key
-        if key is not None and key in values:
-            if key in written:
+        upper = key.upper() if key is not None else None
+        if upper is not None and upper in targets:
+            lead_match = _BINDING_LEAD.match(raw)  # always matches: every part is optional
+            lead = raw[: lead_match.end()] if lead_match else ""
+            if upper in written:
+                # Only the duplicate's own line goes; the blank lines above it stay.
+                parts.append(lead[: max(lead.rfind("\n"), lead.rfind("\r")) + 1])
                 continue
             ending = raw[len(raw.rstrip("\r\n")) :]  # keep the line's own ending (LF or CRLF)
-            parts.append(f"{key}={pending.pop(key)}{ending}")
-            written.add(key)
+            name, value = pending.pop(upper)
+            parts.append(f"{lead}{name}={value}{ending}")
+            written.add(upper)
             continue
         parts.append(raw)
     out = "".join(parts)
     if pending:
         if out and not out.endswith("\n"):
             out += "\n"
-        out += "".join(f"{name}={value}\n" for name, value in pending.items())
+        out += "".join(f"{name}={value}\n" for name, value in pending.values())
     path = path.absolute()
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    # A new, uniquely named file each time (mode 0600 on POSIX), never one left by a crash.
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    handle: io.TextIOWrapper | None = None
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+        handle = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        with handle:
+            # Before the secrets go in: a moved file keeps its own access list on Windows.
+            try:
+                _restrict_to_current_user(tmp)
+            except OSError as exc:
+                # A drive without access lists (FAT, some network shares) has nothing to set.
+                # The error number only: its text can name the path.
+                log.warning("couldn't make the settings file private: error %s", exc.errno)
             handle.write(out)
+            handle.flush()
+            os.fsync(handle.fileno())  # or a power cut after the move could leave it empty
         replace_with_retry(tmp, path)
     finally:
+        if handle is None:
+            # `os.fdopen` never took ownership of the descriptor, so close it here or Windows
+            # keeps the temporary file locked and `unlink` below fails.
+            with contextlib.suppress(OSError):
+                os.close(fd)
         tmp.unlink(missing_ok=True)
+
+
+def _restrict_to_current_user(path: Path) -> None:
+    """On Windows, give `path` an access list that names only the current user.
+
+    A new file takes its folder's access list (in a per-user folder: SYSTEM, Administrators and
+    the user), and keeps it when it is moved over the settings file. This replaces it with one
+    full-control entry for the current user and stops the folder's entries applying, which is
+    what the Windows app's launcher gives the file. POSIX needs nothing here: the temporary
+    file is created with mode ``0600``.
+
+    Raises:
+        OSError: Windows refused (the drive has no access lists, say).
+    """
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.ConvertSidToStringSidW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetSecurityDescriptorDacl.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.BOOL),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        advapi32.SetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+        token_query, token_user, sddl_revision_1, se_file_object = 0x0008, 1, 1, 1
+        dacl_information, protected_dacl_information = 0x00000004, 0x80000000
+
+        def failed() -> OSError:
+            return ctypes.WinError(ctypes.get_last_error())
+
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)
+        ):
+            raise failed()
+        sid_text = ctypes.c_void_p()
+        descriptor = ctypes.c_void_p()
+        try:
+            size = wintypes.DWORD()
+            advapi32.GetTokenInformation(token, token_user, None, 0, ctypes.byref(size))
+            buffer = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(
+                token, token_user, buffer, size, ctypes.byref(size)
+            ):
+                raise failed()
+            # TOKEN_USER starts with a pointer to the user's SID.
+            sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+            if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(sid_text)):
+                raise failed()
+            # D:P = an access list that doesn't inherit; one entry: allow, full access, the user.
+            sddl = f"D:P(A;;FA;;;{ctypes.wstring_at(sid_text.value or 0)})"
+            if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, sddl_revision_1, ctypes.byref(descriptor), None
+            ):
+                raise failed()
+            present, defaulted = wintypes.BOOL(), wintypes.BOOL()
+            dacl = ctypes.c_void_p()
+            if not advapi32.GetSecurityDescriptorDacl(
+                descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+            ):
+                raise failed()
+            error = advapi32.SetNamedSecurityInfoW(
+                str(path),
+                se_file_object,
+                dacl_information | protected_dacl_information,
+                None,
+                None,
+                dacl,
+                None,
+            )
+            if error:
+                raise ctypes.WinError(error)
+        finally:
+            kernel32.LocalFree(descriptor)
+            kernel32.LocalFree(sid_text)
+            kernel32.CloseHandle(token)
 
 
 def _check_env_file(path: Path) -> None:

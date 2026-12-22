@@ -74,7 +74,13 @@ from autoclipper.export.captions import (
     export_clip_with_captions,
 )
 from autoclipper.export.cut import Interval
-from autoclipper.export.encode import EncodeSettings, ExportRequest, ExportResult, export_clip
+from autoclipper.export.encode import (
+    EncodeSettings,
+    ExportRequest,
+    ExportResult,
+    check_export_space,
+    export_clip,
+)
 from autoclipper.export.errors import ExportError
 from autoclipper.export.facecam import FacecamCache, FacecamDetection, detect_facecam
 from autoclipper.export.facecam_memory import FacecamMemory
@@ -1082,6 +1088,7 @@ def render_clip(
         UnknownCaptionStyleError: `spec.caption_style` isn't a known caption style.
         ClipTooLongError: The interval is longer than `max_duration_s`.
         SourceMissingError: `spec.source` isn't a file.
+        InsufficientDiskSpaceError: The drive holding `spec.output` hasn't room for the clip.
         NoRegionConfiguredError: ``configured_region`` without a region.
         InvalidLayoutError: A crop override is out of the frame, too small or not finite, or
             a pane would show less than `MIN_CROP_PX` of the source.
@@ -1097,6 +1104,7 @@ def render_clip(
         )
     if not spec.source.is_file():
         raise SourceMissingError(f"video file not found: {spec.source}")
+    check_export_space(spec.output, interval.duration_s)
 
     layout = resolve_layout(
         spec,

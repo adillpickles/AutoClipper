@@ -95,6 +95,7 @@ from autoclipper.features.speech import (
     load_speech_keywords,
 )
 from autoclipper.features.transcript_cache import TranscriptCache
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.labels.splits import validate_version
 from autoclipper.models.base import Scorer, ScorerError, load_scorer, make_scorer
@@ -378,6 +379,29 @@ def build_shortlists(config: SpeechConfig, dataset: Dataset, artifacts_dir: Path
     return pl.concat(parts).sort("video_id", "rotation", "rank").select(SHORTLIST_COLUMNS)
 
 
+SHORTLIST_SETTINGS: Final = frozenset(
+    {
+        "dataset_version",
+        "fold",
+        "training_seeds",
+        "feature_families",
+        "exclude_features",
+        "candidate_params",
+        "base",
+    }
+)
+"""The config settings the shortlists stage's output depends on."""
+
+
+def shortlist_inputs_sha256(config: SpeechConfig, dataset: Dataset) -> str:
+    """What the shortlists depend on: the frozen dataset and the base scorer's settings."""
+    payload = {
+        "dataset_manifest_sha256": hashlib.sha256(dataset.split_bytes).hexdigest(),
+        "settings": config.model_dump(mode="json", include=set(SHORTLIST_SETTINGS)),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def _vod_inputs_sha256(rows: pl.DataFrame, spec: SpeechSpec, audio_sha256: str) -> str:
     """What one VOD's speech features depend on, so a finished VOD is only reused unchanged."""
     payload = {
@@ -505,6 +529,9 @@ def speech_for_vod(
             )
         )
     out.parent.mkdir(parents=True, exist_ok=True)
+    # The record goes first: one left beside features of other inputs (a run stopped between
+    # the two writes) would mark them finished for its own inputs.
+    record.unlink(missing_ok=True)
     pl.concat(parts).write_parquet(out)
     record.write_text(
         json.dumps({"inputs_sha256": inputs, "counters": counters}, sort_keys=True) + "\n",
@@ -1069,7 +1096,7 @@ def _write_json(path: Path, report: Mapping[str, object]) -> None:
         staging = Path(tmp.name)
     try:
         staging.write_bytes(payload.encode("utf-8"))
-        staging.replace(path)
+        replace_with_retry(staging, path)
     finally:
         staging.unlink(missing_ok=True)
 
@@ -1094,16 +1121,25 @@ def run(
     """
     dataset = Dataset(config, data_dir)
     shortlist_path = work_dir / "shortlists.parquet"
+    shortlist_record = work_dir / "shortlists.json"
     speech_path = work_dir / "speech_features.parquet"
     if "shortlists" in stages:
         shortlists = build_shortlists(config, dataset, work_dir)
         work_dir.mkdir(parents=True, exist_ok=True)
+        shortlist_record.unlink(missing_ok=True)
         shortlists.write_parquet(shortlist_path)
+        shortlist_record.write_text(
+            json.dumps({"inputs_sha256": shortlist_inputs_sha256(config, dataset)}) + "\n",
+            encoding="utf-8",
+        )
     if "transcribe" in stages:
         if audio_dir is None:
             raise ValueError("the transcribe stage needs --audio-dir")
         if not shortlist_path.is_file():
             raise ValueError("no shortlists in the work dir: run the shortlists stage first")
+        _check_shortlists(config, dataset, shortlist_record)
+        # A run stopped halfway must not leave the previous run's table to be evaluated.
+        speech_path.unlink(missing_ok=True)
         speech = transcribe(
             config,
             dataset,
@@ -1117,9 +1153,72 @@ def run(
         return None
     if not (shortlist_path.is_file() and speech_path.is_file()):
         raise ValueError("the evaluate stage needs the shortlists and transcribe stages' files")
-    return evaluate_rerankers(
-        config, dataset, pl.read_parquet(shortlist_path), pl.read_parquet(speech_path)
+    _check_shortlists(config, dataset, shortlist_record)
+    shortlists = pl.read_parquet(shortlist_path)
+    speech = pl.read_parquet(speech_path)
+    check_speech_inputs(config, dataset, shortlists, speech, work_dir)
+    return evaluate_rerankers(config, dataset, shortlists, speech)
+
+
+def _check_shortlists(config: SpeechConfig, dataset: Dataset, record: Path) -> None:
+    """Refuse shortlists built from another dataset or other base scorer settings.
+
+    A work dir from before the shortlists were recorded has no record; it is used with a
+    warning, since nothing tells what it was built from.
+    """
+    if not record.is_file():
+        log.warning("the work dir's shortlists have no record of their settings; not checked")
+        return
+    try:
+        saved = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"can't read the shortlists' record: {exc}") from exc
+    if not isinstance(saved, dict) or saved.get("inputs_sha256") != shortlist_inputs_sha256(
+        config, dataset
+    ):
+        raise ValueError(
+            "the work dir's shortlists were built with other settings or another dataset: "
+            "run the shortlists stage again"
+        )
+
+
+def check_speech_inputs(
+    config: SpeechConfig,
+    dataset: Dataset,
+    shortlists: pl.DataFrame,
+    speech: pl.DataFrame,
+    work_dir: Path,
+) -> None:
+    """Refuse speech features that weren't computed from `shortlists` with these settings.
+
+    The table must hold exactly the shortlists' candidates, and each VOD's record (written by
+    `speech_for_vod`) must name the same shortlist intervals, speech settings and audio.
+
+    Raises:
+        ValueError: The features are from other shortlists or settings.
+    """
+    stale = ValueError(
+        "the speech features were computed from other shortlists or speech settings: "
+        "run the transcribe stage again"
     )
+    keys = ["video_id", "rotation", "candidate_id"]
+    if not shortlists.select(keys).sort(keys).equals(speech.select(keys).sort(keys)):
+        raise stale
+    pinned = dataset.audio_sha256()
+    for (video_id,), rows in shortlists.partition_by("video_id", as_dict=True).items():
+        assert isinstance(video_id, str)
+        record = work_dir / "speech" / f"{video_id}.json"
+        try:
+            saved = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise stale from None
+        audio = pinned.get(video_id)
+        if (
+            not isinstance(saved, dict)
+            or audio is None
+            or saved.get("inputs_sha256") != _vod_inputs_sha256(rows, config.speech, audio)
+        ):
+            raise stale
 
 
 def main(argv: Sequence[str] | None = None) -> None:

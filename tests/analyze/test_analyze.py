@@ -556,6 +556,36 @@ def test_without_any_signal_viewer_clips_rank_alone(
     assert result.activity is None
 
 
+def test_a_disk_space_failure_during_ingest_is_insufficient_disk_space(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.disk_space import InsufficientDiskSpaceError
+
+    def no_space(*_args: object, **_kwargs: object) -> object:
+        raise InsufficientDiskSpaceError(
+            what="download the chat replay",
+            needed_bytes=320_000_000,
+            free_bytes=10_000_000,
+        )
+
+    monkeypatch.setattr(analyze_module, "ingest_vod", no_space)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=IngestTools(),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert caught.value.code == "insufficient_disk_space"
+    assert caught.value.message == (
+        "Not enough disk space to download the chat replay. It needs about 0.3 GB and "
+        "0.0 GB is free. Free some space and try again."
+    )
+
+
 def test_nothing_to_rank_after_transient_failures_is_upstream_unavailable(
     tmp_path: Path, chat_binary: Path, lexicon: Lexicon
 ) -> None:
@@ -2718,3 +2748,678 @@ def test_the_app_model_needs_both_signals_and_is_not_asked_without_them() -> Non
         "the model needs both chat and audio",
     )
     assert try_model(never, windows, audio, None)[2][0] == "audio_missing"  # pyright: ignore[reportOptionalSubscript]
+
+
+# --- Coverage additions --------------------------------------------------------------------------
+
+
+def test_a_local_video_whose_timeline_cannot_be_measured_is_invalid_video_path(
+    tmp_path: Path,
+    chat_binary: Path,
+    lexicon: Lexicon,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unreadable analysis timeline rejects the file before anything is downloaded."""
+    from autoclipper.ffmpeg import FFmpegError, MediaInfo, VideoStream
+
+    fake_video = tmp_path / "fake.mp4"
+    fake_video.write_bytes(b"not really a video")
+    info = MediaInfo(
+        path=fake_video,
+        format_name="mp4",
+        duration_s=60.0,
+        streams=(VideoStream(index=0, codec_name="h264", width=320, height=180),),
+    )
+    monkeypatch.setattr(analyze_module, "probe", lambda path, *, runner=None: info)
+
+    def unreadable(*_args: object, **_kwargs: object) -> float:
+        raise FFmpegError("timeline unreadable")
+
+    monkeypatch.setattr(analyze_module, "corrected_duration_s", unreadable)
+    stages: list[str] = []
+    caplog.set_level(logging.WARNING)
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(
+                chat_binary,
+                twitch=FakeTwitch(video=video_record(duration="0h2m0s")),
+                downloader=FakeDownloader(None, AssertionError("must not download")),
+            ),
+            lexicon=lexicon,
+            video_file=fake_video,
+            clock=lambda: NOW,
+            on_stage=stages.append,
+        )
+
+    assert excinfo.value.code == "invalid_video_path"
+    assert excinfo.value.message == "the video file is not a readable video file"
+    assert str(fake_video) in excinfo.value.detail
+    assert stages == ["resolving_vod"]
+    assert "local video unreadable" in caplog.text
+
+
+def test_metadata_recorded_ok_without_a_usable_vod_is_upstream_unavailable(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cached ok metadata row whose VOD cannot be resolved fails before downloads."""
+    from autoclipper.ingest import vod as ingest_vod_module
+    from autoclipper.ingest.catalog import CatalogEntry, record
+    from autoclipper.ingest.twitch_api import Vod
+
+    data = tmp_path / "data"
+    record(data, CatalogEntry("vod_meta", VIDEO_ID, "ok", "helix", "1", NOW))
+    vod = Vod(
+        video_id=VIDEO_ID,
+        broadcaster_id=BROADCASTER_ID,
+        stream_id=None,
+        title="Synthetic test stream",
+        created_at=VOD_CREATED,
+        duration_s=3600.0,
+        type="archive",
+        language="en",
+        view_count=1,
+        muted_segments=(),
+        game_ids=None,
+        fetched_at=NOW,
+    )
+    answers = iter([vod, None])
+    monkeypatch.setattr(ingest_vod_module, "read_vod", lambda _data_dir, _video_id: next(answers))
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=data,
+            artifacts_dir=tmp_path / "artifacts",
+            tools=IngestTools(clock=lambda: NOW),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert excinfo.value.code == "upstream_unavailable"
+    assert excinfo.value.message == (
+        "the VOD's metadata couldn't be read from the local data directory"
+    )
+
+
+def test_input_warnings_are_published_during_ingest_without_duplicates(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon
+) -> None:
+    seen: list[tuple[str, ...]] = []
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(
+            chat_binary,
+            chat=FakeChatTool(returncode=1),
+            downloader=FakeDownloader(None, RuntimeError("offline")),
+        ),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        on_stage=lambda _stage: None,
+        on_warnings=lambda warnings: seen.append(tuple(w.code for w in warnings)),
+    )
+
+    assert seen == [
+        ("chat_missing",),
+        ("chat_missing", "audio_missing"),
+        ("chat_missing", "audio_missing", "audio_partly_muted"),
+    ]
+    assert warning_codes(result) == ["chat_missing", "audio_missing", "audio_partly_muted"]
+    assert result.scorer.name == "no_signals"
+
+
+def test_a_metadata_row_missing_after_ingest_is_upstream_unavailable(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    monkeypatch.setattr(analyze_module, "read_vod", lambda _data_dir, _video_id: None)
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        _analyze_synthetic(root, video_id, tmp_path / "out", lexicon)
+
+    assert excinfo.value.code == "upstream_unavailable"
+    assert "cached metadata row is missing" in excinfo.value.message
+    assert str(root / "processed") in excinfo.value.detail
+
+
+def test_a_clip_snapshot_marked_incomplete_warns_viewer_clips_incomplete(
+    tmp_path: Path, lexicon: Lexicon
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    manifest = root / "processed" / "clips" / f"{video_id}-20261010T120000Z.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["complete"] = False
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    result = _analyze_synthetic(root, video_id, tmp_path / "out", lexicon)
+
+    warning = next(w for w in result.warnings if w.code == "viewer_clips_incomplete")
+    assert warning.message == (
+        "Twitch returned only part of this VOD's viewer clips (its clip search has a limit), so "
+        "some clipped moments may be missing."
+    )
+    assert result.candidates
+
+
+def test_a_scored_analysis_without_a_window_trace_omits_window_scores(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+
+    def no_trace(*_args: object, **_kwargs: object) -> tuple[list[object], None]:
+        return [], None
+
+    monkeypatch.setattr(analyze_module, "generate_candidates_with_trace", no_trace)
+
+    result = _analyze_synthetic(root, video_id, tmp_path / "out", lexicon)
+
+    assert result.candidates == ()
+    assert result.window_scores is None
+    assert result.n_windows == 26
+    assert result.activity is not None
+
+
+def test_speech_features_skip_with_a_warning_when_audio_is_missing(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon
+) -> None:
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(
+            chat_binary,
+            downloader=FakeDownloader(None, RuntimeError("offline")),
+        ),
+        lexicon=lexicon,
+        include_speech_features=True,
+        clock=lambda: NOW,
+    )
+
+    warning = next(w for w in result.warnings if w.code == "speech_unavailable")
+    assert warning.message == "speech features skipped because normalized VOD audio is unavailable"
+    assert result.candidates
+    assert all(candidate.speech_features is None for candidate in result.candidates)
+
+
+def test_ai_helper_text_gathering_failure_keeps_the_analysis(
+    tmp_path: Path,
+    lexicon: Lexicon,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from autoclipper.models.ai_helper import PROVIDERS, AiHelperConfig
+
+    root, video_id = _synthetic_vod(tmp_path)
+    config = AiHelperConfig(
+        provider=PROVIDERS["deepseek"],
+        api_key=SecretStr("sk-test-0123456789abcdef"),
+        max_requests=0,
+    )
+
+    def no_text(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("chat text broken")
+
+    monkeypatch.setattr(analyze_module, "_moment_texts", no_text)
+    caplog.set_level(logging.WARNING, logger="autoclipper.analyze")
+
+    result = _analyze_synthetic(root, video_id, tmp_path / "out", lexicon, ai_helper=config)
+
+    assert result.candidates
+    assert "AI helper: no chat text for it (RuntimeError)" in caplog.text
+    assert result.ai_helper is not None
+    assert result.ai_helper.n_requests == 0
+    assert all(c.ai_summary is None and c.ai_nudge is None for c in result.candidates)
+
+
+def test_moment_texts_without_audio_has_no_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from autoclipper.analysis import Candidate
+    from autoclipper.features.transcript_cache import TranscriptCache
+    from autoclipper.models.ai_helper import MomentText
+
+    moment_texts = analyze_module._moment_texts  # pyright: ignore[reportPrivateUsage]
+    candidate = Candidate(
+        candidate_id="c001",
+        rank=1,
+        score=1.0,
+        start_s=10.0,
+        end_s=20.0,
+        source="discovered",
+        n_viewer_clips=0,
+    )
+    texts = moment_texts(
+        [candidate],
+        None,
+        data_dir=tmp_path,
+        video_id=VIDEO_ID,
+        audio_wav=None,
+        speech_model="base",
+    )
+    assert texts == [MomentText(chat=(), transcript=None)]
+
+    def broken_cache(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("cache unavailable")
+
+    monkeypatch.setattr(TranscriptCache, "for_vod", broken_cache)
+    caplog.set_level(logging.DEBUG, logger="autoclipper.analyze")
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"")
+    texts = moment_texts(
+        [candidate],
+        None,
+        data_dir=tmp_path,
+        video_id=VIDEO_ID,
+        audio_wav=audio,
+        speech_model="base",
+    )
+    assert texts == [MomentText(chat=(), transcript=None)]
+    assert "AI helper: no transcript cache (RuntimeError)" in caplog.text
+
+
+def test_moment_texts_uses_cached_words_and_survives_lookup_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from types import SimpleNamespace
+
+    from autoclipper.analysis import Candidate
+    from autoclipper.features.transcript_cache import TranscriptCache
+    from autoclipper.models.ai_helper import MomentText
+
+    moment_texts = analyze_module._moment_texts  # pyright: ignore[reportPrivateUsage]
+
+    def candidate(rank: int) -> Candidate:
+        return Candidate(
+            candidate_id=f"c{rank:03d}",
+            rank=rank,
+            score=4.0 - rank,
+            start_s=10.0 * rank,
+            end_s=10.0 * rank + 5.0,
+            source="discovered",
+            n_viewer_clips=0,
+        )
+
+    class FakeCache:
+        def get_words(self, start_s: float, end_s: float) -> object:
+            del end_s
+            if start_s == 10.0:
+                return [SimpleNamespace(text="wow"), SimpleNamespace(text="no way")]
+            if start_s == 20.0:
+                raise RuntimeError("bad cache file")
+            return []
+
+    def fake_for_vod(*_args: object, **_kwargs: object) -> FakeCache:
+        return FakeCache()
+
+    monkeypatch.setattr(TranscriptCache, "for_vod", fake_for_vod)
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"")
+    caplog.set_level(logging.DEBUG, logger="autoclipper.analyze")
+
+    texts = moment_texts(
+        [candidate(1), candidate(2), candidate(3)],
+        None,
+        data_dir=tmp_path,
+        video_id=VIDEO_ID,
+        audio_wav=audio,
+        speech_model="base",
+    )
+
+    assert texts == [
+        MomentText(chat=(), transcript="wow no way"),
+        MomentText(chat=(), transcript=None),
+        MomentText(chat=(), transcript=None),
+    ]
+    assert "AI helper: transcript lookup failed (RuntimeError)" in caplog.text
+
+
+def test_channel_names_include_the_broadcaster_when_known() -> None:
+    from autoclipper.ingest.twitch_api import Broadcaster
+
+    channel_names = analyze_module._channel_names  # pyright: ignore[reportPrivateUsage]
+    assert channel_names("Display", None) == ("Display",)
+    broadcaster = Broadcaster(
+        broadcaster_id=BROADCASTER_ID,
+        login="streamer_000",
+        display_name="Display",
+        broadcaster_type="partner",
+        fetched_at=NOW,
+    )
+    assert channel_names("Display", broadcaster) == ("Display", "streamer_000")
+
+
+def test_a_missing_local_video_is_invalid_video_path_before_ingest(
+    tmp_path: Path, lexicon: Lexicon, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = tmp_path / "missing.mp4"
+    stages: list[str] = []
+    caplog.set_level(logging.WARNING)
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=IngestTools(clock=lambda: NOW),
+            lexicon=lexicon,
+            video_file=missing,
+            clock=lambda: NOW,
+            on_stage=stages.append,
+        )
+
+    assert excinfo.value.code == "invalid_video_path"
+    assert excinfo.value.message == "the video file was not found"
+    assert str(missing) in excinfo.value.detail
+    assert stages == []
+    assert not (tmp_path / "data").exists()
+    assert "local video not found" in caplog.text
+
+
+def test_a_local_video_without_a_video_stream_is_invalid_video_path(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.ffmpeg import AudioStream, MediaInfo
+
+    fake_video = tmp_path / "audio-only.mp4"
+    fake_video.write_bytes(b"x")
+    info = MediaInfo(
+        path=fake_video,
+        format_name="mov,mp4,m4a,3gp,3g2,mj2",
+        duration_s=10.0,
+        streams=(AudioStream(index=0, codec_name="aac", sample_rate_hz=48_000, channels=2),),
+    )
+    monkeypatch.setattr(analyze_module, "probe", lambda path, *, runner=None: info)
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=IngestTools(clock=lambda: NOW),
+            lexicon=lexicon,
+            video_file=fake_video,
+            clock=lambda: NOW,
+        )
+
+    assert excinfo.value.code == "invalid_video_path"
+    assert excinfo.value.message == "the video file has no video stream or no known duration"
+    assert str(fake_video) in excinfo.value.detail
+
+
+def test_a_youtube_video_refused_at_download_is_vod_unavailable(tmp_path: Path) -> None:
+    from autoclipper.ingest.catalog import CatalogEntry
+
+    video_id = "yt-AbCdEfGhIjK"
+    catalog = {
+        ("video", video_id): CatalogEntry(
+            "video", video_id, "unavailable", "yt-dlp", "1", NOW, "YouTube refused the video"
+        )
+    }
+    require_youtube_video = analyze_module._require_youtube_video  # pyright: ignore[reportPrivateUsage]
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        require_youtube_video(catalog, tmp_path / "data", video_id)
+
+    assert excinfo.value.code == "vod_unavailable"
+    assert "YouTube won't let this video be downloaded" in excinfo.value.message
+    assert "--video" in excinfo.value.message
+    assert excinfo.value.detail == "YouTube refused the video"
+
+
+def test_youtube_playable_length_keeps_reported_length_without_streams_or_on_probe_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from autoclipper.ffmpeg import FFmpegError, MediaInfo
+    from autoclipper.ingest.twitch_api import Vod
+
+    playable_length = analyze_module._youtube_playable_length  # pyright: ignore[reportPrivateUsage]
+    video_id = "yt-AbCdEfGhIjK"
+    vod = Vod(
+        video_id=video_id,
+        broadcaster_id="UCabcdefghijklmnopqrstuv",
+        stream_id=None,
+        title="A YouTube replay",
+        created_at=NOW,
+        duration_s=120.0,
+        type="archive",
+        language="en",
+        view_count=1,
+        muted_segments=(),
+        game_ids=None,
+        fetched_at=NOW,
+    )
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"x")
+
+    def no_streams_probe(*_args: object, **_kwargs: object) -> tuple[MediaInfo, object]:
+        return MediaInfo(path=path, format_name="mp4", duration_s=120.0, streams=()), object()
+
+    monkeypatch.setattr(analyze_module, "probe_media_and_times", no_streams_probe)
+    assert playable_length(vod, path, None) is vod
+
+    def failing_probe(*_args: object, **_kwargs: object) -> object:
+        raise FFmpegError("ffprobe failed")
+
+    monkeypatch.setattr(analyze_module, "probe_media_and_times", failing_probe)
+    caplog.set_level(logging.WARNING)
+    assert playable_length(vod, path, None) is vod
+    assert "youtube video unreadable" in caplog.text
+    assert "ffprobe failed" in caplog.text
+
+
+def test_window_walkthrough_is_left_unchanged_without_matching_windows_or_signals() -> None:
+    from autoclipper.analysis import WindowScores
+
+    walkthrough = analyze_module._with_walkthrough  # pyright: ignore[reportPrivateUsage]
+    trace = WindowScores(
+        start_s=0.0,
+        window_s=10.0,
+        stride_s=10.0,
+        scores=(1.0, 2.0),
+        smoothed=(1.5, 1.5),
+        smooth_windows=3,
+        min_gap_s=60.0,
+    )
+    ranked = pl.DataFrame({"window_id": ["w0", "w1"], "start_s": [20.0, 10.0]})
+
+    assert walkthrough(trace, ranked.head(1), ranked, None, None, None) is trace
+    assert walkthrough(trace, ranked, ranked, None, None, None) is trace
+
+
+def test_an_app_model_skips_families_it_does_not_declare(tmp_path: Path, lexicon: Lexicon) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    result = _analyze_synthetic(
+        root,
+        video_id,
+        tmp_path / "out",
+        lexicon,
+        app_model=lambda: _app_model(feature_versions={"chat": lexicon.feature_version}),
+    )
+
+    assert result.scorer == ScorerInfo(kind="trained_model", name="test_model", run_id="test-v1")
+    assert result.candidates
+
+
+def test_a_saved_model_directory_scores_with_the_loaded_model(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    model_dir = tmp_path / "saved_model"
+    model_dir.mkdir()
+    loaded: list[Path] = []
+    scorer = _QuietChatModel()
+
+    def load(path: Path) -> Scorer:
+        loaded.append(path)
+        return scorer
+
+    monkeypatch.setattr(analyze_module, "load_scorer", load)
+
+    result = _analyze_synthetic(root, video_id, tmp_path / "out", lexicon, model_dir=model_dir)
+
+    assert result.scorer == ScorerInfo(
+        kind="trained_model", name="test_quiet_chat", run_id="saved_model"
+    )
+    assert result.candidates
+    assert result.window_scores is not None
+    assert result.window_scores.rules_applied is False
+    assert loaded == [model_dir, model_dir]
+
+
+def test_a_saved_model_that_cannot_score_is_no_usable_signals(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    model_dir = tmp_path / "broken_model"
+    model_dir.mkdir()
+    scorer = _QuietChatModel(("chat_msg_rate_z", "no_such_column"))
+
+    def load(_path: Path) -> Scorer:
+        return scorer
+
+    monkeypatch.setattr(analyze_module, "load_scorer", load)
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        _analyze_synthetic(root, video_id, tmp_path / "out", lexicon, model_dir=model_dir)
+
+    assert excinfo.value.code == "no_usable_signals"
+    assert "the test_quiet_chat model can't score this VOD" in excinfo.value.message
+
+
+def test_a_damaged_broadcaster_cache_falls_back_to_the_id(
+    tmp_path: Path,
+    lexicon: Lexicon,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+
+    def unreadable(_data_dir: Path, _broadcaster_id: str) -> object:
+        raise OSError("damaged broadcasters table")
+
+    monkeypatch.setattr(analyze_module, "read_broadcaster", unreadable)
+    caplog.set_level(logging.WARNING)
+
+    result = _analyze_synthetic(root, video_id, tmp_path / "out", lexicon)
+
+    assert result.vod.broadcaster_display_name == result.vod.broadcaster_id
+    assert "broadcaster cache read failed" in caplog.text
+    assert "damaged broadcasters table" in caplog.text
+
+
+def test_a_failed_result_write_removes_its_part_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "analysis" / f"{VIDEO_ID}.json"
+    result = AnalysisResult(
+        generated_at=NOW,
+        vod=VodSummary(
+            video_id=VIDEO_ID,
+            title="Synthetic test stream",
+            broadcaster_id=BROADCASTER_ID,
+            broadcaster_display_name="Streamer_000",
+            duration_s=60.0,
+            created_at=VOD_CREATED,
+        ),
+        scorer=ScorerInfo(kind="heuristic", name="chat_loudness"),
+        n_viewer_clips_total=0,
+        candidates=(),
+    )
+
+    def disk_full(_temp: Path, _path: Path) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(analyze_module, "replace_with_retry", disk_full)
+    write_result = analyze_module._write_result  # pyright: ignore[reportPrivateUsage]
+
+    with pytest.raises(OSError, match="disk full"):
+        write_result(path, result)
+
+    assert not path.exists()
+    assert list(path.parent.iterdir()) == []
+
+
+def test_old_warnings_without_parseable_spans_are_kept_unchanged() -> None:
+    from autoclipper.analysis import AnalysisWarning
+    from autoclipper.analyze import plain_warnings
+
+    muted = AnalysisWarning(
+        code="audio_partly_muted",
+        message=("Twitch muted part of the VOD's audio (, ); audio signals are unreliable there"),
+    )
+    lost = AnalysisWarning(
+        code="chat_partly_missing",
+        message="The chat replay has no messages for minutes , of the VOD (busy chat)",
+    )
+
+    assert plain_warnings([muted, lost]) == (muted, lost)
+
+
+def test_read_snapshot_skips_unreadable_snapshots_and_returns_the_newest_readable(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from autoclipper.ingest.vod import clips_dir
+
+    read_snapshot = analyze_module._read_snapshot  # pyright: ignore[reportPrivateUsage]
+    valid = pl.DataFrame({"clip_id": ["c1"]})
+
+    data = tmp_path / "missing-parquet"
+    folder = clips_dir(data)
+    folder.mkdir(parents=True)
+    (folder / f"{VIDEO_ID}-20261010T120000Z.json").write_text("{}", encoding="utf-8")
+    assert read_snapshot(data, VIDEO_ID) is None
+
+    data = tmp_path / "damaged"
+    folder = clips_dir(data)
+    folder.mkdir(parents=True)
+    parquet = folder / f"{VIDEO_ID}-20261010T120000Z.parquet"
+    valid.write_parquet(parquet)
+    manifest = parquet.with_suffix(".json")
+    manifest.write_text("{not json", encoding="utf-8")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="autoclipper.analyze"):
+        assert read_snapshot(data, VIDEO_ID) is None
+    assert "clip snapshot manifest unreadable" in caplog.text
+
+    manifest.write_text("[]", encoding="utf-8")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="autoclipper.analyze"):
+        assert read_snapshot(data, VIDEO_ID) is None
+    assert "clip snapshot manifest malformed" in caplog.text
+
+    older_manifest = folder / f"{VIDEO_ID}-20261009T120000Z.json"
+    older_parquet = older_manifest.with_suffix(".parquet")
+    valid.write_parquet(older_parquet)
+    older_manifest.write_text('{"complete": true}', encoding="utf-8")
+    parquet.write_bytes(b"not a parquet file")
+    manifest.write_text('{"complete": false}', encoding="utf-8")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="autoclipper.analyze"):
+        snapshot = read_snapshot(data, VIDEO_ID)
+    assert snapshot is not None
+    assert snapshot.manifest == {"complete": True}
+    assert snapshot.clips.equals(valid)
+    assert "clip snapshot parquet unreadable" in caplog.text
+
+
+def test_viewer_moments_skip_clipless_and_empty_spans_and_clamp_to_the_vod() -> None:
+    from autoclipper.models.candidates import MomentInput
+
+    viewer_moments_of = analyze_module._viewer_moments_of  # pyright: ignore[reportPrivateUsage]
+    moments = [
+        MomentInput(moment_id="m0", start_s=10.0, end_s=20.0, clip_ids=()),
+        MomentInput(moment_id="m1", start_s=40.0, end_s=30.0, clip_ids=("c1",)),
+        MomentInput(moment_id="m2", start_s=-5.0, end_s=12.0, clip_ids=("c2", "c3")),
+        MomentInput(moment_id="m3", start_s=100.0, end_s=130.0, clip_ids=("c4",)),
+    ]
+
+    assert [(m.start_s, m.end_s, m.n_clips) for m in viewer_moments_of(moments, 120.0)] == [
+        (0.0, 12.0, 2),
+        (100.0, 120.0, 1),
+    ]

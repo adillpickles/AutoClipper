@@ -1,9 +1,12 @@
 """Tests for the highlights video (#71): resolution, order, duration, fades, captions."""
 
 import json
+import shutil
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -16,6 +19,7 @@ from autoclipper.analysis import (
     VodSummary,
 )
 from autoclipper.cli import ExitCode, app
+from autoclipper.disk_space import MARGIN_BYTES, InsufficientDiskSpaceError
 from autoclipper.export.captions import Word
 from autoclipper.export.encode import EncodeSettings
 from autoclipper.export.errors import ExportError
@@ -24,13 +28,22 @@ from autoclipper.export.highlights import (
     HIGHLIGHTS_WIDTH,
     MAX_HIGHLIGHTS_SEGMENTS,
     MAX_SEGMENT_DURATION_S,
+    MAX_TOTAL_DURATION_S,
     HighlightsRequest,
+    HighlightsResult,
     InvalidHighlightsBoundsError,
     Segment,
     render_highlights,
     resolve_segments,
 )
-from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
+from autoclipper.ffmpeg import (
+    FFmpegError,
+    MediaInfo,
+    VideoStream,
+    ffmpeg_command,
+    probe,
+    run_command,
+)
 
 pytestmark = pytest.mark.ffmpeg
 
@@ -44,6 +57,97 @@ LUMA_AT_0 = 16
 LUMA_PER_S = 10
 RAMP_DURATION_S = 20.0
 LOSSLESS = EncodeSettings(crf=0, preset="ultrafast")
+
+
+def test_render_highlights_stops_before_rendering_without_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "vod.mp4"
+    source.write_bytes(b"stub")
+    out = tmp_path / "out" / "highlights.mp4"
+
+    def disk_usage(_path: object) -> SimpleNamespace:
+        free = 100 * 1024 * 1024
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    request = HighlightsRequest(source=source, segments=(Segment("c001", 0.0, 90.0),), output=out)
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        render_highlights(request)
+
+    assert caught.value.message == (
+        "Not enough disk space to render the highlights video. It needs about 0.4 GB and "
+        "0.1 GB is free. Free some space and try again."
+    )
+    assert not out.exists()
+
+
+def test_render_highlights_checks_the_temp_drive_for_the_pieces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "vod.mp4"
+    source.write_bytes(b"stub")
+    out = tmp_path / "highlights.mp4"
+    temp = Path(tempfile.gettempdir())
+
+    def disk_usage(path: str | Path) -> SimpleNamespace:
+        free = 10**12 if Path(path) == tmp_path else 10 * 1024 * 1024
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    request = HighlightsRequest(source=source, segments=(Segment("c001", 0.0, 10.0),), output=out)
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        render_highlights(request)
+
+    assert caught.value.message.startswith("Not enough disk space to render the highlights video.")
+    assert temp.is_dir()
+    assert not out.exists()
+
+
+def test_render_highlights_does_not_double_the_output_requirement_on_another_drive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "vod.mp4"
+    source.write_bytes(b"stub")
+    out = tmp_path / "highlights.mp4"
+    temp = Path(tempfile.gettempdir())
+    free = 90_000_000 + MARGIN_BYTES + 5_000_000  # fits the final file, not 2x the estimate
+
+    def disk_usage(path: str | Path) -> SimpleNamespace:
+        value = 10**12 if Path(path) == temp else free
+        return SimpleNamespace(total=value, used=0, free=value)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    request = HighlightsRequest(source=source, segments=(Segment("c001", 0.0, 90.0),), output=out)
+
+    # The space checks pass; rendering then fails probing the stub source.
+    with pytest.raises(FFmpegError):
+        render_highlights(request)
+
+
+def test_render_highlights_requires_pieces_and_final_together_on_one_drive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "vod.mp4"
+    source.write_bytes(b"stub")
+    out = tmp_path / "highlights.mp4"
+    free = 90_000_000 + MARGIN_BYTES + 5_000_000
+
+    def disk_usage(_path: object) -> SimpleNamespace:
+        return SimpleNamespace(total=free, used=0, free=free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    request = HighlightsRequest(source=source, segments=(Segment("c001", 0.0, 90.0),), output=out)
+
+    with pytest.raises(InsufficientDiskSpaceError) as caught:
+        render_highlights(request)
+
+    assert caught.value.message == (
+        "Not enough disk space to render the highlights video. It needs about 0.4 GB and "
+        "0.3 GB is free. Free some space and try again."
+    )
 
 
 def make_ramp_video(path: Path, width: int = 320, height: int = 180) -> Path:
@@ -115,6 +219,25 @@ def bright_pixels(video: Path, at_s: float, tmp_path: Path) -> int:
     return sum(1 for value in gray.read_bytes() if value > 200)
 
 
+def bright_pixels_in_band(
+    video: Path, at_s: float, y_share: float, height_share: float, tmp_path: Path
+) -> int:
+    """Pixels brighter than 200 in a horizontal band of the 1080 px frame, starting at
+    `y_share` from the top and `height_share` tall."""
+    y = int(HIGHLIGHTS_HEIGHT * y_share)
+    height = int(HIGHLIGHTS_HEIGHT * height_share)
+    gray = tmp_path / f"band-{at_s:.2f}-{y_share:.2f}.gray"
+    run_command(
+        ffmpeg_command(
+            "-y",
+            *("-ss", f"{at_s:.3f}", "-i", video, "-frames:v", "1"),
+            *("-vf", f"crop=iw:{height}:0:{y},format=gray", "-f", "rawvideo", gray),
+        ),
+        timeout_s=TIMEOUT_S,
+    )
+    return sum(1 for value in gray.read_bytes() if value > 200)
+
+
 def analysis_result(
     candidates: list[tuple[str, float, float]],
     *,
@@ -163,6 +286,15 @@ def test_resolution_orders_generated_and_explicit_segments() -> None:
     rank = resolve_segments(result, count=1, segments=None, order="rank")
     assert [(s.candidate_id, s.start_s, s.end_s) for s in rank] == [("c002", 6.0, 9.0)]
 
+    # count=None uses the result's resolved clip count, or 10 for results saved without one.
+    assert (
+        resolve_segments(
+            result.model_copy(update={"clip_count": 1}), count=None, segments=None, order="rank"
+        )[0].candidate_id
+        == "c002"
+    )
+    assert len(resolve_segments(result, count=None, segments=None, order="rank")) == 2
+
     explicit = resolve_segments(
         result,
         count=2,
@@ -170,6 +302,36 @@ def test_resolution_orders_generated_and_explicit_segments() -> None:
         order="chronological",
     )
     assert [(s.candidate_id, s.start_s) for s in explicit] == [("c001", 1.0), ("c002", 6.5)]
+
+
+def test_custom_order_keeps_the_supplied_order() -> None:
+    result = analysis_result([("c002", 6.0, 9.0), ("c001", 1.0, 4.0)])
+    segments = [Segment("c002", 6.0, 9.0), Segment("c001", 1.0, 4.0)]
+
+    resolved = resolve_segments(result, count=2, segments=segments, order="custom")
+
+    assert resolved == segments
+    # The bounds error's index is in the order sent, not the sorted order.
+    backwards = [Segment("c001", 1.0, 4.0), Segment("c002", 6.0, 21.0)]
+    with pytest.raises(InvalidHighlightsBoundsError) as excinfo:
+        resolve_segments(result, count=2, segments=backwards, order="custom")
+    assert excinfo.value.details["segment_index"] == 1
+
+
+def test_the_implicit_default_skips_moments_over_15_minutes() -> None:
+    result = analysis_result(
+        [(f"c{i:03d}", float((i - 1) * 60), float(i * 60)) for i in range(1, 21)],
+        duration_s=1200.0,
+    ).model_copy(update={"clip_count": 20})
+
+    chosen = resolve_segments(result, count=None, segments=None, order="rank")
+
+    assert len(chosen) == 15
+    assert sum(segment.end_s - segment.start_s for segment in chosen) == 900.0
+    assert [segment.candidate_id for segment in chosen] == [f"c{i:03d}" for i in range(1, 16)]
+    # An explicit count still reports an over-long selection instead of trimming it.
+    with pytest.raises(InvalidHighlightsBoundsError, match="1200"):
+        resolve_segments(result, count=20, segments=None, order="rank")
 
 
 def test_resolution_rejects_unknown_candidates_and_empty_results() -> None:
@@ -348,6 +510,30 @@ def test_captions_are_burned_into_each_segment(tmp_path: Path) -> None:
     assert bright_pixels(rendered.output, 0.8, tmp_path) > 1000
     assert bright_pixels(rendered.output, 3.8, tmp_path) > 1000
     assert bright_pixels(rendered.output, 2.6, tmp_path) == 0
+
+
+def test_highlights_captions_sit_near_the_bottom_by_default(tmp_path: Path) -> None:
+    """Unplaced highlights captions are centred 90 % down the 16:9 frame, not at the vertical
+    clips' 24 %-up height."""
+
+    class FakeTranscriber:
+        def __call__(self, wav: Path) -> list[Word]:
+            return [Word(start_s=0.4, end_s=1.4, text="NEAR THE BOTTOM")]
+
+    source = black_video_with_tone(tmp_path / "vod.mp4")
+    rendered = render_highlights(
+        HighlightsRequest(
+            source=source,
+            segments=[Segment("c001", 1.0, 4.0)],
+            output=tmp_path / "out.mp4",
+            captions=True,
+        ),
+        transcriber=FakeTranscriber(),
+    )
+
+    # Rows 918-1069 of 1080 hold the caption; the old height (about 74 % down) is empty.
+    assert bright_pixels_in_band(rendered.output, 0.8, 0.85, 0.14, tmp_path) > 1000
+    assert bright_pixels_in_band(rendered.output, 0.8, 0.68, 0.14, tmp_path) == 0
 
 
 def test_captions_fade_out_with_the_picture_at_a_join(tmp_path: Path) -> None:
@@ -708,6 +894,77 @@ def test_the_cli_writes_the_highlights_video(
     assert "exists" in again.output
 
 
+def test_the_cli_passes_a_custom_order_to_the_renderer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"stub")
+    result = analysis_result([("c001", 1.0, 4.0), ("c002", 5.0, 8.0)], duration_s=20.0)
+    result_path = tmp_path / "result.json"
+    result_path.write_text(result.model_dump_json(), encoding="utf-8")
+    segments = tmp_path / "segments.json"
+    segments.write_text(
+        json.dumps(
+            {
+                "segments": [
+                    {"candidate_id": "c002", "start_s": 5.0, "end_s": 8.0},
+                    {"candidate_id": "c001", "start_s": 1.0, "end_s": 4.0},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen: list[HighlightsRequest] = []
+
+    def fake_render(request: HighlightsRequest) -> HighlightsResult:
+        seen.append(request)
+        return HighlightsResult(
+            output=request.output,
+            segments=tuple(request.segments),
+            order=request.order,
+            captions=request.captions,
+            duration_s=6.0,
+            width=1920,
+            height=1080,
+            video_codec="h264",
+            audio_codec="aac",
+        )
+
+    monkeypatch.setattr(
+        "autoclipper.export.highlights.render_highlights",
+        fake_render,
+    )
+    monkeypatch.setattr(
+        "autoclipper.ffmpeg.probe",
+        lambda path: MediaInfo(
+            path=path,
+            format_name="mp4",
+            duration_s=20.0,
+            streams=(VideoStream(index=0, codec_name="h264", width=1920, height=1080),),
+        ),
+    )
+    done = runner.invoke(
+        app,
+        [
+            "highlights",
+            str(result_path),
+            "--video",
+            str(video),
+            "--segments",
+            str(segments),
+            "--order",
+            "custom",
+            "--out",
+            str(tmp_path / "out.mp4"),
+        ],
+    )
+
+    assert done.exit_code == ExitCode.SUCCESS, done.output
+    assert len(seen) == 1
+    assert seen[0].order == "custom"
+    assert [s.candidate_id for s in seen[0].segments] == ["c002", "c001"]
+
+
 def test_the_cli_accepts_a_source_whose_timestamps_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -833,3 +1090,233 @@ def test_render_highlights_reprobes_when_source_is_replaced_between_segments(
     ).stdout
     samples = np.frombuffer(pcm, dtype="<i2")
     assert int(np.abs(samples).max()) > 500
+
+
+# --- Coverage: bounds, stages, probing races and output shape checks -----------------------------
+
+
+def test_resolution_rejects_a_total_longer_than_fifteen_minutes() -> None:
+    result = analysis_result([("c001", 0.0, 4.0)], duration_s=1000.0)
+    segments = [Segment("c001", i * 82.0, i * 82.0 + 82.0) for i in range(11)]
+
+    with pytest.raises(InvalidHighlightsBoundsError) as excinfo:
+        resolve_segments(result, count=1, segments=segments, order="chronological")
+
+    assert excinfo.value.details == {
+        "segment_index": None,
+        "max_duration_s": MAX_SEGMENT_DURATION_S,
+        "max_total_duration_s": MAX_TOTAL_DURATION_S,
+    }
+    assert "902 s" in str(excinfo.value)
+
+
+def test_render_highlights_rejects_empty_and_reversed_segments(tmp_path: Path) -> None:
+    empty = HighlightsRequest(
+        source=Path("never-opened.mp4"), segments=[], output=tmp_path / "out.mp4"
+    )
+    with pytest.raises(InvalidHighlightsBoundsError, match="at least one segment"):
+        render_highlights(empty)
+
+    reversed_request = HighlightsRequest(
+        source=Path("never-opened.mp4"),
+        segments=[Segment("c001", 5.0, 5.0)],
+        output=tmp_path / "out.mp4",
+    )
+    with pytest.raises(InvalidHighlightsBoundsError, match="ends before it starts") as excinfo:
+        render_highlights(reversed_request)
+    assert excinfo.value.details == {"segment_index": 0}
+
+
+def test_a_segment_past_the_end_of_the_media_is_invalid(
+    tmp_path: Path, make_test_media: Callable[..., Path]
+) -> None:
+    source = make_test_media("vod.mp4", duration_s=6.0, video_size=(640, 360), tone_hz=None)
+
+    with pytest.raises(InvalidHighlightsBoundsError, match="covers only"):
+        render_highlights(
+            HighlightsRequest(
+                source=source,
+                segments=[Segment("c001", 5.0, 7.0)],
+                output=tmp_path / "out.mp4",
+            )
+        )
+
+
+def test_render_highlights_reports_stages_and_creates_the_configured_transcriber(
+    tmp_path: Path, make_test_media: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import autoclipper.export.highlights as highlights_module
+
+    class EmptyTranscriber:
+        def __call__(self, wav: Path) -> list[Word]:
+            return []
+
+    models: list[str] = []
+
+    def fake_transcriber_for(model: str) -> EmptyTranscriber:
+        models.append(model)
+        return EmptyTranscriber()
+
+    monkeypatch.setattr(highlights_module, "transcriber_for", fake_transcriber_for)
+    source = make_test_media("vod.mp4", duration_s=4.0, video_size=(640, 360), tone_hz=None)
+    stages: list[str] = []
+
+    rendered = render_highlights(
+        HighlightsRequest(
+            source=source,
+            segments=[Segment("c001", 1.0, 2.0)],
+            output=tmp_path / "out.mp4",
+            captions=True,
+        ),
+        on_stage=stages.append,
+        settings=LOSSLESS,
+    )
+
+    assert stages == ["obtaining_media", "transcribing", "rendering"]
+    assert len(models) == 1
+    assert rendered.captions is True
+
+
+def test_probing_a_source_that_changes_mid_probe_returns_none(
+    tmp_path: Path, make_test_media: Callable[..., Path]
+) -> None:
+    import os
+
+    from autoclipper.export.highlights import _probe_source_once
+    from autoclipper.ffmpeg import CommandResult, FFmpegCommand, run_subprocess
+
+    source = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180), tone_hz=None)
+    calls = 0
+
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        nonlocal calls
+        result = run_subprocess(command, timeout_s=timeout_s)
+        calls += 1
+        if calls == 1:
+            stat = source.stat()
+            os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        return result
+
+    assert _probe_source_once(source, runner=runner) is None
+    assert calls >= 2
+
+
+def _probe_payload(
+    duration_s: float = 3.0,
+    *,
+    videos: list[tuple[str, int, int]] | None = None,
+    audios: list[str] | None = None,
+) -> dict[str, object]:
+    """An ffprobe JSON payload with the given streams (default: one good video and audio)."""
+    streams: list[dict[str, object]] = []
+    index = 0
+    for codec, width, height in (
+        [("h264", HIGHLIGHTS_WIDTH, HIGHLIGHTS_HEIGHT)] if videos is None else videos
+    ):
+        streams.append(
+            {
+                "index": index,
+                "codec_type": "video",
+                "codec_name": codec,
+                "width": width,
+                "height": height,
+            }
+        )
+        index += 1
+    for codec in ["aac"] if audios is None else audios:
+        streams.append(
+            {
+                "index": index,
+                "codec_type": "audio",
+                "codec_name": codec,
+                "sample_rate": "48000",
+                "channels": 2,
+            }
+        )
+        index += 1
+    return {
+        "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": f"{duration_s}"},
+        "streams": streams,
+    }
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        pytest.param(
+            _probe_payload(3.0, videos=[], audios=[]),
+            "expected 1 video and 1 audio stream, got 0 and 0",
+            id="no-streams",
+        ),
+        pytest.param(
+            _probe_payload(3.0, videos=[("vp9", 1280, 720)], audios=["aac"]),
+            "video is vp9 1280x720",
+            id="wrong-video",
+        ),
+        pytest.param(_probe_payload(3.0, audios=["opus"]), "audio is opus", id="wrong-audio"),
+        pytest.param(
+            _probe_payload(5.0),
+            "duration is 5.000 s, expected 3.000 s",
+            id="wrong-duration",
+        ),
+    ],
+)
+def test_check_piece_rejects_a_piece_of_the_wrong_shape(
+    payload: dict[str, object], expected: str
+) -> None:
+    from autoclipper.export.cut import Interval
+    from autoclipper.export.highlights import _check_piece
+    from autoclipper.ffmpeg import FFmpegOutputError, parse_probe_output
+
+    info = parse_probe_output(json.dumps(payload).encode("utf-8"), Path("piece.mp4"))
+    with pytest.raises(FFmpegOutputError) as excinfo:
+        _check_piece(info, Interval(0.0, 3.0), EncodeSettings())
+
+    assert expected in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        pytest.param(
+            _probe_payload(3.0, videos=[], audios=[]),
+            "expected 1 video and 1 audio stream, got 0 and 0",
+            id="no-streams",
+        ),
+        pytest.param(
+            _probe_payload(3.0, videos=[("vp9", 1280, 720)], audios=["aac"]),
+            "video is vp9 1280x720",
+            id="wrong-video",
+        ),
+        pytest.param(_probe_payload(3.0, audios=["opus"]), "audio is opus", id="wrong-audio"),
+        pytest.param(
+            _probe_payload(5.0),
+            "duration is 5.000 s, expected 3.000 s",
+            id="wrong-duration",
+        ),
+    ],
+)
+def test_join_rejects_a_joined_video_of_the_wrong_shape(
+    tmp_path: Path, payload: dict[str, object], expected: str
+) -> None:
+    from autoclipper.export.highlights import _join
+    from autoclipper.ffmpeg import CommandResult, FFmpegCommand, FFmpegOutputError
+
+    work = tmp_path / "work"
+    work.mkdir()
+    piece = work / "segment-000.mp4"
+    piece.write_bytes(b"x")
+    output = tmp_path / "out" / "highlights.mp4"
+
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del timeout_s
+        if command.program == "ffprobe":
+            return CommandResult(0, json.dumps(payload).encode("utf-8"))
+        return CommandResult(0)
+
+    with pytest.raises(FFmpegOutputError) as excinfo:
+        _join([piece], output, 3.0, 1, EncodeSettings(), overwrite=True, runner=runner)
+
+    assert expected in str(excinfo.value)
+    assert not (work / "segments.ffconcat").exists()
+    assert not list(output.parent.glob("*.partial"))

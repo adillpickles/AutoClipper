@@ -18,6 +18,7 @@ from autoclipper.api.estimate import (
     UNKNOWN_FACTOR,
     UNKNOWN_SLACK_S,
     WHOLE_VOD_STAGES,
+    YOUTUBE_DOWNLOAD_COST,
     JobEstimate,
     analyzed_span_s,
     cached_stages,
@@ -119,6 +120,21 @@ def test_cached_stages_and_a_local_file_expect_less() -> None:
     assert local.estimate(0.0)[1] == round(
         expected_total(1.0) - audio + LOCAL_AUDIO_COST.seconds(1.0)
     )
+
+
+def test_a_youtube_video_expects_its_chat_stage_until_cached() -> None:
+    fresh = JobEstimate(started=0.0, vod_s=HOUR, youtube=True)
+    expected = expected_total(
+        1.0, skip=("fetching_clips", "downloading_audio")
+    ) + YOUTUBE_DOWNLOAD_COST.seconds(1.0)
+    assert fresh.estimate(0.0)[1] == round(expected)
+    cached = JobEstimate(
+        started=0.0,
+        vod_s=HOUR,
+        youtube=True,
+        cached=frozenset({"downloading_chat", "fetching_clips"}),
+    )
+    assert cached.estimate(0.0)[1] == round(expected - STAGE_COSTS["downloading_chat"].seconds(1.0))
 
 
 def test_the_fraction_is_the_share_of_the_expected_time_passed() -> None:

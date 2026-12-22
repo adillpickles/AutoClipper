@@ -331,8 +331,8 @@ _SUMMARY_FIELDS: Final = (
     "result_available",
 )  # fmt: skip
 _OPTIONS_FIELDS: Final = (
-    "range_start_s", "range_end_s", "clip_length", "outputs", "layout", "caption_style",
-    "captions", "caption_options",
+    "range_start_s", "range_end_s", "clip_length", "clip_count", "outputs", "layout",
+    "caption_style", "captions", "caption_options",
 )  # fmt: skip
 _VOD_FIELDS: Final = (
     "video_id", "title", "broadcaster_id", "broadcaster_display_name", "duration_s", "created_at",
@@ -493,7 +493,12 @@ def public_result(
         "warnings": warnings,
         "candidates": candidates,
     }
-    for optional in ("n_chat_messages", "n_windows", "display_score_is_model_rating"):
+    for optional in (
+        "n_chat_messages",
+        "n_windows",
+        "display_score_is_model_rating",
+        "clip_count",
+    ):
         if optional in result and result[optional] is not None:
             out[optional] = result[optional]
     activity = result.get("activity")

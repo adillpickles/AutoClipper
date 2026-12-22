@@ -242,6 +242,147 @@ def test_a_finished_job_makes_the_outputs_it_asked_for(
         assert renders.reels == []
 
 
+def test_automatic_renders_use_the_jobs_clip_count_and_implicit_highlights_follow_it(
+    make: Callable[..., tuple[TestClient, Renders]],
+) -> None:
+    client, renders = make()
+
+    job_id = finished_job(client, clip_count=2, outputs={"clips": True, "highlights": True})
+
+    found = summary(client, job_id)
+    assert sorted(r["candidate_id"] for r in found["exports"]) == ["c001", "c002"]
+    assert len(renders.clips) == 2
+    assert len(found["highlights"]) == 1
+    assert found["automatic_renders"] == {"total": 3, "done": 3, "failed": 0, "queuing": False}
+    video = client.get(f"{API}/highlights/{found['highlights'][0]['render_id']}").json()
+    assert [s["candidate_id"] for s in video["segments"]] == ["c001", "c002"]
+
+    # POST /highlights without segments or count uses the job's clip count (2, not 10).
+    response = client.post(f"{API}/highlights", json={"job_id": job_id})
+    assert response.status_code in (200, 201), response.text
+    implicit = response.json()
+    assert [s["candidate_id"] for s in implicit["segments"]] == ["c001", "c002"]
+
+    explicit = client.post(f"{API}/highlights", json={"job_id": job_id, "count": 1})
+    assert explicit.status_code in (200, 201), explicit.text
+    assert [s["candidate_id"] for s in explicit.json()["segments"]] == ["c001"]
+
+
+def test_a_reused_job_with_another_clip_count_uses_the_latest_choice_for_renders(
+    make: Callable[..., tuple[TestClient, Renders]],
+) -> None:
+    client, renders = make()
+
+    job_id = finished_job(client, clip_count=1)
+    assert len(renders.clips) == 1
+
+    response = post_job(client, clip_count=3)
+    # Same job (clip_count is not part of the analysis key); the latest choice is stored.
+    assert response["job_id"] == job_id
+    assert response["options"]["clip_count"] == 3
+    assert sorted(r["candidate_id"] for r in summary(client, job_id)["exports"]) == [
+        "c001",
+        "c002",
+        "c003",
+    ]
+    assert len(renders.clips) == 3
+
+
+def test_a_reused_job_with_another_clip_count_queues_the_merged_outputs(
+    make: Callable[..., tuple[TestClient, Renders]],
+) -> None:
+    client, renders = make()
+
+    job_id = finished_job(client, clip_count=1, outputs={"clips": True, "highlights": True})
+    assert [len(r.segments) for r in renders.reels] == [1]
+
+    # The request omits outputs (default clips only), but the job's merged outputs keep
+    # highlights on, so the automatic highlights video is queued again for the new count.
+    reused = post_job(client, clip_count=3)
+    assert reused["job_id"] == job_id
+    assert reused["options"]["outputs"] == {"clips": True, "highlights": True}
+    assert [len(r.segments) for r in renders.reels] == [1, 3]
+
+    # Symmetric case: the stored job asks for clips and the request drops them.
+    clips_job = finished_job(
+        client, vod="9000000011", clip_count=1, outputs={"clips": True, "highlights": False}
+    )
+    clips_before = len(renders.clips)
+    reused_clips = post_job(
+        client,
+        vod="9000000011",
+        clip_count=3,
+        outputs={"clips": False, "highlights": False},
+    )
+    assert reused_clips["job_id"] == clips_job
+    assert reused_clips["options"]["outputs"] == {"clips": True, "highlights": False}
+    assert len(renders.clips) == clips_before + 2
+
+
+def test_implicit_highlights_default_skips_moments_over_15_minutes(
+    make: Callable[..., tuple[TestClient, Renders]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = mock.scenario_for("9000000001").result
+    assert base is not None
+    template = base.candidates[0]
+    candidates = tuple(
+        template.model_copy(
+            update={
+                "candidate_id": f"c{i:03d}",
+                "rank": i,
+                "score": float(21 - i),
+                "start_s": float((i - 1) * 60),
+                "end_s": float(i * 60),
+            }
+        )
+        for i in range(1, 21)
+    )
+    result = base.model_copy(
+        update={
+            "clip_count": 20,
+            "candidates": candidates,
+            "vod": base.vod.model_copy(update={"duration_s": 1200.0}),
+        }
+    )
+    monkeypatch.setattr(
+        "autoclipper.api.service.mock.scenario_for",
+        lambda video_id: mock.Scenario(result=result),
+    )
+    client, renders = make()
+
+    job_id = finished_job(
+        client, vod="9000000999", clip_count=20, outputs={"clips": False, "highlights": False}
+    )
+    response = client.post(f"{API}/highlights", json={"job_id": job_id})
+
+    assert response.status_code in (200, 201), response.text
+    body = response.json()
+    assert len(body["segments"]) == 15
+    assert sum(s["end_s"] - s["start_s"] for s in body["segments"]) == 900.0
+    assert len(renders.reels) == 1  # only the requested highlights video
+
+
+def test_lowering_the_clip_count_hides_the_extra_automatic_renders(
+    make: Callable[..., tuple[TestClient, Renders]],
+) -> None:
+    client, _ = make()
+
+    job_id = finished_job(client, clip_count=3, outputs={"clips": True, "highlights": True})
+    assert summary(client, job_id)["automatic_renders"]["total"] == 4
+
+    reused = post_job(client, clip_count=1)
+    assert reused["job_id"] == job_id
+
+    found = summary(client, job_id)
+    assert [r["candidate_id"] for r in found["exports"]] == ["c001"]
+    assert found["export_count"] == 1
+    assert len(found["highlights"]) == 1
+    video = client.get(f"{API}/highlights/{found['highlights'][0]['render_id']}").json()
+    assert len(video["segments"]) == 1
+    assert found["automatic_renders"]["total"] == 2
+
+
 def test_a_job_with_no_exportable_media_makes_no_highlights_video(
     make: Callable[..., tuple[TestClient, Renders]],
 ) -> None:
