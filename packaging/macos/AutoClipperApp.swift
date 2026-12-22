@@ -36,10 +36,10 @@ final class LauncherProcess {
             if data.isEmpty {
                 handle.readabilityHandler = nil
             }
-            DispatchQueue.main.async { self?.receive(data) }
+            DispatchQueue.main.async { [weak self] in self?.receive(data) }
         }
         process.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.onExit?() }
+            DispatchQueue.main.async { [weak self] in self?.onExit?() }
         }
         try process.run()
     }
