@@ -43,7 +43,7 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 |---|---|---|---|
 | `GET` | `/api/v1/health` | Liveness, active job runner and caption capability | `200` `Health` |
 | `GET` | `/api/v1/preflight` | Local setup readiness checks (tools, optional extras, credentials presence) | `200` `PreflightReport` |
-| `GET` | `/api/v1/channels/vods` | Resolve a channel URL or login and list recent archive VODs (§ 9.7) | `200` `ChannelVodsResponse` |
+| `GET` | `/api/v1/channels/vods` | Resolve a Twitch or YouTube channel and list its recent past broadcasts or videos (§ 9.7) | `200` `ChannelVodsResponse` |
 | `POST` | `/api/v1/tools/setup` | Start downloading pinned managed tools (`ffmpeg`, `twitch_downloader`, `deno`) in the background (§ 9.8) | `202` (or `200` if already running/up to date) `ToolSetupStatus` |
 | `GET` | `/api/v1/tools/setup` | Current progress and result of managed tool setup (§ 9.8) | `200` `ToolSetupStatus` |
 | `POST` | `/api/v1/uploads` | Stream an already-downloaded VOD video file to disk for a job (§ 3.1a) | `201` `VideoUpload` |
@@ -1800,7 +1800,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 500 | `twitch_keys_not_saved` | `PUT /settings/twitch` (Twitch accepted the keys, but the settings file couldn't be written) | `null` |
 | 500 | `internal_error` | Any | `null` |
 | 502 | `twitch_auth_failed` | `GET /channels/vods`, `GET /vods/lookup` | `null` |
-| 502 | `upstream_unavailable` | `GET /channels/vods`, `GET /vods/lookup`, `PUT /settings/twitch` (Twitch server, network or response error) | `null` |
+| 502 | `upstream_unavailable` | `GET /channels/vods`, `GET /vods/lookup`, `PUT /settings/twitch` (Twitch server, network or response error, or YouTube couldn't be read) | `null` |
 | 503 | `twitch_credentials_missing` | `GET /channels/vods`, `GET /vods/lookup` | `{ "missing": ["TWITCH_CLIENT_ID", …] }` |
 | 503 | `upstream_unavailable` | `GET /channels/vods`, `GET /vods/lookup` (Twitch rate limit exhausted) | `null` |
 
@@ -1946,27 +1946,33 @@ Example:
 
 ### 9.7 Channel VODs
 
-`GET /api/v1/channels/vods?channel=<url-or-login>&limit=<1..100>` returns `200` with `Cache-Control: no-store` and a `ChannelVodsResponse` listing the channel's recent completed past broadcasts (`type=archive`, newest first; any in-progress live stream matching Helix `GET /streams?type=live` is excluded before applying `limit` and `truncated`). `limit` defaults to `20` and is capped at `100`; unknown query parameters, missing `channel`, non-integer `limit`, or `limit` outside `1..100` fail with `422 invalid_request`.
+`GET /api/v1/channels/vods?channel=<channel>&limit=<1..100>` lists a Twitch channel's past broadcasts or a YouTube channel's videos and finished live streams. For a Twitch channel it returns `200` with `Cache-Control: no-store` and a `ChannelVodsResponse` listing the channel's recent completed past broadcasts (`type=archive`, newest first; any in-progress live stream matching Helix `GET /streams?type=live` is excluded before applying `limit` and `truncated`). `limit` defaults to `20` and is capped at `100`; unknown query parameters, missing `channel`, non-integer `limit`, or `limit` outside `1..100` fail with `422 invalid_request`.
 
-**Accepted `channel` inputs** (anything else is `422 invalid_channel`, case-insensitive after trimming whitespace):
+**Accepted `channel` inputs** (anything else is `422 invalid_channel`, case-insensitive after trimming whitespace, except YouTube channel IDs):
 
-1. A **bare channel login** (optional leading `@`): 1–25 ASCII letters, digits or underscores starting with a letter or digit, not all digits (bare numeric strings are VOD IDs).
+1. A **bare Twitch login**, without `@`: 1–25 ASCII letters, digits or underscores starting with a letter or digit, not all digits (bare numeric strings are VOD IDs).
 2. A **Twitch channel URL**: optional `https://` or `http://` scheme, host `twitch.tv`, `www.twitch.tv` or `m.twitch.tv`, path `/<login>` optionally followed by `/videos`, `/home`, `/about`, `/schedule`, or `/clips` and an optional trailing `/`, query string or fragment. Reserved Twitch paths (`/videos/...`, `/directory`, `/search`, etc.) and clip links are rejected.
+3. A **YouTube handle**, `@handle`. The `@` is what makes it YouTube's: a bare name is always a Twitch login. `@` before a reserved Twitch path (`@videos`, `@login`) is rejected; such a channel's full link works.
+4. A **YouTube channel URL**: optional scheme, host `youtube.com`, `www.youtube.com` or `m.youtube.com`, path `/@handle`, `/channel/UC…`, `/c/<name>` or `/user/<name>`, optionally followed by a tab, query string or fragment.
+5. A **YouTube channel's key**, `yt:<channel ID>`: `yt:` and `ChannelInfo.broadcaster_id`, the same value as the Library's `channel` filter (§ 3.7). Clients keep a YouTube channel by this key, so its handle never matches a Twitch login.
+
+**A YouTube channel's list** needs no Twitch credentials. It comes from the first page of the channel's Videos and Live tabs (30 entries each; [data sources § 3a](../data/data-sources.md#3a-youtube-videos-yt-dlp-unofficial-376)), so it never holds more than 60 items whatever `limit` is. Half of `limit` goes to finished streams and half to videos, and one kind takes the places the other doesn't fill. Shorts, live streams in progress, upcoming and members-only videos are left out. The server keeps a channel's list for 3 minutes (`analyzed`, `last_job_id` and `active_job_id` are always current); a failure isn't kept.
 
 `ChannelVodsResponse`:
 
 | Field | Type | Notes |
 |---|---|---|
-| `channel` | `ChannelInfo` | Resolved Twitch channel |
-| `vods` | list<`ChannelVod`> | Completed archive VODs, newest first; `[]` when the channel has no past broadcasts |
-| `truncated` | bool | `true` if Twitch may have more completed archive VODs beyond `limit` |
+| `channel` | `ChannelInfo` | Resolved Twitch or YouTube channel |
+| `vods` | list<`ChannelVod`> | Completed archive VODs, or YouTube videos and finished streams, newest first; `[]` when the channel has none |
+| `truncated` | bool | `true` if the channel may have more than the list holds |
 
 `ChannelInfo`:
 
 | Field | Type | Notes |
 |---|---|---|
-| `broadcaster_id` | str | Twitch user ID |
-| `login` | str | Lowercase login name |
+| `platform` | `twitch` \| `youtube` | Which site the channel is on. Older servers omit it (`twitch`). |
+| `broadcaster_id` | str | Twitch user ID, or YouTube channel ID (`UC…`) |
+| `login` | str | Lowercase login name; a YouTube channel's handle in lower case without `@` (its channel ID in lower case if it has none). Not unique across sites. |
 | `display_name` | str | Public display name |
 | `profile_image_url` | str \| null | Channel avatar URL when present |
 
@@ -1974,26 +1980,29 @@ Example:
 
 | Field | Type | Notes |
 |---|---|---|
-| `video_id` | str | Twitch video ID |
-| `title` | str | Broadcast title |
-| `created_at` | timestamp | Twitch's video creation time (UTC) |
+| `video_id` | str | Twitch video ID, or `yt-<id>` |
+| `title` | str | Broadcast or video title |
+| `created_at` | timestamp \| null | Twitch's video creation time (UTC). For a YouTube video an estimate, or `null` when YouTube gives none. |
+| `created_at_estimated` | bool | `true` when `created_at` is only as exact as YouTube's "3 weeks ago"; show it that way, not as a date. Older servers omit it (`false`). |
+| `was_live` | bool | Whether it was a live stream; always `true` on Twitch. Older servers omit it (`true`). |
 | `duration_s` | float | Broadcast duration in seconds |
-| `thumbnail_url` | str \| null | Ready-to-display 320×180 thumbnail URL, or `null` when unavailable |
-| `url` | str | Canonical Twitch VOD URL (`https://www.twitch.tv/videos/<video_id>`) |
-| `view_count` | int | View count reported by Twitch |
+| `thumbnail_url` | str \| null | Ready-to-display thumbnail URL (320×180 on Twitch), or `null` when unavailable |
+| `url` | str | Canonical Twitch VOD URL (`https://www.twitch.tv/videos/<video_id>`) or YouTube link (`https://www.youtube.com/watch?v=<id>`) |
+| `view_count` | int | View count reported by Twitch or YouTube (0 when YouTube hides it) |
 | `analyzed` | bool | `true` if the VOD has a `done` job with its result on disk, or the pipeline's saved analysis of it exists (`artifacts/analysis/<video_id>.json`, also written by `autoclipper analyze`); deleting the VOD's last job removes that file (§ 3.8) |
 | `last_job_id` | str \| null | The most recently finished job of this VOD that is `done` with its result on disk (any source or options; jobs from before a restart count), or `null`. A tile links to its results. It can be `null` while `analyzed` is `true` (a result written by the CLI). |
 | `active_job_id` | str \| null | The newest `queued` or `running` job of this VOD (#259), so a tile can show its progress; `null` when none. Older servers omit it. |
 
 The listed VODs are remembered like a lookup (§ 3.10), so jobs queued from the channel page show their title, channel, avatar and thumbnail in the Library while they wait.
 
-Errors: `422 invalid_channel`, `422 invalid_request` (missing `channel`, unknown query parameter, or `limit` outside `1..100`), `404 channel_not_found`, `503 twitch_credentials_missing` (when `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` are unset in pipeline mode), `502 twitch_auth_failed` (Twitch rejected the app credentials), `503 upstream_unavailable` (rate limit exhausted), and `502 upstream_unavailable` (other Twitch or network errors).
+Errors: `422 invalid_channel`, `422 invalid_request` (missing `channel`, unknown query parameter, or `limit` outside `1..100`), `404 channel_not_found`, `503 twitch_credentials_missing` (when `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` are unset in pipeline mode), `502 twitch_auth_failed` (Twitch rejected the app credentials), `503 upstream_unavailable` (rate limit exhausted), and `502 upstream_unavailable` (other Twitch or network errors). A YouTube channel gives only `404 channel_not_found` (no such channel, or it's gone) and `502 upstream_unavailable` (YouTube couldn't be reached or read, or is limiting requests).
 
 Example:
 
 ```json
 {
   "channel": {
+    "platform": "twitch",
     "broadcaster_id": "9100000001",
     "login": "user_001",
     "display_name": "user_001",
@@ -2004,6 +2013,8 @@ Example:
       "video_id": "9000000003",
       "title": "Synthetic stream 3",
       "created_at": "2026-10-13T18:00:00Z",
+      "created_at_estimated": false,
+      "was_live": true,
       "duration_s": 300.0,
       "thumbnail_url": null,
       "url": "https://www.twitch.tv/videos/9000000003",
@@ -2281,6 +2292,10 @@ Additive, no `schema_version` change: `CreateJobRequest.clip_count` and `JobOpti
 
 Minor and additive: two new endpoints (§ 9.13) and their response/request models, so older clients keep working and older servers simply fail `GET /storage` with `404`/`405` (the Settings page hides the Storage group). `Health.schema_version` stays `"1.2"`. Both API runners scan the same real folders when given the data and artifacts directories; the browser mock returns empty usage (no files) and the sample mode omits Storage. Source cleanup of Twitch segments relies on the existing on-demand segment fetch; YouTube's whole downloaded video is re-downloaded by re-analysis, not by an export. The render action deletes app-owned files under `artifacts/exports` and `artifacts/highlights`; copies in the configured output folder are never touched.
 
+### 10.10 YouTube channels
+
+No `schema_version` change. `GET /channels/vods` also takes YouTube channels (§ 9.7) and adds `ChannelInfo.platform`, `ChannelVod.created_at_estimated` and `ChannelVod.was_live`. Two things differ for older clients: `ChannelVod.created_at` can be `null`, only for a YouTube video, and a bare `@name`, which used to be read as a Twitch login, is now a YouTube handle (the name without `@` still is a Twitch login). Both runners and the browser mock support it.
+
 ## 11. Mock scenarios (#28)
 
 Fixed synthetic inputs let the frontend exercise every state against the mock backend. Unless its row says otherwise, a `done` scenario returns the first § 4.7 result (one candidate of each `source`) with `vod.video_id` set to the requested ID (§ 4.5), and its job has no warnings:
@@ -2300,11 +2315,15 @@ Mock channel scenarios for `GET /api/v1/channels/vods` (in `--jobs mock` mode, n
 
 | `channel` | Mock outcome |
 |---|---|
-| `user_001`, or any valid channel URL/login not listed below | `200` with 5 synthetic archive VODs (`9000000003`, `9000000001`, `9000000002`, `9000000006`, `9000000007`) reusing each scenario's `vod` metadata, with `9000000002` pre-marked `analyzed: true` and finished session jobs updating `analyzed` and `last_job_id` |
+| `user_001`, or any valid Twitch channel URL/login not listed below | `200` with 5 synthetic archive VODs (`9000000003`, `9000000001`, `9000000002`, `9000000006`, `9000000007`) reusing each scenario's `vod` metadata, with `9000000002` pre-marked `analyzed: true` and finished session jobs updating `analyzed` and `last_job_id` |
 | `empty_channel` | `200` with `vods: []`, `truncated: false` |
 | `unknown_channel` | `404 channel_not_found` |
 | `no_credentials` | `503 twitch_credentials_missing` |
 | `twitch_error` | `502 upstream_unavailable` |
+| `@mockvideos`, or any YouTube channel not listed below | `200` with the channel "Mock Videos" (`UCMockVideos000000000000`): 2 finished streams and 2 videos (`yt-MockStream2`, `yt-MockVideo02`, `yt-MockStream1`, `yt-MockVideo01`) with estimated dates |
+| `@empty_channel` | `200` with `vods: []`, `truncated: false` |
+| `@unknown_channel` | `404 channel_not_found` |
+| `@youtube_error` | `502 upstream_unavailable` |
 
 Each mock job should take a few seconds so `queued` and `running` are visible, and report `scorer.kind: "mock"`. The mock applies the normal `video_path` check (`422 invalid_video_path`), never reports `video_mismatch`, and always serves its own sample video. Exports are rendered for real (#32): the request validates exactly as in § 6, and a shared render worker cuts the requested interval from the job's `video_path`, or from the sample preview video when the job has none, with the export pipeline (exact interval, layout, captions if asked) and reports the § 6.3 stages. Highlights videos are rendered for real too (#72): a request validates exactly as in § 7, and the same worker joins the resolved segments from the job's `video_path`, or the sample preview video, with the highlights pipeline (exact cuts, the source's own framing at 1920×1080, fades, captions if asked) and reports the § 7.3 stages. So every scenario with candidates and available export can make a clip and a highlights video. The mock lists `configured_region` only when `AUTOCLIPPER_EXPORT_REGION` is set (§ 5); its examples above show a server with a region configured. A `stacked` export of the sample preview video without a `facecam_crop` finds no facecam, so it renders a center crop and reports `effective_layout` and `layout_note` (§ 6.2, #218), with `layout_note_kind` `no_facecam` and one `gameplay` part (#313), and a `screenshare` one renders `fit` the same way (#260), without `parts`; one with a `facecam_crop` renders it as asked. A mock job never reads or adds to the facecam memory, whatever its video (the sample stands in for every mock VOD, a mock VOD's ID may be a real one's, and its channel is made up), so its framing is the clip's own every time. The in-browser fixture mode does the same for every finished `stacked` and `screenshare` export without a `facecam_crop`. ZIP downloads (§ 7.6) work the same against the mock backend; the in-browser fixture mode has no files to zip, so its client answers `getArchiveStatus` with an `archive_backend_required` error that asks the user to connect the local backend.
 
