@@ -5,11 +5,13 @@ transport, a fake TwitchDownloaderCLI and a fake downloader), and the synthetic 
 covers the post-ingest stages end to end on real (generated) data.
 """
 
+import contextlib
 import json
 import logging
 import math
 import os
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,6 +37,7 @@ from autoclipper.features.activity import mark_missing_chat
 from autoclipper.features.audio import AUDIO_FEATURE_VERSION
 from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
+from autoclipper.ingest import vod as vod_module
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
 from autoclipper.ingest.chat import PINNED_TOOL_VERSION, CommandResult
 from autoclipper.ingest.chat_coverage import ChatCoverage
@@ -495,6 +498,102 @@ def test_missing_chat_warns_and_degrades_the_scorer(
     assert result.activity is not None
     assert result.activity.chat is None  # missing, not zeros
     assert result.activity.loudness is not None
+
+
+def test_a_full_drive_while_saving_the_details_is_insufficient_disk_space(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(vod_module, "_write_vod", full)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(chat_binary),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert caught.value.code == "insufficient_disk_space"
+    assert caught.value.message.startswith("Not enough disk space to save this video's details.")
+
+
+@contextlib.contextmanager
+def held_open(path: Path) -> Iterator[Callable[[], None]]:
+    """`path` open in "another program" that lets nobody else read it; yields its close."""
+    assert sys.platform == "win32"
+    import _winapi
+
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+    closed = False
+
+    def let_go() -> None:
+        nonlocal closed
+        if not closed:
+            closed = True
+            _winapi.CloseHandle(handle)
+
+    try:
+        yield let_go
+    finally:
+        let_go()
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
+@pytest.mark.parametrize("brief", [True, False], ids=["for-a-moment", "all-along"])
+def test_a_chat_file_another_program_has_open_does_not_stop_the_analysis(
+    tmp_path: Path,
+    chat_binary: Path,
+    audio_source: Path,
+    lexicon: Lexicon,
+    monkeypatch: pytest.MonkeyPatch,
+    brief: bool,
+) -> None:
+    data = tmp_path / "data"
+
+    def analyze() -> AnalysisResult:
+        return analyze_vod(
+            VIDEO_ID,
+            data_dir=data,
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(chat_binary, downloader=FakeDownloader(audio_source)),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    first = analyze()
+    with held_open(chat_path(data, VIDEO_ID)) as let_go:
+        real_read = Path.read_bytes
+        refusals: list[Path] = []
+
+        def read(self: Path) -> bytes:
+            try:
+                return real_read(self)
+            except PermissionError:
+                refusals.append(self)
+                if brief:  # let go as soon as a read was refused, so nothing depends on timing
+                    let_go()
+                raise
+
+        monkeypatch.setattr(Path, "read_bytes", read)
+        locked = analyze()
+
+    assert refusals
+    if brief:
+        assert locked.n_chat_messages == first.n_chat_messages
+        assert "chat_missing" not in warning_codes(locked)
+        return
+    (warning,) = [w for w in locked.warnings if w.code == "chat_missing"]
+    assert warning.reason == "download_failed"
+    assert locked.n_chat_messages is None
+    assert locked.candidates
+    # The chat isn't lost: the next analysis reads the same file.
+    assert read_catalog(data)[("chat", VIDEO_ID)].status == "ok"
+    assert analyze().n_chat_messages == first.n_chat_messages
 
 
 def test_missing_audio_warns_and_degrades_the_scorer(
@@ -1973,6 +2072,30 @@ def test_the_cli_exits_1_for_a_vod_that_is_not_a_past_broadcast(
 
     assert result.exit_code == ExitCode.USER_ERROR
     assert "vod_unsupported" in result.output
+
+
+def test_details_that_could_not_be_saved_are_not_called_unfetched(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def in_use(data_dir: Path, vod: object) -> None:
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr("autoclipper.ingest.vod._write_vod", in_use)
+
+    with pytest.raises(AnalyzeError) as excinfo:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(
+                chat_binary, downloader=FakeDownloader(None, AssertionError("must not download"))
+            ),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert excinfo.value.code == "upstream_unavailable"
+    assert excinfo.value.message.startswith("the video's details couldn't be saved")
 
 
 def test_the_cli_exits_2_when_the_metadata_keeps_failing(

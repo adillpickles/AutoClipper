@@ -210,7 +210,7 @@ Candidate generation rules (peaks, 20–45 s default length, a shortlist of the 
 
 | Column | Type | Notes |
 |---|---|---|
-| `object_type` | str | `vod_meta`, `clips`, `chat`, `audio`, `video` (a YouTube video's whole video, #376), … A YouTube video has no `clips` row: that step doesn't apply. Its `chat` row records the live chat replay (`ok`, or `unavailable` when the video has no chat replay; `tool` `yt-dlp@…`). Its `vod_meta` row is `failed` with an error starting `unsupported: ` while the video is still live or upcoming, so the next analysis asks YouTube again. |
+| `object_type` | str | `vod_meta`, `clips`, `chat`, `audio`, `video` (a YouTube video's whole video, #376), … A YouTube video has no `clips` row: that step doesn't apply. Its `chat` row records the live chat replay (`ok`, or `unavailable` when the video has no chat replay, asked about again once the row is over an hour old; `tool` `yt-dlp@…`). Its `vod_meta` row is `failed` with an error starting `unsupported: ` while the video is still live or upcoming, so the next analysis asks YouTube again. |
 | `object_key` | str | Usually `video_id` |
 | `status` | str | `ok`, `failed`, `unavailable` (e.g. VOD deleted or subscriber-only) |
 | `tool` | str | e.g. `helix`, `TwitchDownloaderCLI@1.56.6`, `yt-dlp@2026.11.23` (also a YouTube video's `vod_meta`), `local-file` |

@@ -293,13 +293,16 @@ def fetch_channel_clips(
                 len(records),
             )
         for record, fetched_at in records:
-            if record.require_str("broadcaster_id") != broadcaster_id:
+            owner = record.raw.get("broadcaster_id")
+            if isinstance(owner, str) and owner != broadcaster_id:
                 raise record.invalid("broadcaster_id", "is not the broadcaster queried")
-            clip_id = record.require_str("id", allow_empty=False)
-            listed.add(clip_id)
             video_id = record.require_str("video_id")
             if video_id not in wanted:
-                continue  # Another VOD's clip: not parsed, so its fields can't fail the fetch.
+                # Another VOD's clip: only counted, so its fields can't fail the fetch.
+                listed.add(str(record.raw.get("id")))
+                continue
+            clip_id = record.require_str("id", allow_empty=False)
+            listed.add(clip_id)
             if clip_id in found[video_id]:
                 duplicates[video_id] += 1
             else:

@@ -23,8 +23,8 @@ The same rules apply to every scorer, baselines included:
 6. **Viewer clips (product mode only):** a viewer-clip moment overlapping a discovered candidate
    turns it into ``both`` (kept even past the shortlist); other moments become ``viewer_clips``
    candidates, scored by the highest window score over their span and cut to the same length
-   rules around that window. Moments never merge into each other, and a moment outside the
-   scored windows is dropped with a warning.
+   rules around that window, starting no later than it does. Moments never merge into each
+   other, and a moment outside the scored windows is dropped with a warning.
    Independent-discovery evaluation passes no moments, so clips never influence discovery.
 
 Each candidate's ``top_signals`` are the feature columns (from `SIGNAL_COLUMNS`) whose maximum
@@ -293,7 +293,9 @@ def generate_candidates_with_trace(
             continue
         best = int(inside[np.argmax(raw[inside])])
         peak = (float(starts[best]), float(ends[best]))
-        start = max(moment.start_s, peak[0] - params.pre_s)
+        # From where the viewers' clips start, but never after the best window does: a clip that
+        # starts inside that window would cut the build-up.
+        start = min(peak[0], max(moment.start_s, peak[0] - params.pre_s))
         start, end = _bounds(start, moment.end_s, peak, (lo, hi), params)
         if snap_wav is not None and snap_params is not None:
             start, end = snap_interval_to_wav(

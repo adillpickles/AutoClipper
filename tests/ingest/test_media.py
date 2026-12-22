@@ -13,6 +13,7 @@ import logging
 import os
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -160,6 +161,7 @@ def probe_output(
     sample_rate_hz: int = 16_000,
     channels: int = 1,
     duration_s: float = 3.0,
+    start_s: float = 0.0,
     audio: bool = True,
 ) -> bytes:
     stream = {
@@ -171,7 +173,11 @@ def probe_output(
     }
     return json.dumps(
         {
-            "format": {"format_name": format_name, "duration": str(duration_s)},
+            "format": {
+                "format_name": format_name,
+                "duration": str(duration_s),
+                "start_time": str(start_s),
+            },
             "streams": [stream] if audio else [],
         }
     ).encode()
@@ -508,6 +514,32 @@ def test_download_without_readable_audio_is_deleted(data_dir: Path, runner: Fake
         download_audio(VIDEO_ID, data_dir=data_dir, downloader=FakeDownloader(), runner=runner)
 
     assert list(raw_audio_dir(data_dir).iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        CommandResult(-9),
+        CommandResult(0xC0000005),
+        CommandResult(255, stderr=b"Exiting normally, received signal 2."),
+        CommandResult(1, stderr=b"9000000001.download.mp4: Permission denied"),
+    ],
+    ids=["killed", "crashed", "stopped", "locked"],
+)
+def test_a_check_that_ended_early_keeps_the_download_for_the_next_run(
+    data_dir: Path, result: CommandResult
+) -> None:
+    downloader = FakeDownloader()
+
+    def ended_early(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return result
+
+    with pytest.raises(FFmpegExitError):
+        download_audio(VIDEO_ID, data_dir=data_dir, downloader=downloader, runner=ended_early)
+
+    # yt-dlp finds the finished file under this name and hands it back without downloading.
+    assert [path.name for path in raw_audio_dir(data_dir).iterdir()] == [f"{STEM}.mp4"]
 
 
 def test_download_whose_frames_fail_to_decode_is_deleted(data_dir: Path) -> None:
@@ -965,6 +997,22 @@ def test_failed_hls_download_leaves_no_open_files_while_its_error_is_kept(
     assert kept.value.video_id == VIDEO_ID
 
 
+def test_cleaning_up_a_failed_download_leaves_network_connections_alone(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    directory = raw_audio_dir(data_dir)
+    directory.mkdir(parents=True)
+    ours, theirs = socket.socketpair()
+    with ours, theirs, ours.makefile("rb") as reading, ours.makefile("rb", buffering=0) as raw:
+        assert isinstance(raw.name, int)  # a number for a name, as an open .part file may have
+
+        media_module._close_files_left_open(directory, STEM)  # pyright: ignore[reportPrivateUsage]
+
+        assert not reading.closed
+        assert not raw.closed
+    assert caplog.messages == []
+
+
 @pytest.mark.ffmpeg
 def test_exhausted_hls_fragment_retries_are_a_network_error(
     hls_server: HlsServer, data_dir: Path
@@ -1128,6 +1176,25 @@ def test_output_shorter_than_the_source_is_an_error_and_leaves_no_file(
         normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner)
 
     assert list(normalized_audio_path(data_dir, VIDEO_ID).parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("wav_s", [16_820.032, 16_700.0], ids=["whole", "cut-short"])
+def test_an_mp4_whose_clock_starts_late_is_as_long_as_its_audio(
+    source: Path, data_dir: Path, wav_s: float
+) -> None:
+    # What ffprobe says about a real 16,820 s Twitch VOD made of fragments.
+    source_probe = probe_output(
+        format_name="mov,mp4,m4a,3gp,3g2,mj2", duration_s=16_882.049, start_s=62.017
+    )
+    runner = FakeFFmpeg(probe_output(duration_s=wav_s), source_probe, played_s=wav_s)
+
+    if wav_s > 16_800:
+        assert normalize_audio(
+            source, VIDEO_ID, data_dir=data_dir, runner=runner
+        ).duration_s == pytest.approx(wav_s)
+    else:
+        with pytest.raises(FFmpegOutputError, match=r"says it lasts 16820\.032 s"):
+            normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner)
 
 
 def test_mpegts_is_checked_against_how_long_it_plays_not_its_timestamp_span(
@@ -1484,6 +1551,31 @@ def test_normalize_keeps_the_timeline_across_a_timestamp_gap(
     audio = normalize_audio(gap, VIDEO_ID, data_dir=data_dir)
 
     # Without filling the gap the WAV is 2 s long and the beep moves to 1.2 s.
+    assert audio.duration_s == pytest.approx(4.0, abs=0.05)
+    assert first_loud_sample_s(audio.path) == pytest.approx(3.2, abs=0.05)
+
+
+@pytest.mark.ffmpeg
+def test_normalize_accepts_a_fragmented_mp4_whose_clock_starts_late(
+    tmp_path: Path, data_dir: Path
+) -> None:
+    # Silence with a beep at 3.2 s, in fragments whose first timestamp is 62 s, as Twitch sends
+    # many VODs.
+    late = tmp_path / "late.mp4"
+    beep = "aevalsrc=if(between(t\\,3.2\\,3.4)\\,0.5*sin(2*PI*440*t)\\,0):s=48000:d=4"
+    command = ffmpeg_command(
+        *("-f", "lavfi", "-i", beep, "-c:a", "aac", "-output_ts_offset", "62"),
+        *("-movflags", "+empty_moov+default_base_moof+frag_discont+negative_cts_offsets"),
+        *("-frag_duration", "1000000"),
+        late,
+    )
+    run_command(command, timeout_s=GENERATE_TIMEOUT_S)
+    info = probe(late)
+    assert info.start_s == pytest.approx(62.0, abs=0.05)
+    assert info.duration_s == pytest.approx(66.0, abs=0.05)  # counted from 0
+
+    audio = normalize_audio(late, VIDEO_ID, data_dir=data_dir)
+
     assert audio.duration_s == pytest.approx(4.0, abs=0.05)
     assert first_loud_sample_s(audio.path) == pytest.approx(3.2, abs=0.05)
 
@@ -1888,6 +1980,33 @@ def test_a_segment_range_is_validated_before_anything_is_run(
             "not-a-vod", begin_s=0.0, end_s=10.0, output_dir=tmp_path, runner=tool
         )
     assert tool.commands == []
+
+
+def test_a_segment_of_a_youtube_video_is_refused(tmp_path: Path) -> None:
+    tool = FakeVideoTool(tmp_path / "vod.mp4")
+
+    with pytest.raises(InvalidVideoIdError, match="isn't a Twitch video ID"):
+        download_video_segment(
+            "yt-AbCdEfGhIjK", begin_s=0.0, end_s=10.0, output_dir=tmp_path / "out", runner=tool
+        )
+
+    assert tool.commands == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_video_tool_that_writes_no_file_is_a_tool_error(
+    tmp_path: Path, video_tool_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+
+    def writes_nothing(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return CommandResult(0)
+
+    with pytest.raises(DownloadToolError, match="exited successfully but wrote no file"):
+        download_video_segment(
+            VIDEO_ID, begin_s=0.0, end_s=10.0, output_dir=tmp_path / "out", runner=writes_nothing
+        )
 
 
 def test_a_missing_video_tool_explains_how_to_install_it(

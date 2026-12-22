@@ -51,6 +51,7 @@ import math
 import mmap
 import os
 import re
+import socket
 import threading
 import time
 import traceback
@@ -77,6 +78,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
     run_subprocess,
+    says_file_is_bad,
 )
 from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.chat import (
@@ -1080,7 +1082,8 @@ def _close_files_left_open(directory: Path, stem: str) -> None:
     The garbage collector's object list finds a stream wherever it is referenced. Outside
     Windows, yt-dlp opens the ``.part`` file with ``os.fdopen`` (``locked_file`` in
     yt_dlp/utils/_utils.py), so the stream's ``name`` is a file descriptor, not a path; such
-    streams are matched to the staging files by device and inode instead.
+    streams are matched to the staging files by device and inode instead. Network connections are
+    streams with a number for a name too, but not files: they are left to the garbage collector.
     """
     directory = directory.resolve()
     staging = {
@@ -1094,7 +1097,7 @@ def _close_files_left_open(directory: Path, stem: str) -> None:
             continue
         name = getattr(obj, "name", None)
         try:
-            if obj.closed:
+            if obj.closed or isinstance(getattr(obj, "raw", obj), socket.SocketIO):
                 continue
             if isinstance(name, str):
                 ours = Path(name).name.startswith(f"{stem}.") and (
@@ -1181,7 +1184,8 @@ def download_audio(
             `classify_download_error`.
         DownloadIntegrityError: The finished download was damaged; it has been deleted.
         AudioDownloadError: More than one complete download exists for the VOD.
-        FFmpegError: FFmpeg or FFprobe could not run (not installed, timed out).
+        FFmpegError: FFmpeg or FFprobe could not run (not installed, timed out, stopped). The
+            finished download is kept, and the next run checks it again.
     """
     key = video_path_key(video_id)
     audio_dir = raw_audio_dir(data_dir)
@@ -1223,6 +1227,8 @@ def download_audio(
         info = probe(media.path, runner=runner)
         problem = _download_problem(info, media.duration_s, runner)
     except (FFmpegExitError, FFmpegOutputError) as exc:
+        if not says_file_is_bad(exc):
+            raise  # the check didn't run to its end: the download is kept for the next run
         _delete_staging_files(audio_dir, stem)
         raise DownloadIntegrityError(video_id, f"FFmpeg can't read it: {exc}") from exc
     if problem is not None:
@@ -1383,6 +1389,8 @@ def download_video_segment(
         FFmpegError: FFprobe or FFmpeg could not run while verifying the segment.
     """
     validate_video_id(video_id)
+    if is_youtube_video_id(video_id):
+        raise InvalidVideoIdError(f"{video_id!r} isn't a Twitch video ID (digits)")
     if not (math.isfinite(begin_s) and math.isfinite(end_s) and 0.0 <= begin_s < end_s):
         raise ValueError(f"the segment range must be 0 <= begin < end, got {begin_s!r}-{end_s!r}")
     # TwitchDownloader's TimeSpans are whole seconds; the caller's margin (the fetch spans
@@ -1462,7 +1470,7 @@ def download_video_segment(
             cause = FFmpegExitError(command, result.returncode, result.stderr)
             stdout_text = result.stdout.decode("utf-8", errors="replace").strip()
             error = classify_video_download_error(cause, video_id, stdout=stdout_text)
-        staging.unlink(missing_ok=True)
+        _unlink_staging(staging)
         took_s = _monotonic() - started
         retry = (
             attempt <= len(delays)
@@ -1485,6 +1493,10 @@ def download_video_segment(
         if not retry:
             raise error from cause
 
+    if not staging.is_file():
+        raise DownloadToolError(
+            video_id, f"{TWITCHDOWNLOADER_TOOL_NAME} exited successfully but wrote no file"
+        )
     try:
         info = probe(staging, runner=runner)
         problem = _segment_problem(info, requested_s, runner)
@@ -1508,6 +1520,14 @@ def download_video_segment(
         final,
     )
     return VideoSegment(final, float(begin), begin + info.duration_s)
+
+
+def _unlink_staging(path: Path) -> None:
+    """Delete a failed try's file; one that stays (still open) mustn't hide why the try failed."""
+    try:
+        retry_windows_lock(lambda: path.unlink(missing_ok=True))
+    except OSError as exc:
+        log.warning("could not delete a failed download path=%s error=%s", path, exc)
 
 
 def _segment_problem(info: MediaInfo, requested_s: float, runner: Runner | None) -> str | None:
@@ -2036,9 +2056,12 @@ def _check_normalized(info: MediaInfo, source: MediaInfo, played_s: float) -> Me
     expected = [("plays for", played_s)]
     # MPEG-TS has no index: its container duration is only the first-to-last timestamp span,
     # which timestamp resets make meaningless. Other containers (MP4) store the duration, and a
-    # truncated file plays shorter than that.
+    # truncated file plays shorter than that. One made of fragments (many Twitch VODs) can start
+    # its clock at, say, 62 s and count its length from 0: then the audio is that much shorter.
     if "mpegts" not in source.format_name.split(","):
-        expected.append(("says it lasts", source.duration_s))
+        lengths = (source.duration_s, source.duration_s - source.start_s)
+        says_s = min(lengths, key=lambda length_s: abs(length_s - info.duration_s))
+        expected.append(("says it lasts", says_s))
     for how, expected_s in expected:
         if not _durations_agree(
             info.duration_s,

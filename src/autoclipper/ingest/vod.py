@@ -57,8 +57,8 @@ import pyarrow.parquet as pq
 from pydantic import SecretStr
 
 from autoclipper import tables
-from autoclipper.disk_space import InsufficientDiskSpaceError
-from autoclipper.ffmpeg import Runner, probe
+from autoclipper.disk_space import InsufficientDiskSpaceError, disk_filled_up, is_disk_full
+from autoclipper.ffmpeg import FFmpegError, Runner, probe, says_file_is_bad
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest import chat as chat_module
 from autoclipper.ingest.catalog import (
@@ -96,6 +96,7 @@ from autoclipper.ingest.youtube import (
     UNSUPPORTED_PREFIX,
     InfoFetcher,
     YouTubeLookupError,
+    YouTubeVideo,
     curve_recheck_due,
     download_youtube_video,
     fetch_youtube_video,
@@ -107,6 +108,7 @@ from autoclipper.ingest.youtube import (
 )
 from autoclipper.ingest.youtube_chat import (
     LiveChatFetcher,
+    chat_recheck_due,
     download_youtube_live_chat,
     probe_youtube_live_chat,
     remove_youtube_live_chat_files,
@@ -288,7 +290,8 @@ def ingest_vod(
 
     Raises:
         InvalidVideoIdError: `video_id` isn't a Twitch video ID.
-        InsufficientDiskSpaceError: A download's free-space check failed; no download started.
+        InsufficientDiskSpaceError: A download's free-space check failed and it didn't start, or
+            the drive was full when the video's details were saved.
         FileNotFoundError: `media_file` doesn't exist.
     """
     validate_video_id(video_id)
@@ -297,7 +300,7 @@ def ingest_vod(
         raise FileNotFoundError(f"media file not found: {media_file}")
     # A raw replay left by an interrupted run holds usernames: remove it before any early exit.
     raw_chat = raw_chat_path(data_dir, video_id)
-    raw_chat.unlink(missing_ok=True)
+    chat_module.remove_raw_chat(raw_chat)
     raw_live_chat = youtube_live_chat_raw_path(data_dir, video_id)
     remove_youtube_live_chat_files(raw_live_chat)
     catalog = read_catalog(data_dir)
@@ -319,11 +322,12 @@ def ingest_vod(
         entry = CatalogEntry(step, video_id, status, tool, version, tools.clock(), error)
         try:
             record(data_dir, entry)
-        except OSError:
+        except OSError as exc:
             # The video step runs last and often fails on a full drive, which can stop the
             # catalog write too (#377). The step's outcome still goes back in the report; the
             # next run doesn't see it, so it checks the file again or retries.
             if step != "video":
+                _raise_if_disk_full(exc, data_dir)
                 raise
             log.warning(
                 "ingest catalog not written step=video video_id=%s", video_id, exc_info=True
@@ -388,8 +392,13 @@ def ingest_vod(
         except Exception as exc:  # recorded, not fatal
             finish("vod_meta", "failed", "helix", _describe(exc), fire=False)
         else:
-            _write_vod(data_dir, vod)
-            finish("vod_meta", "ok", "helix", f"wrote {vods_path(data_dir)}", fire=False)
+            try:
+                _write_vod(data_dir, vod)
+            except OSError as exc:
+                finish("vod_meta", "failed", "helix", _not_saved(exc, data_dir), fire=False)
+                vod = None
+            else:
+                finish("vod_meta", "ok", "helix", f"wrote {vods_path(data_dir)}", fire=False)
 
     if after_vod_meta is not None:
         # The one point where the resolved VOD is known before anything is downloaded.
@@ -457,6 +466,19 @@ def ingest_vod(
         if saved is not None and saved.partly_missing:
             _log_partly_missing(video_id, saved, "saved by an older stage; downloading it again")
             redo_from, chat_entry = saved, None
+    # YouTube had no chat replay for this video a while ago; it may have one by now. The saved
+    # answer stands unless YouTube gives a new one.
+    no_chat_before: CatalogEntry | None = None
+    if (
+        youtube
+        and chat_entry is not None
+        and chat_entry.status == "unavailable"
+        and not vod_gone
+        and chat_recheck_due(
+            data_dir, video_id, answered_at=chat_entry.created_at, now=tools.clock()
+        )
+    ):
+        no_chat_before, chat_entry = chat_entry, None
     tool = (
         _ytdlp_tool() if youtube else f"{chat_module.TOOL_NAME}@{chat_module.PINNED_TOOL_VERSION}"
     )
@@ -474,7 +496,11 @@ def ingest_vod(
                 video_id, raw_live_chat, fetcher=tools.youtube_live_chat
             )
         except Exception as exc:  # recorded, not fatal
-            finish("chat", "failed", tool, _describe(exc))
+            if no_chat_before is not None:
+                log.warning("youtube chat recheck failed video_id=%s error=%s", video_id, exc)
+                skip("chat", no_chat_before)
+            else:
+                finish("chat", "failed", tool, _describe(exc))
         else:
             if has_replay:
                 finish("chat", "failed", tool, tools.missing_salt)
@@ -500,7 +526,7 @@ def ingest_vod(
             finally:
                 # The raw replay holds usernames: never leave it behind, not after a failure
                 # and not after an interrupt (Ctrl+C) either.
-                raw_chat.unlink(missing_ok=True)
+                chat_module.remove_raw_chat(raw_chat)
 
         def download() -> chat_module.ChatReplay | None:
             if youtube:
@@ -512,6 +538,7 @@ def ingest_vod(
                 )
             return download_twitch()
 
+        replay: chat_module.ChatReplay | None = None
         try:
             replay = download()
             if replay is None:
@@ -555,7 +582,14 @@ def ingest_vod(
             # A precondition failure, not a missing input: fail the run before downloading.
             raise
         except Exception as exc:  # recorded, not fatal
-            if redo_from is None:
+            if (
+                no_chat_before is not None
+                and replay is None
+                and not isinstance(exc, chat_module.ChatDownloadError)  # a replay it can't read
+            ):
+                log.warning("youtube chat recheck failed video_id=%s error=%s", video_id, exc)
+                skip("chat", no_chat_before)
+            elif redo_from is None:
                 finish("chat", "failed", tool, _describe(exc))
             else:  # the saved replay is still the best chat there is; never redo it again
                 why = (
@@ -603,10 +637,15 @@ def ingest_vod(
                     probe(wav, runner=tools.runner).duration_s, vod.duration_s, media_file or wav
                 )
             except Exception as exc:  # the wrong length, or unreadable: recorded, not fatal
-                if not aliases_wav:
-                    _unlink_quietly(wav)
-                _unlink_quietly(source_file)
-                finish("audio", "failed", LOCAL_FILE_TOOL, _describe(exc))
+                if isinstance(exc, FFmpegError) and not says_file_is_bad(exc):
+                    # The check didn't run, so it says nothing about the audio: keep it.
+                    log.warning("cached audio not checked video_id=%s error=%s", video_id, exc)
+                    skip("audio", audio_entry)
+                else:
+                    if not aliases_wav:
+                        _unlink_quietly(wav)
+                    _unlink_quietly(source_file)
+                    finish("audio", "failed", LOCAL_FILE_TOOL, _describe(exc))
             else:
                 skip("audio", audio_entry)
         else:
@@ -746,17 +785,39 @@ def _recheck_youtube_curve(
     """
     try:
         video = fetch_youtube_video(video_id, fetch_info=tools.youtube_info, clock=tools.clock)
+        vod, meta = _save_youtube_details(data_dir, video)
     except Exception as exc:  # the saved details are still good
         log.warning("youtube curve recheck failed video_id=%s error=%s", video_id, exc)
         return None
-    vod = to_vod(video)
-    _write_vod(data_dir, vod)
-    write_broadcaster(data_dir, to_broadcaster(video))
-    meta = write_youtube_meta(data_dir, video)
     curve = "still no Most replayed curve" if video.heatmap is None else "a Most replayed curve"
     log.info("youtube curve recheck video_id=%s found=%s", video_id, video.heatmap is not None)
     finish("vod_meta", "ok", _ytdlp_tool(), f"read again: {meta} ({curve})", fire=False)
     return vod
+
+
+def _save_youtube_details(data_dir: Path, video: YouTubeVideo) -> tuple[Vod, Path]:
+    """Save a video's ``vods`` and channel rows and its details file; the row and the file."""
+    vod = to_vod(video)
+    _write_vod(data_dir, vod)
+    write_broadcaster(data_dir, to_broadcaster(video))
+    return vod, write_youtube_meta(data_dir, video)
+
+
+def _raise_if_disk_full(exc: OSError, data_dir: Path) -> None:
+    """Raise the app's disk-space error when `exc`, from saving a small file, is a full drive."""
+    if is_disk_full(exc):
+        raise disk_filled_up(data_dir, 0, what="save this video's details") from exc
+
+
+def _not_saved(exc: OSError, data_dir: Path) -> str:
+    """The metadata step's error when the details arrived but couldn't be written.
+
+    Raises:
+        InsufficientDiskSpaceError: The drive is full.
+    """
+    _raise_if_disk_full(exc, data_dir)
+    log.warning("video details not saved", exc_info=exc)
+    return DETAILS_NOT_SAVED
 
 
 def _youtube_meta(
@@ -786,10 +847,11 @@ def _youtube_meta(
     except Exception as exc:  # recorded, not fatal
         finish("vod_meta", "failed", tool, _describe(exc), fire=False)
         return None
-    vod = to_vod(video)
-    _write_vod(data_dir, vod)
-    write_broadcaster(data_dir, to_broadcaster(video))
-    meta = write_youtube_meta(data_dir, video)
+    try:
+        vod, meta = _save_youtube_details(data_dir, video)
+    except OSError as exc:
+        finish("vod_meta", "failed", tool, _not_saved(exc, data_dir), fire=False)
+        return None
     curve = "no Most replayed curve" if video.heatmap is None else "a Most replayed curve"
     finish("vod_meta", "ok", tool, f"wrote {vods_path(data_dir)} and {meta} ({curve})", fire=False)
     return vod
@@ -802,6 +864,12 @@ LOCAL_FILE_TOOL: Final = "local-file"
 
 _NO_YOUTUBE_CHAT: Final = "YouTube has no chat replay for this video"
 """The chat step's detail when a YouTube video has no live chat replay to read."""
+
+DETAILS_NOT_SAVED: Final = (
+    "the video's details couldn't be saved: another program may have the file open, or the "
+    "data folder can't be written to"
+)
+"""The ``vod_meta`` error when the details arrived but couldn't be written."""
 
 # Bytes hashed from the start, middle and end of a local media file to detect in-place edits
 # without reading multi-gigabyte VODs in full on every cached re-run.

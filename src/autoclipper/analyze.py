@@ -71,6 +71,7 @@ How long each stage took is logged. The result JSON is written atomically to
 highlights`` (#71) and the frontend fixtures read it.
 """
 
+import io
 import json
 import logging
 import math
@@ -117,12 +118,13 @@ from autoclipper.features.speech import (
 )
 from autoclipper.features.transcript_cache import TranscriptCache
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
-from autoclipper.fsutil import replace_with_retry
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
 from autoclipper.ingest.chat_coverage import binned_chat_coverage, lost_chat_message
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id, video_path_key
 from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
+    DETAILS_NOT_SAVED,
     IngestTools,
     StepResult,
     chat_path,
@@ -600,7 +602,17 @@ def analyze_vod(
     # --- Warnings: which inputs arrived (§ 3.5, published before the classification can raise,
     # so a job that fails on a fresh or a cached catalog carries what was already found) --------
     chat_entry = catalog.get(("chat", video_id))
-    chat_ok = chat_entry is not None and chat_entry.status == "ok"
+    messages: pl.DataFrame | None = None
+    if chat_entry is not None and chat_entry.status == "ok":
+        try:
+            messages = _read_chat(chat_path(data_dir, video_id))
+        except OSError as exc:
+            # Another program still has the file open. This run goes on as if the chat hadn't
+            # arrived; the file and its catalog row stay, so the next one reads it.
+            log.warning("saved chat not readable video_id=%s error=%s", video_id, exc)
+            chat_entry = replace(chat_entry, status="failed", error="the saved chat is in use")
+            catalog[("chat", video_id)] = chat_entry
+    chat_ok = messages is not None
     if not chat_ok:
         if not youtube:
             add_warning("chat_missing", *_missing_reason("chat", chat_entry))
@@ -740,8 +752,7 @@ def analyze_vod(
     chat_features: pl.DataFrame | None = None
     # Stretches the replay lost (#240): no chat reading there for the Chat grade (#303).
     chat_gaps: tuple[tuple[float, float], ...] = ()
-    if chat_ok:
-        messages = pl.read_parquet(chat_path(data_dir, video_id))
+    if messages is not None:
         n_chat_messages = messages.height
         chat_messages = messages
         chat_features = _timed(
@@ -1166,6 +1177,16 @@ def _channel_names(display_name: str, broadcaster: Broadcaster | None) -> tuple[
     return tuple(dict.fromkeys(name for name in names if name))
 
 
+def _read_chat(path: Path) -> pl.DataFrame:
+    """The saved chat table, waiting out a program that briefly has the file open (Windows).
+
+    Raises:
+        OSError: The file still can't be opened, or isn't there.
+    """
+    data = retry_windows_lock(path.read_bytes)
+    return pl.read_parquet(io.BytesIO(data))
+
+
 def _require_vod_meta(catalog: dict[tuple[str, str], CatalogEntry], video_id: str) -> None:
     """Classify an unresolved `vod_meta` catalog entry per api-contract.md § 3.5."""
     meta = catalog.get(("vod_meta", video_id))
@@ -1181,6 +1202,8 @@ def _require_vod_meta(catalog: dict[tuple[str, str], CatalogEntry], video_id: st
     if youtube and meta is not None and meta.status == "failed" and meta.error:
         raise AnalyzeError("upstream_unavailable", meta.error)
     if meta is None or meta.status != "ok":
+        if meta is not None and meta.error == DETAILS_NOT_SAVED:
+            raise AnalyzeError("upstream_unavailable", DETAILS_NOT_SAVED)
         detail = "no details" if meta is None else (meta.error or "no details")
         raise AnalyzeError(
             "upstream_unavailable", f"the VOD's metadata couldn't be fetched: {detail}"

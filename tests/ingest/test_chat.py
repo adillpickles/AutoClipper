@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from autoclipper import fsutil
 from autoclipper.disk_space import InsufficientDiskSpaceError
 from autoclipper.ingest import chat as chat_module
 from autoclipper.ingest.chat import (
@@ -767,6 +768,59 @@ def test_download_keeps_the_raw_file_when_parsing_fails(fake_binary: Path, raw_p
     assert raw_path.is_file()
     assert str(raw_path) in excinfo.value.__notes__[0]
     _assert_clean_error(excinfo.value)
+
+
+def test_an_old_raw_file_never_passes_for_a_new_download(fake_binary: Path, raw_path: Path) -> None:
+    raw_path.parent.mkdir(parents=True)
+    raw_path.write_bytes(_dump(_fixture()))
+
+    with pytest.raises(ChatDownloadError, match="wrote no file"):
+        download_chat(
+            VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=FakeRunner(payload=None)
+        )
+
+    assert not raw_path.exists()
+
+
+def test_a_scanner_reading_the_raw_file_costs_no_chat(
+    fake_binary: Path,
+    raw_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An antivirus scanner opens the new raw file: reading it waits a moment, and a file that
+    can't be deleted yet is logged, not a failed chat download."""
+    monkeypatch.setattr(fsutil, "_RETRIES_LOCKS", True)  # the Windows behaviour, everywhere
+    monkeypatch.setattr(fsutil.time, "sleep", lambda _s: None)
+    locked = PermissionError(13, "The process cannot access the file")
+    real_read, real_unlink = Path.read_bytes, Path.unlink
+    refused: list[Path] = []
+
+    def read_refused_once(self: Path) -> bytes:
+        if self == raw_path and not refused:
+            refused.append(self)
+            raise locked
+        return real_read(self)
+
+    def unlink_refused(self: Path, missing_ok: bool = False) -> None:
+        if self == raw_path and self.exists():
+            raise locked
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "read_bytes", read_refused_once)
+    monkeypatch.setattr(Path, "unlink", unlink_refused)
+
+    replay = download_chat(
+        VIDEO_ID,
+        raw_path,
+        salt=SALT,
+        binary=fake_binary,
+        runner=FakeRunner(payload=_dump(_fixture())),
+    )
+
+    assert replay.messages
+    assert refused
+    assert any("raw chat file not deleted" in message for message in caplog.messages)
 
 
 def test_download_reports_a_tool_that_cannot_start(fake_binary: Path, raw_path: Path) -> None:

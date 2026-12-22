@@ -99,7 +99,12 @@ def test_a_rate_limited_run_is_recorded_as_failed_so_the_next_run_asks_again(
     ingest_vod(
         VIDEO_ID,
         data_dir=tmp_path,
-        tools=IngestTools(downloader=download, clock=lambda: NOW, youtube_info=refuse),
+        tools=IngestTools(
+            downloader=download,
+            clock=lambda: NOW,
+            youtube_info=refuse,
+            youtube_live_chat=lambda *_: False,
+        ),
     )
 
     catalog = read_catalog(tmp_path)
