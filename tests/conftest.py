@@ -1,8 +1,8 @@
 """Shared pytest hooks and fixtures.
 
 Every test runs isolated from the developer's settings, data and logging setup
-(`_isolate_from_local_setup`), and `live` tests run only when `-m` names them
-(`pytest_configure`).
+(`_isolate_from_local_setup`) and from the internet (`_no_internet`), and `live` tests run only
+when `-m` names them (`pytest_configure`).
 
 FFmpeg-dependent tests (docs/development/testing.md § FFmpeg tests): a test that runs the real
 ffmpeg/ffprobe binaries carries the `ffmpeg` marker, either explicitly or because it uses the
@@ -12,6 +12,7 @@ it errors in CI, so a CI runner without FFmpeg can't pass by skipping them.
 
 import os
 import re
+import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -81,6 +82,29 @@ SETTINGS_ENV_VARS = frozenset(
     for field in Settings.model_fields.values()
     if isinstance(field.validation_alias, str)
 )
+
+
+_LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1", "0.0.0.0", "testserver"})
+
+
+@pytest.fixture(autouse=True)
+def _no_internet(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every internet address unknown, except in `live` tests.
+
+    A test that forgets a stand-in then behaves the same everywhere, instead of depending on the
+    connection and on how the real service answers that day.
+    """
+    if request.node.get_closest_marker("live") is not None:
+        return
+    lookup = socket.getaddrinfo
+
+    def local_only(host: bytes | str | None, *args: object, **kwargs: object) -> object:
+        name = host.decode() if isinstance(host, bytes) else host
+        if name is None or name in _LOCAL_HOSTS:
+            return lookup(host, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+        raise socket.gaierror(socket.EAI_NONAME, f"tests don't use the internet ({name})")
+
+    monkeypatch.setattr(socket, "getaddrinfo", local_only)
 
 
 @pytest.fixture(autouse=True)

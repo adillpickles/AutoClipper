@@ -2308,7 +2308,11 @@ def test_a_youtube_video_download_refusal_is_unavailable(
         raise VodUnavailableError(YOUTUBE_ID, "gone")
 
     monkeypatch.setattr(vod_module, "download_youtube_video", refuse)
-    ingest = IngestTools(clock=lambda: NOW, youtube_info=lambda _: youtube_info())
+    ingest = IngestTools(
+        clock=lambda: NOW,
+        youtube_info=lambda _: youtube_info(),
+        youtube_live_chat=lambda *_: False,
+    )
 
     report = ingest_vod(YOUTUBE_ID, data_dir=data, tools=ingest)
 
@@ -2344,7 +2348,9 @@ def test_a_failed_youtube_curve_recheck_keeps_saved_metadata(
 
     monkeypatch.setattr(vod_module, "prepare_vod_audio", offline_prepare)
     later = NOW + timedelta(hours=2)
-    ingest = IngestTools(clock=lambda: later, youtube_info=failing_fetch)
+    ingest = IngestTools(
+        clock=lambda: later, youtube_info=failing_fetch, youtube_live_chat=lambda *_: False
+    )
 
     with caplog.at_level("WARNING", logger="autoclipper.ingest.vod"):
         report = ingest_vod(YOUTUBE_ID, data_dir=data, tools=ingest)
