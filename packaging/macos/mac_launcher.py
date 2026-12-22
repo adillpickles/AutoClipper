@@ -438,6 +438,11 @@ def backend_command(paths: Paths, api_port: int, instance_id: str, *, mock: bool
     ]
 
 
+def web_command(paths: Paths) -> list[str]:
+    """Start the web app, from its own folder."""
+    return [str(paths.resources / "node" / "node"), "server.js"]
+
+
 def web_environment(
     environ: Mapping[str, str], web_port: int, api_origin: str, instance_id: str
 ) -> dict[str, str]:
@@ -682,6 +687,8 @@ class ChildProcess:
         self._signal(force=True)
         self._process.wait()
         self._reader.join(2)
+        if self._process.stdout is not None and not self._reader.is_alive():
+            self._process.stdout.close()
 
     def _signal(self, *, force: bool) -> None:
         if sys.platform == "win32":  # For the tests: AutoClipper.app only runs on a Mac.
@@ -998,7 +1005,7 @@ class Launcher:
             log=api_log,
         )
         web = self._spawn(
-            [str(self._paths.resources / "node" / "node"), "server.js"],
+            web_command(self._paths),
             cwd=self._paths.app / "web",
             env=web_environment(os.environ, web_port, api_origin, instance_id),
             log=web_log,
