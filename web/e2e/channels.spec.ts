@@ -90,9 +90,9 @@ test("tracks a YouTube channel next to a Twitch one and processes a video", asyn
   await expect(channels.tiles.first()).toContainText(/ago · Live stream/);
   await expect(page.getByRole("switch")).toHaveCount(0);
 
-  await page
-    .getByRole("button", { name: /^Process / })
+  await channels.tiles
     .first()
+    .getByRole("button", { name: /^Process / })
     .click();
   await expect(
     channels.tiles.first().getByRole("link").first(),
