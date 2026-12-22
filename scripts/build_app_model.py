@@ -207,8 +207,9 @@ or 0% of its chatters. The data is private.
 ## How it did
 
 Scored once, on {population["vods"]} VODs from {population["streamers"]} streamers drawn at random
-and never used before. The first four columns are top-clip recall@10 (how many of a VOD's 5 most-viewed
-clips the top 10 found) with all, 20%, 5% and none of the chatters. Each streamer counts once.
+and never used before. The first four columns are top-clip recall@10 (how many of a
+VOD's 5 most-viewed clips the top 10 found) with all, 20%, 5% and none of the chatters. Each
+streamer counts once.
 
 | Ranking | Full chat | 20% | 5% | None | Strict recall@10 | NDCG@10 |
 |---|---:|---:|---:|---:|---:|---:|
