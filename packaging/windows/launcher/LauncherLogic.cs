@@ -1197,6 +1197,9 @@ namespace AutoClipper.Launcher
 
         public const string AppWindowPlacementFileName = "placement.txt";
 
+        /// <summary>In the app window's folder until its window has shown the app once.</summary>
+        public const string NeverOpenedFileName = "never-opened";
+
         /// <summary>
         /// Whether to try AutoClipper's own WebView2 window first. <c>AUTOCLIPPER_WINDOW=browser</c>
         /// keeps the app-mode browser window; <c>--browser</c> only picks that fallback browser.
@@ -1207,17 +1210,23 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Once, before the first WebView2 launch: copy the browser window's saved page data
+        /// Until the app window has shown the app once: copy the browser window's saved page data
         /// (<c>Default\Local Storage</c>: trims, exports, layout) into the WebView2 profile
-        /// (<c>EBWebView\Default\Local Storage</c>), so switching windows keeps it. Does nothing
-        /// when the WebView2 profile already exists or there is nothing to copy. The copy goes to
-        /// a temporary folder first, so a half-finished copy is never used.
+        /// (<c>EBWebView\Default\Local Storage</c>), so switching windows keeps it. A WebView2
+        /// that failed to start leaves an empty profile behind and the browser is used instead, so
+        /// a profile alone doesn't count as opened (<see cref="AppWindowOpened"/>). The copy goes
+        /// to a temporary folder first, so a half-finished copy is never used.
         /// </summary>
         public static bool CopyBrowserStorageOnce(string browserProfileDir, string appWindowDir)
         {
             string source = Path.Combine(browserProfileDir, "Default", "Local Storage");
             string webViewProfile = Path.Combine(appWindowDir, "EBWebView");
-            if (Directory.Exists(webViewProfile) || !Directory.Exists(source))
+            string neverOpened = Path.Combine(appWindowDir, NeverOpenedFileName);
+            if (Directory.Exists(appWindowDir) && !Directory.Exists(webViewProfile))
+            {
+                File.WriteAllText(neverOpened, string.Empty);
+            }
+            if ((Directory.Exists(webViewProfile) && !File.Exists(neverOpened)) || !Directory.Exists(source))
             {
                 return false;
             }
@@ -1227,6 +1236,7 @@ namespace AutoClipper.Launcher
             {
                 string stagingStorage = Path.Combine(staging, "Default", "Local Storage");
                 CopyDirectory(source, stagingStorage);
+                SetupLogic.DeleteFolder(webViewProfile);
                 Directory.Move(staging, webViewProfile);
                 return Directory.Exists(Path.Combine(targetParent, "Local Storage"));
             }
@@ -1237,6 +1247,12 @@ namespace AutoClipper.Launcher
                     try { Directory.Delete(staging, true); } catch { }
                 }
             }
+        }
+
+        /// <summary>The app window showed the app: from now on its own page data counts.</summary>
+        public static void AppWindowOpened(string appWindowDir)
+        {
+            SetupLogic.RetryLocked(delegate { File.Delete(Path.Combine(appWindowDir, NeverOpenedFileName)); });
         }
 
         private static void CopyDirectory(string source, string target)

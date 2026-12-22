@@ -196,11 +196,25 @@ def test_missing_faster_whisper_is_a_captioning_error(
 def test_captions_available_reflects_faster_whisper_and_ffmpeg_subtitles(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The answer is kept for the process, so the real one comes back after the test.
+    monkeypatch.setattr(
+        captions,
+        "_faster_whisper_loads",
+        captions._faster_whisper_loads.__wrapped__,  # pyright: ignore[reportPrivateUsage]
+    )
     monkeypatch.setattr(captions.importlib.util, "find_spec", lambda name: None)
     monkeypatch.setattr(captions, "ffmpeg_supports_subtitles", lambda: True)
     assert captions.captions_available() is False
 
     monkeypatch.setattr(captions.importlib.util, "find_spec", lambda name: object())
+
+    def blocked(name: str) -> object:
+        raise PermissionError(f"[WinError 5] Access is denied: {name}")
+
+    monkeypatch.setattr(captions.importlib, "import_module", blocked)
+    assert captions.captions_available() is False
+
+    monkeypatch.setattr(captions.importlib, "import_module", lambda name: object())
     monkeypatch.setattr(captions, "ffmpeg_supports_subtitles", lambda: False)
     assert captions.captions_available() is False
 

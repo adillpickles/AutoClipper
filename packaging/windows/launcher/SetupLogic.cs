@@ -57,9 +57,11 @@ namespace AutoClipper.Launcher
         public const int StepRetryDelayMs = 5000;
         /// <summary>
         /// uv needs about a minute and a half to give up on a network that never answers. After
-        /// this long without a single byte, a second run would only double the wait.
+        /// this long with less than <see cref="AnsweredBytes"/> downloaded, a second run would
+        /// only double the wait.
         /// </summary>
         public const int SilentNetworkMs = 60000;
+        public const long AnsweredBytes = 1024 * 1024;
         /// <summary>How much of a long error <b>Copy details</b> keeps: the end says what failed.</summary>
         public const int MaxErrorLength = 4000;
 
@@ -133,6 +135,16 @@ namespace AutoClipper.Launcher
         }
 
         // --- What went wrong ---------------------------------------------------------------------
+
+        /// <summary>
+        /// Whether a uv run that failed is tried once more: always when a file was held, and after
+        /// a dropped connection unless the network never answered.
+        /// </summary>
+        public static bool WorthAnotherRun(SetupFailure failure, long elapsedMs, long mostBytes)
+        {
+            return failure == SetupFailure.Locked
+                || (failure == SetupFailure.Network && (elapsedMs <= SilentNetworkMs || mostBytes >= AnsweredBytes));
+        }
 
         /// <summary>An exception's text with its Windows error number, the way uv prints it.</summary>
         public static string DescribeError(Exception ex)

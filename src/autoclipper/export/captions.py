@@ -1181,9 +1181,22 @@ def ffmpeg_supports_subtitles() -> bool:
     return re.search(r"^\s*[A-Z.]{2,}\s+subtitles\s+", stdout, re.MULTILINE) is not None
 
 
+@functools.cache
+def _faster_whisper_loads() -> bool:
+    """Whether ``faster-whisper`` is installed and its native files load on this PC."""
+    if importlib.util.find_spec("faster_whisper") is None:
+        return False
+    try:
+        importlib.import_module("faster_whisper")
+    except (ImportError, OSError) as exc:  # antivirus can block a file that is installed
+        log.warning("captions are off: faster-whisper doesn't load: %s", exc)
+        return False
+    return True
+
+
 def captions_available() -> bool:
     """Whether burned-in captions can run (``faster-whisper`` and FFmpeg ``subtitles`` filter)."""
-    return importlib.util.find_spec("faster_whisper") is not None and ffmpeg_supports_subtitles()
+    return _faster_whisper_loads() and ffmpeg_supports_subtitles()
 
 
 def export_clip_with_captions(

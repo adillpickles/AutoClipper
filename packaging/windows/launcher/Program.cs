@@ -1250,14 +1250,14 @@ namespace AutoClipper.Launcher
             Stopwatch watch = Stopwatch.StartNew();
             for (int attempt = 1; ; attempt++)
             {
+                long mostBytes;
                 int exitCode = RunUv(uvExe, arguments, workingDir, extraEnv, watchDir, baselineBytes,
-                    setupLog, childJob, progress, stepStartBytes, stepEndBytes, out errorTail);
+                    setupLog, childJob, progress, stepStartBytes, stepEndBytes, out errorTail, out mostBytes);
                 ThrowIfCancelled();
                 SetupFailure failure = SetupLogic.ClassifyFailure(errorTail);
                 if (exitCode == 0
                     || attempt == 2
-                    || (failure != SetupFailure.Network && failure != SetupFailure.Locked)
-                    || (watch.ElapsedMilliseconds > SetupLogic.SilentNetworkMs && MeasureDirectoryBytes(watchDir) <= baselineBytes))
+                    || !SetupLogic.WorthAnotherRun(failure, watch.ElapsedMilliseconds, mostBytes))
                 {
                     return exitCode;
                 }
@@ -1283,8 +1283,11 @@ namespace AutoClipper.Launcher
             DownloadProgress progress,
             long stepStartBytes,
             long stepEndBytes,
-            out string errorTail)
+            out string errorTail,
+            out long mostBytes)
         {
+            // The most it held at any time: uv deletes a half-finished download when it fails.
+            mostBytes = 0;
             List<string> tail = new List<string>();
             object stateLock = new object();
             bool downloadsDone = false;
@@ -1334,6 +1337,7 @@ namespace AutoClipper.Launcher
                         break;
                     }
                     long grown = MeasureDirectoryBytes(watchDir) - baselineBytes;
+                    mostBytes = Math.Max(mostBytes, grown);
                     lock (stateLock)
                     {
                         if (!downloadsDone)

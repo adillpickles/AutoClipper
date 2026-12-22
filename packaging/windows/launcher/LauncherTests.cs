@@ -60,6 +60,7 @@ namespace AutoClipper.Launcher
             Run("App window title falls back to AutoClipper", TestAppWindowTitle);
             Run("App window placement round-trips and stays on a screen", TestAppWindowPlacement);
             Run("Browser page data is copied into the app window once", TestCopyBrowserStorageOnce);
+            Run("A failed uv run is tried again unless the network never answered", TestWorthAnotherRun);
             Run("App window thread is per-monitor DPI aware and the launcher's windows aren't", TestAppWindowDpiScope);
             Run("DevTools stay off unless AUTOCLIPPER_WINDOW=devtools", TestDevToolsAllowed);
 
@@ -929,7 +930,18 @@ namespace AutoClipper.Launcher
             Assert(!AppWindowLogic.DevToolsAllowed("browser"), "browser setting: no DevTools");
             Assert(AppWindowLogic.DevToolsAllowed("devtools"), "devtools turns them on");
             Assert(AppWindowLogic.DevToolsAllowed(" DevTools "), "case and spaces don't matter");
-            Assert(AppWindowLogic.LoadTimeoutMs == 30000, "the window waits 30 s before falling back");
+            Assert(AppWindowLogic.LoadTimeoutMs == 75000, "the window gives a slow WebView2 75 s, less than the ticket's 90 s");
+        }
+
+        private static void TestWorthAnotherRun()
+        {
+            const long Quick = 2000, Slow = SetupLogic.SilentNetworkMs + 30000, Megabytes = 9800000;
+            Assert(SetupLogic.WorthAnotherRun(SetupFailure.Network, Quick, 0), "dropped at once");
+            Assert(SetupLogic.WorthAnotherRun(SetupFailure.Network, Slow, Megabytes), "dropped near the end");
+            // uv leaves a 1-byte .gitignore even when nothing answers.
+            Assert(!SetupLogic.WorthAnotherRun(SetupFailure.Network, Slow, 1), "never answered");
+            Assert(SetupLogic.WorthAnotherRun(SetupFailure.Locked, Slow, 0), "a held file after a slow install");
+            Assert(!SetupLogic.WorthAnotherRun(SetupFailure.Other, Quick, Megabytes), "anything else");
         }
 
         private static void TestCopyBrowserStorageOnce()
@@ -959,8 +971,24 @@ namespace AutoClipper.Launcher
 
                 // Once the app window has its own profile, later launches never overwrite it.
                 File.WriteAllText(Path.Combine(storage, "000003.log"), "older browser data");
+                LauncherLogic.AppWindowOpened(window);
                 Assert(!LauncherLogic.CopyBrowserStorageOnce(profile, window), "copies only once");
                 Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "trims", "app window data kept");
+
+                // A WebView2 that never showed the app leaves its profile behind, and the user
+                // works in the browser window: the next launch still brings that data over.
+                Directory.Delete(window, true);
+                Directory.CreateDirectory(window);
+                LauncherLogic.CopyBrowserStorageOnce(profile + "-missing", window);
+                Directory.CreateDirectory(Path.Combine(window, "EBWebView", "Default"));
+                Assert(LauncherLogic.CopyBrowserStorageOnce(profile, window), "copied after a failed first try");
+                Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "older browser data", "the browser's data");
+
+                // A window from before the note existed has opened: its data stays.
+                LauncherLogic.AppWindowOpened(window);
+                File.WriteAllText(Path.Combine(copied, "000003.log"), "window data");
+                Assert(!LauncherLogic.CopyBrowserStorageOnce(profile, window), "no note: never copied over");
+                Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "window data", "window data kept");
             }
             finally
             {

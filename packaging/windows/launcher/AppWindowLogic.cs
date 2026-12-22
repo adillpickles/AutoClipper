@@ -33,8 +33,12 @@ namespace AutoClipper.Launcher
         /// <summary>The smallest window the app's layout still works in, in 96-DPI pixels.</summary>
         public static readonly Size MinimumSize = new Size(760, 520);
 
-        /// <summary>How long WebView2 gets to show the app before the launcher opens the browser instead.</summary>
-        public const int LoadTimeoutMs = 30000;
+        /// <summary>
+        /// How long WebView2 gets to show the app before the launcher opens the browser instead. A
+        /// slow PC can need more than half a minute the first time. The sign-in ticket, written
+        /// before WebView2 starts, lasts 90 seconds, so this stays below it.
+        /// </summary>
+        public const int LoadTimeoutMs = 75000;
 
         /// <summary>
         /// DevTools (F12, Inspect) only with <c>AUTOCLIPPER_WINDOW=devtools</c>: the page holds the
