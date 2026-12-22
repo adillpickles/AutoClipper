@@ -14,6 +14,7 @@ namespace AutoClipper.Launcher
     internal static class WindowFrame
     {
         public const int WM_NCCALCSIZE = 0x0083;
+        public const int WM_WINDOWPOSCHANGED = 0x0047;
         private const int WM_NCLBUTTONDOWN = 0x00A1;
         private const int WM_SYSCOMMAND = 0x0112;
         private const int SC_MINIMIZE = 0xF020;
@@ -41,6 +42,10 @@ namespace AutoClipper.Launcher
         private static extern bool IsZoomed(IntPtr hwnd);
 
         [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsIconic(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
         private static extern int GetSystemMetrics(int index);
 
         [DllImport("user32.dll")]
@@ -58,6 +63,18 @@ namespace AutoClipper.Launcher
 
         [DllImport("shell32.dll")]
         private static extern IntPtr SHAppBarMessage(uint message, ref APPBARDATA data);
+
+        /// <summary>What Windows says; WinForms' WindowState isn't in step while it changes.</summary>
+        public static bool IsMaximized(IntPtr hwnd)
+        {
+            return IsZoomed(hwnd);
+        }
+
+        /// <summary>See <see cref="IsMaximized"/>.</summary>
+        public static bool IsMinimized(IntPtr hwnd)
+        {
+            return IsIconic(hwnd);
+        }
 
         /// <summary>Have Windows ask for the frame again (<see cref="GiveTopToPage"/>).</summary>
         public static void Refresh(IntPtr hwnd)

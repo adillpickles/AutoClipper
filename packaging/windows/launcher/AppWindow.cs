@@ -194,8 +194,11 @@ namespace AutoClipper.Launcher
         private bool _ready;
         private bool _fullScreen;
         private bool _maximizedBeforeFullScreen;
+        private Rectangle _boundsBeforeFullScreen;
         private bool _noTitleBar = true; // The page reaches the window's top edge (WindowFrame).
         private bool _pageHasButtons;
+        private bool _keepBounds;
+        private bool _wasBigOrSmall; // Maximized or minimized, as Windows last said.
         private bool? _maximizedShown;
         private string _appOrigin; // Set once the app shows; its pages may press the window's buttons.
         private readonly TopEdge _topEdge;
@@ -407,7 +410,7 @@ namespace AutoClipper.Launcher
                 return;
             }
             if (m.Msg == WindowFrame.WM_NCCALCSIZE && m.WParam != IntPtr.Zero && _noTitleBar && !_fullScreen
-                && WindowState != FormWindowState.Minimized)
+                && !WindowFrame.IsMinimized(m.HWnd))
             {
                 int top = ((Win32.RECT)Marshal.PtrToStructure(m.LParam, typeof(Win32.RECT))).Top;
                 base.WndProc(ref m);
@@ -415,7 +418,25 @@ namespace AutoClipper.Launcher
                 m.Result = IntPtr.Zero;
                 return;
             }
+            if (m.Msg == WindowFrame.WM_WINDOWPOSCHANGED && _noTitleBar)
+            {
+                // Back from maximized or minimized, Windows gives the window its old place and
+                // WinForms then sizes it again, as if it still had a title bar: keep Windows'.
+                _keepBounds = _wasBigOrSmall;
+                _wasBigOrSmall = WindowFrame.IsMaximized(m.HWnd) || WindowFrame.IsMinimized(m.HWnd);
+                try { base.WndProc(ref m); }
+                finally { _keepBounds = false; }
+                return;
+            }
             base.WndProc(ref m);
+        }
+
+        protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
+        {
+            if (!_keepBounds)
+            {
+                base.SetBoundsCore(x, y, width, height, specified);
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -813,6 +834,7 @@ namespace AutoClipper.Launcher
             {
                 _maximizedBeforeFullScreen = WindowState == FormWindowState.Maximized;
                 WindowState = FormWindowState.Normal;
+                _boundsBeforeFullScreen = Bounds;
                 FormBorderStyle = FormBorderStyle.None;
                 WindowState = FormWindowState.Maximized;
             }
@@ -820,6 +842,8 @@ namespace AutoClipper.Launcher
             {
                 WindowState = FormWindowState.Normal;
                 FormBorderStyle = FormBorderStyle.Sizable;
+                // WinForms works out the size as if the title bar were there.
+                Bounds = _boundsBeforeFullScreen;
                 if (_maximizedBeforeFullScreen)
                 {
                     WindowState = FormWindowState.Maximized;
