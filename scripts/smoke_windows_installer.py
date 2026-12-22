@@ -290,6 +290,34 @@ def check_refuses_foreign_folder(installer: Path, root: Path, env: dict[str, str
     print(f"Refused with exit code {code}; the folder is unchanged.")
 
 
+ROUTE_CACHE = Path("app", "web", ".next", "server", "route-cache")
+"""Where the web server kept pages it rendered, inside the install folder, up to v0.1.0."""
+
+
+def plant_saved_page(install_dir: Path) -> None:
+    """Add a saved page like v0.1.0's, under a name too long for Windows' usual 260 characters."""
+    folder = install_dir / ROUTE_CACHE / "APP_PAGE" / ("4" * 64) / "$" / "jobs" / ("p" * 120)
+    page = Path(f"\\\\?\\{folder / ('c' * 60 + '.segment.rsc')}")
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("saved page\n", encoding="utf-8")
+
+
+def check_uninstall_leaves_nothing(install_dir: Path, log: Path, env: dict[str, str]) -> None:
+    """Uninstall silently and make sure the whole install folder goes, long names included."""
+    if not (install_dir / "unins000.exe").is_file():
+        raise RuntimeError(f"Uninstaller not found in {install_dir}")
+    plant_saved_page(install_dir)
+    print("Running silent uninstall...")
+    run_installer(_uninstaller_cmd(install_dir), log, env, what="Uninstall")
+    gone_deadline = time.monotonic() + 15.0
+    while time.monotonic() < gone_deadline and install_dir.exists():
+        time.sleep(0.25)
+    if install_dir.exists():
+        raise RuntimeError(
+            f"Install directory remained after uninstall: {install_dir}\n{_log_tail(log)}"
+        )
+
+
 SENTINEL_FILES: dict[str, tuple[str, ...]] = {
     # What upgrade, repair and uninstall would delete or rewrite through each junction.
     "runtime": ("keep.txt", "uv/uv.exe", "node/node.exe", "python/keep.txt", "uv-cache/keep.txt"),
@@ -593,6 +621,13 @@ def run_smoke_test(
             if page_status != 200 or b"/runtime-config.js" not in page_body:
                 raise RuntimeError(f"Unexpected web root response: {page_status}")
 
+            # 5b. Open pages whose saved copies would have names too long for an uninstaller (step
+            # 8b checks that none were saved).
+            for path in ("/library", "/jobs/smoke/results", "/jobs/smoke/results/clip"):
+                page_status, _, _ = _http_get(web_port, path)
+                if page_status != 200:
+                    raise RuntimeError(f"Unexpected response for {path}: {page_status}")
+
             # 6. Verify stamp + .env creation.
             stamp_file = install_dir / ".venv" / ".autoclipper-stamp"
             stamp_text = stamp_file.read_text(encoding="utf-8")
@@ -646,6 +681,10 @@ def run_smoke_test(
                 raise RuntimeError(f"Blocked repair wasn't logged.\n{_format_logs(logs_dir)}")
             if _extract_pids(launcher_log) != server_pids:
                 raise RuntimeError("Blocked repair started extra server processes.")
+
+            # 8b. The web server saved none of the pages it rendered in the install folder.
+            if (install_dir / ROUTE_CACHE).exists():
+                raise RuntimeError("The web server saved pages in the install folder.")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -697,24 +736,22 @@ def run_smoke_test(
             raise RuntimeError("Upgrade modified user .env.")
 
         # 12. Uninstall removes install_dir while leaving user data intact.
-        uninstaller = install_dir / "unins000.exe"
-        if not uninstaller.is_file():
-            raise RuntimeError(f"Uninstaller not found at {uninstaller}")
-        print("Running silent uninstall...")
-        uninstall_log = root / "uninstall.log"
-        run_installer(_uninstaller_cmd(install_dir), uninstall_log, env, what="Uninstall")
-        gone_deadline = time.monotonic() + 15.0
-        while time.monotonic() < gone_deadline and install_dir.exists():
-            time.sleep(0.25)
-        if install_dir.exists():
-            raise RuntimeError(
-                f"Install directory remained after uninstall: {install_dir}\n"
-                f"{_log_tail(uninstall_log)}"
-            )
+        check_uninstall_leaves_nothing(install_dir, root / "uninstall.log", env)
         if not env_file.is_file() or "smoke-preserve-marker" not in env_file.read_text(
             encoding="utf-8"
         ):
             raise RuntimeError("Uninstall removed or altered user data.")
+
+        # 13. Setup accepts the pages that uninstalling v0.1.0 could leave behind.
+        plant_saved_page(install_dir)
+        print("Installing over what an older uninstall left behind...")
+        run_installer(
+            _installer_cmd(installer, install_dir),
+            root / "setup-leftover.log",
+            env,
+            what="Install over a leftover",
+        )
+        check_uninstall_leaves_nothing(install_dir, root / "uninstall-leftover.log", env)
         print("Windows installer smoke test passed.")
 
 
