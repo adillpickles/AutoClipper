@@ -8,6 +8,7 @@ using System.IO.Pipes;
 using System.Management;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -28,6 +29,7 @@ namespace AutoClipper.Launcher
             Run("ParseArguments defaults", TestParseArgumentsDefaults);
             Run("ParseArguments overrides", TestParseArgumentsOverrides);
             Run("ParseArguments rejects invalid", TestParseArgumentsInvalid);
+            Run("QuietUi recognizes only 1 and true", TestQuietUi);
             Run("ComputeInstanceKey normalization", TestComputeInstanceKey);
             Run("PickAvailablePort skips busy and avoided ports", TestPickAvailablePort);
             Run("IsBindConflict recognizes server bind failures", TestIsBindConflict);
@@ -42,6 +44,7 @@ namespace AutoClipper.Launcher
             Run("WMI CreationDate converts non-UTC offsets to exact UTC FILETIME", TestWmiCreationDateUtcConversion);
             Run("Browser cleanup verifies handle identity, private state, and live profile", TestBrowserCleanupIdentityAndDecoys);
             Run("QuoteArg handles spaces and quotes", TestQuoteArg);
+            Run("Python and uv children drop the user's Python environment", TestPythonEnvironmentIsolation);
             Run("BuildBackendServeArguments emits serve flags", TestBuildBackendServeArguments);
             Run("TranslateFriendlyError covers every stage and hides traces", TestTranslateFriendlyError);
             Run("InstancePipe restricts ACL scopes name and bounds reads", TestInstancePipe);
@@ -130,6 +133,18 @@ namespace AutoClipper.Launcher
             Assert(opts.CustomDataDir, "custom data dir");
             Assert(string.Equals(opts.DataDir, @"C:\Temp\CustomData", StringComparison.OrdinalIgnoreCase), "data dir value");
             Assert(string.Equals(opts.BrowserPath, @"C:\Browsers\edge.exe", StringComparison.OrdinalIgnoreCase), "browser value");
+        }
+
+        private static void TestQuietUi()
+        {
+            Assert(LauncherLogic.QuietUi("1"), "1 is quiet");
+            Assert(LauncherLogic.QuietUi("true"), "true is quiet");
+            Assert(LauncherLogic.QuietUi(" TRUE "), "trimmed case-insensitive true is quiet");
+            Assert(!LauncherLogic.QuietUi(null), "null is not quiet");
+            Assert(!LauncherLogic.QuietUi(""), "empty is not quiet");
+            Assert(!LauncherLogic.QuietUi("0"), "0 is not quiet");
+            Assert(!LauncherLogic.QuietUi("false"), "false is not quiet");
+            Assert(!LauncherLogic.QuietUi("yes"), "yes is not quiet");
         }
 
         private static void TestParseArgumentsInvalid()
@@ -954,6 +969,94 @@ namespace AutoClipper.Launcher
             Assert(LauncherLogic.QuoteArg("simple") == "simple", "plain arg unquoted");
             Assert(LauncherLogic.QuoteArg(@"C:\Program Files\AutoClipper") == "\"C:\\Program Files\\AutoClipper\"", "spaces quoted");
             Assert(LauncherLogic.QuoteArg("") == "\"\"", "empty arg quoted");
+        }
+
+        private static void TestPythonEnvironmentIsolation()
+        {
+            string[] names =
+            {
+                "PYTHONPATH",
+                "PYTHONHOME",
+                "PYTHONSTARTUP",
+                "PYTHONSAFEPATH",
+                "VIRTUAL_ENV",
+                "CONDA_PREFIX",
+                "UV_PYTHON",
+                "UV_OFFLINE",
+                "UV_CUSTOM_SETTING",
+            };
+            Dictionary<string, string> original = new Dictionary<string, string>();
+            try
+            {
+                foreach (string name in names)
+                {
+                    original[name] = Environment.GetEnvironmentVariable(name);
+                    Environment.SetEnvironmentVariable(name, "user-" + name);
+                }
+
+                Dictionary<string, string> overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                overrides["PYTHONUTF8"] = "1";
+                overrides["UV_PROJECT_ENVIRONMENT"] = @"C:\install\.venv";
+
+                IntPtr isolatedBlock = IntPtr.Zero;
+                IntPtr inheritedBlock = IntPtr.Zero;
+                try
+                {
+                    isolatedBlock = ChildProcess.BuildEnvironmentBlock(overrides, true);
+                    inheritedBlock = ChildProcess.BuildEnvironmentBlock(overrides, false);
+                    string isolated = ReadEnvironmentBlock(isolatedBlock);
+                    string inherited = ReadEnvironmentBlock(inheritedBlock);
+                    foreach (string name in names)
+                    {
+                        Assert(!EnvironmentBlockHas(isolated, name + "=user-" + name),
+                            "isolated child must not inherit " + name);
+                        Assert(EnvironmentBlockHas(inherited, name + "=user-" + name),
+                            "non-isolated child keeps " + name);
+                        Assert(LauncherLogic.IsUserPythonEnvironmentVariable(name),
+                            name + " is a user Python setting");
+                    }
+                    Assert(EnvironmentBlockHas(isolated, "PYTHONUTF8=1"), "launcher's PYTHONUTF8 is kept");
+                    Assert(EnvironmentBlockHas(isolated, @"UV_PROJECT_ENVIRONMENT=C:\install\.venv"),
+                        "launcher's UV_PROJECT_ENVIRONMENT is kept");
+                    Assert(!LauncherLogic.IsUserPythonEnvironmentVariable("PYTHONUTF8"),
+                        "launcher's own PYTHONUTF8 is not dropped");
+                    Assert(!LauncherLogic.IsUserPythonEnvironmentVariable("PATH"), "ordinary variables stay");
+                }
+                finally
+                {
+                    if (isolatedBlock != IntPtr.Zero) Marshal.FreeHGlobal(isolatedBlock);
+                    if (inheritedBlock != IntPtr.Zero) Marshal.FreeHGlobal(inheritedBlock);
+                }
+            }
+            finally
+            {
+                foreach (string name in names)
+                {
+                    Environment.SetEnvironmentVariable(name, original[name]);
+                }
+            }
+        }
+
+        private static string ReadEnvironmentBlock(IntPtr block)
+        {
+            StringBuilder text = new StringBuilder();
+            int offset = 0;
+            while (true)
+            {
+                string entry = Marshal.PtrToStringUni(new IntPtr(block.ToInt64() + offset * 2));
+                if (string.IsNullOrEmpty(entry))
+                {
+                    break;
+                }
+                text.Append(entry).Append('\n');
+                offset += entry.Length + 1;
+            }
+            return text.ToString();
+        }
+
+        private static bool EnvironmentBlockHas(string block, string entry)
+        {
+            return ("\n" + block).IndexOf("\n" + entry + "\n", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static void TestBuildBackendServeArguments()

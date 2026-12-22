@@ -1,3 +1,4 @@
+import atexit
 import ctypes
 import hashlib
 import http.server
@@ -5,9 +6,11 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -79,6 +82,41 @@ EXCLUDED_FILES = {
     "web/src/app/page.test.tsx",
     "web/src/notes/private.json",
 }
+
+
+_CSC_CACHE_DIR = Path(tempfile.gettempdir()) / f"autoclipper-csc-cache-{os.getpid()}"
+atexit.register(shutil.rmtree, _CSC_CACHE_DIR, ignore_errors=True)
+
+
+def _compile(csc: Path, args: list[str], out: Path) -> None:
+    """Compile one C# program with csc, reusing output from an earlier identical compile."""
+    digest = hashlib.sha256()
+    digest.update(str(csc).encode("utf-8"))
+    for arg in args:
+        if arg.startswith("/out:"):
+            continue
+        digest.update(b"\0")
+        digest.update(arg.encode("utf-8"))
+        paths: list[str] = []
+        if arg.startswith("/reference:"):
+            paths.extend(arg[len("/reference:") :].split(","))
+        elif not arg.startswith("/"):
+            paths.append(arg)
+        for name in paths:
+            candidate = Path(name)
+            if candidate.is_file():
+                digest.update(b"\0file\0")
+                digest.update(name.encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(candidate.read_bytes())
+    key = digest.hexdigest()
+    _CSC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cached = _CSC_CACHE_DIR / key
+    if cached.is_file():
+        shutil.copy2(cached, out)
+        return
+    subprocess.run([str(csc), *args], check=True)
+    shutil.copy2(out, cached)
 
 
 def _commit(repo: Path) -> None:
@@ -213,6 +251,37 @@ def test_assemble_standalone_web_copies_server_static_and_public(tmp_path: Path)
     assert (target / "server.js").read_text() == "console.log('ok')\n"
     assert (target / ".next" / "static" / "chunks" / "main.js").read_text() == "chunk\n"
     assert (target / "public" / "logo.svg").read_text() == "<svg/>\n"
+
+
+def test_assemble_standalone_web_leaves_out_source_maps(tmp_path: Path) -> None:
+    standalone = tmp_path / "web" / ".next" / "standalone"
+    server_dir = standalone / ".next" / "server" / "app"
+    server_dir.mkdir(parents=True)
+    (standalone / "server.js").write_text("console.log('ok')\n")
+    (standalone / "server.js.map").write_text('{"sourcesContent":["private source"]}\n')
+    (server_dir / "page.js").write_text("page\n")
+    (server_dir / "page.js.map").write_text('{"sourcesContent":["private source"]}\n')
+    (standalone / "keep.txt").write_text("keep\n")
+
+    static_chunks = tmp_path / "web" / ".next" / "static" / "chunks"
+    static_chunks.mkdir(parents=True)
+    (static_chunks / "main.js").write_text("chunk\n")
+    (static_chunks / "main.js.map").write_text('{"sourcesContent":["private source"]}\n')
+
+    public = tmp_path / "web" / "public"
+    public.mkdir(parents=True)
+    (public / "logo.svg").write_text("<svg/>\n")
+    (public / "notes.map").write_text('{"sourcesContent":["private source"]}\n')
+
+    target = tmp_path / "staged-web"
+    assemble_standalone_web(tmp_path / "web", target)
+
+    assert (target / "server.js").read_text() == "console.log('ok')\n"
+    assert (target / ".next" / "server" / "app" / "page.js").read_text() == "page\n"
+    assert (target / "keep.txt").read_text() == "keep\n"
+    assert (target / ".next" / "static" / "chunks" / "main.js").read_text() == "chunk\n"
+    assert (target / "public" / "logo.svg").read_text() == "<svg/>\n"
+    assert not list(target.rglob("*.map"))
 
 
 def test_ensure_pinned_download_verifies_sha256_and_reuses_cache(tmp_path: Path) -> None:
@@ -643,9 +712,9 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
 
     # Verify the full GUI launcher compiles cleanly with warnings as errors.
     launcher_exe = tmp_path / "AutoClipper.exe"
-    subprocess.run(
+    _compile(
+        csc,
         [
-            str(csc),
             "/nologo",
             "/target:winexe",
             "/optimize+",
@@ -656,15 +725,15 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
             f"/reference:{','.join(LAUNCHER_REFERENCES)}",
             *(str(repo / src) for src in LAUNCHER_SOURCES),
         ],
-        check=True,
+        launcher_exe,
     )
     assert launcher_exe.is_file()
 
     # Compile and execute the C# unit and Win32 integration test suite.
     test_exe = tmp_path / "LauncherTests.exe"
-    subprocess.run(
+    _compile(
+        csc,
         [
-            str(csc),
             "/nologo",
             "/target:exe",
             "/optimize+",
@@ -680,7 +749,7 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
             str(repo / "packaging/windows/launcher/AppWindowLogic.cs"),
             str(repo / "packaging/windows/launcher/LauncherTests.cs"),
         ],
-        check=True,
+        test_exe,
     )
     result = subprocess.run([str(test_exe)], capture_output=True, text=True, check=True)
     assert "0 failed" in result.stdout
@@ -780,14 +849,19 @@ using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 
+class QuietForm : Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+}
+
 public static class StubBrowser {
     [STAThread]
     public static int Main(string[] args) {
         Application.EnableVisualStyles();
-        Form f = new Form();
+        Form f = new QuietForm();
         f.Text = "AutoClipper Stub Browser";
+        f.ShowInTaskbar = false;
         f.StartPosition = FormStartPosition.Manual;
-        f.Location = new Point(-2000, -2000);
+        f.Location = new Point(-32000, -32000);
         f.Size = new Size(340, 240);
         f.Shown += delegate {
             string marker = Environment.GetEnvironmentVariable("STUB_BROWSER_STATE");
@@ -822,7 +896,12 @@ def _launcher_env(tmp_path: Path) -> dict[str, str]:
     local.mkdir(parents=True, exist_ok=True)
     roaming.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
-    env.update(USERPROFILE=str(profile), LOCALAPPDATA=str(local), APPDATA=str(roaming))
+    env.update(
+        USERPROFILE=str(profile),
+        LOCALAPPDATA=str(local),
+        APPDATA=str(roaming),
+        AUTOCLIPPER_LAUNCHER_QUIET="1",
+    )
     return env
 
 
@@ -877,9 +956,9 @@ def _prepare_stub_install(tmp_path: Path) -> tuple[Path, Path, Path]:
     )
 
     launcher_exe = install_dir / "AutoClipper.exe"
-    subprocess.run(
+    _compile(
+        csc,
         [
-            str(csc),
             "/nologo",
             "/target:winexe",
             "/optimize+",
@@ -889,7 +968,7 @@ def _prepare_stub_install(tmp_path: Path) -> tuple[Path, Path, Path]:
             f"/reference:{','.join(LAUNCHER_REFERENCES)}",
             *(str(repo / src) for src in LAUNCHER_SOURCES),
         ],
-        check=True,
+        launcher_exe,
     )
 
     server_cs = tmp_path / "StubServer.cs"
@@ -900,26 +979,28 @@ def _prepare_stub_install(tmp_path: Path) -> tuple[Path, Path, Path]:
     browser_cs.write_text(_STUB_BROWSER_CS, encoding="utf-8")
 
     for target_exe in (venv_scripts / "autoclipper.exe", node_dir / "node.exe"):
-        subprocess.run(
-            [str(csc), "/nologo", "/target:exe", f"/out:{target_exe}", str(server_cs)],
-            check=True,
+        _compile(
+            csc,
+            ["/nologo", "/target:exe", f"/out:{target_exe}", str(server_cs)],
+            target_exe,
         )
     for target_exe in (venv_scripts / "python.exe", base_py_dir / "python.exe"):
-        subprocess.run(
-            [str(csc), "/nologo", "/target:exe", f"/out:{target_exe}", str(python_cs)],
-            check=True,
+        _compile(
+            csc,
+            ["/nologo", "/target:exe", f"/out:{target_exe}", str(python_cs)],
+            target_exe,
         )
     browser_exe = tmp_path / "stub-browser.exe"
-    subprocess.run(
+    _compile(
+        csc,
         [
-            str(csc),
             "/nologo",
             "/target:winexe",
             f"/out:{browser_exe}",
             "/reference:System.Windows.Forms.dll,System.Drawing.dll",
             str(browser_cs),
         ],
-        check=True,
+        browser_exe,
     )
     return install_dir, launcher_exe, browser_exe
 
@@ -953,8 +1034,10 @@ def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
     uv_exe.parent.mkdir(parents=True, exist_ok=True)
     uv_cs = tmp_path / "StubUv.cs"
     uv_cs.write_text(_STUB_UV_CS, encoding="utf-8")
-    subprocess.run(
-        [str(find_csc()), "/nologo", "/target:exe", f"/out:{uv_exe}", str(uv_cs)], check=True
+    _compile(
+        find_csc(),
+        ["/nologo", "/target:exe", f"/out:{uv_exe}", str(uv_cs)],
+        uv_exe,
     )
     (install_dir / "app" / "setup-size.txt").write_text(
         f"download_bytes={250 * 1024 * 1024}\n", encoding="utf-8"
@@ -1153,8 +1236,10 @@ def test_windows_launcher_repair_refuses_junctions_and_unmarked_folders(
     uv_exe.parent.mkdir(parents=True, exist_ok=True)
     uv_cs = tmp_path / "StubUv.cs"
     uv_cs.write_text(_STUB_UV_CS, encoding="utf-8")
-    subprocess.run(
-        [str(find_csc()), "/nologo", "/target:exe", f"/out:{uv_exe}", str(uv_cs)], check=True
+    _compile(
+        find_csc(),
+        ["/nologo", "/target:exe", f"/out:{uv_exe}", str(uv_cs)],
+        uv_exe,
     )
     if redirected is None:
         (install_dir / "autoclipper-install.marker").unlink()
@@ -1240,11 +1325,15 @@ def test_windows_launcher_reports_failing_server_log_and_handles_port_collisions
     exit_exe = tmp_path / "exit.exe"
     hang_exe = tmp_path / "hang.exe"
     csc = find_csc()
-    subprocess.run(
-        [str(csc), "/nologo", "/target:exe", f"/out:{exit_exe}", str(exit_cs)], check=True
+    _compile(
+        csc,
+        ["/nologo", "/target:exe", f"/out:{exit_exe}", str(exit_cs)],
+        exit_exe,
     )
-    subprocess.run(
-        [str(csc), "/nologo", "/target:exe", f"/out:{hang_exe}", str(hang_cs)], check=True
+    _compile(
+        csc,
+        ["/nologo", "/target:exe", f"/out:{hang_exe}", str(hang_cs)],
+        hang_exe,
     )
 
     # Early backend exit
@@ -1307,6 +1396,7 @@ def test_windows_launcher_reports_failing_server_log_and_handles_port_collisions
                 "--data-dir",
                 str(strict_data),
             ],
+            env=_launcher_env(tmp_path),
             timeout=15,
             check=False,
         )
@@ -1328,7 +1418,8 @@ def test_windows_launcher_reports_failing_server_log_and_handles_port_collisions
                 str(_free_port()),
                 "--data-dir",
                 str(fallback_data),
-            ]
+            ],
+            env=_launcher_env(tmp_path),
         )
         try:
             deadline = time.monotonic() + 15.0
@@ -1496,9 +1587,9 @@ def test_launcher_serve_arguments_accepted_by_cli_and_pipeline_starts_without_ff
             encoding="utf-8",
         )
         probe_exe = tmp_path / "ServeArgsProbe.exe"
-        subprocess.run(
+        _compile(
+            csc,
             [
-                str(csc),
                 "/nologo",
                 "/target:exe",
                 f"/out:{probe_exe}",
@@ -1506,7 +1597,7 @@ def test_launcher_serve_arguments_accepted_by_cli_and_pipeline_starts_without_ff
                 str(repo / "packaging/windows/launcher/LauncherLogic.cs"),
                 str(probe_cs),
             ],
-            check=True,
+            probe_exe,
         )
         pipeline_cmd = subprocess.run(
             [str(probe_exe), "pipeline", str(configs_dir)],
@@ -1673,21 +1764,27 @@ using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 
+class QuietForm : Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+}
+
 public static class TwoWindowBrowser {
     [STAThread]
     public static int Main(string[] args) {
         Application.EnableVisualStyles();
         int openWindows = 2;
-        Form primary = new Form();
+        Form primary = new QuietForm();
         primary.Text = "AutoClipper Primary App Window";
+        primary.ShowInTaskbar = false;
         primary.StartPosition = FormStartPosition.Manual;
-        primary.Location = new Point(-2000, -2000);
+        primary.Location = new Point(-32000, -32000);
         primary.Size = new Size(340, 240);
 
-        Form secondary = new Form();
+        Form secondary = new QuietForm();
         secondary.Text = "Secondary Browser Window";
+        secondary.ShowInTaskbar = false;
         secondary.StartPosition = FormStartPosition.Manual;
-        secondary.Location = new Point(-1600, -2000);
+        secondary.Location = new Point(-32000, -32000);
         secondary.Size = new Size(340, 240);
 
         FormClosedEventHandler onClosed = delegate {
@@ -1733,28 +1830,30 @@ def test_windows_launcher_bind_retry_kills_descendant_api_listener_before_retryi
 
     shim_cs = tmp_path / "SpawningApiShim.cs"
     shim_cs.write_text(_SPAWNING_API_SHIM_CS, encoding="utf-8")
-    subprocess.run(
+    shim_exe = install_dir / ".venv" / "Scripts" / "autoclipper.exe"
+    _compile(
+        csc,
         [
-            str(csc),
             "/nologo",
             "/target:exe",
-            f"/out:{install_dir / '.venv' / 'Scripts' / 'autoclipper.exe'}",
+            f"/out:{shim_exe}",
             str(shim_cs),
         ],
-        check=True,
+        shim_exe,
     )
 
     web_cs = tmp_path / "FailOnceWeb.cs"
     web_cs.write_text(_FAIL_ONCE_WEB_CS, encoding="utf-8")
-    subprocess.run(
+    web_exe = install_dir / "runtime" / "node" / "node.exe"
+    _compile(
+        csc,
         [
-            str(csc),
             "/nologo",
             "/target:exe",
-            f"/out:{install_dir / 'runtime' / 'node' / 'node.exe'}",
+            f"/out:{web_exe}",
             str(web_cs),
         ],
-        check=True,
+        web_exe,
     )
 
     data_dir = tmp_path / "data-retry"
@@ -1830,16 +1929,16 @@ def test_windows_launcher_stops_when_tracked_app_window_closes_despite_second_wi
     two_win_cs = tmp_path / "TwoWindowBrowser.cs"
     two_win_cs.write_text(_TWO_WINDOW_BROWSER_CS, encoding="utf-8")
     two_win_exe = tmp_path / "two-window-browser.exe"
-    subprocess.run(
+    _compile(
+        csc,
         [
-            str(csc),
             "/nologo",
             "/target:winexe",
             f"/out:{two_win_exe}",
             "/reference:System.Windows.Forms.dll,System.Drawing.dll",
             str(two_win_cs),
         ],
-        check=True,
+        two_win_exe,
     )
 
     data_dir = tmp_path / "data-two-win"
@@ -1910,6 +2009,10 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace AutoClipper.Launcher {
+    class QuietForm : Form {
+        protected override bool ShowWithoutActivation { get { return true; } }
+    }
+
     // Stands in for AutoClipper.Window.dll: same entry points, no WebView2.
     public static class AppWindowHost {
         [DllImport("user32.dll")]
@@ -1924,10 +2027,10 @@ namespace AutoClipper.Launcher {
 
         public static Form CreateWindow(string url, string userDataDir, string placementPath,
             Icon icon, Func<bool> serverStopped, Action<string> log, Action<string> initFailed) {
-            Form f = new Form();
+            Form f = new QuietForm();
             f.Text = "AutoClipper Stub Window";
             f.StartPosition = FormStartPosition.Manual;
-            f.Location = new Point(-2000, -2000);
+            f.Location = new Point(-32000, -32000);
             f.Size = new Size(340, 240);
             f.ShowInTaskbar = false;
             Timer timer = new Timer();
@@ -1956,17 +2059,18 @@ namespace AutoClipper.Launcher {
 def _install_stub_window_host(tmp_path: Path, install_dir: Path) -> None:
     source = tmp_path / "StubWindowHost.cs"
     source.write_text(_STUB_WINDOW_HOST_CS, encoding="utf-8")
-    subprocess.run(
+    out = install_dir / WINDOW_ASSEMBLY
+    _compile(
+        find_csc(),
         [
-            str(find_csc()),
             "/nologo",
             "/target:library",
             "/platform:x64",
-            f"/out:{install_dir / WINDOW_ASSEMBLY}",
+            f"/out:{out}",
             "/reference:System.Windows.Forms.dll,System.Drawing.dll",
             str(source),
         ],
-        check=True,
+        out,
     )
 
 

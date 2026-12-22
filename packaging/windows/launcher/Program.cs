@@ -286,7 +286,10 @@ namespace AutoClipper.Launcher
                 }
                 if (!createdNew)
                 {
-                    try { NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY); } catch { }
+                    if (!LauncherLogic.Quiet)
+                    {
+                        try { NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY); } catch { }
+                    }
                     bool answered = InstancePipe.SignalFocus(pipeName, 3000);
                     Log("Second launch: focus request " + (answered ? "answered" : "not answered") + ".");
                     return 0;
@@ -1025,14 +1028,12 @@ namespace AutoClipper.Launcher
             }
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             env["PYTHONUTF8"] = "1";
-            env["PYTHONPATH"] = null;
-            env["PYTHONHOME"] = null;
             List<string> output = new List<string>();
             ChildProcess check;
             try
             {
                 check = ChildProcess.Start("the Python check", python, "-c \"import autoclipper, fastapi, uvicorn\"",
-                    appDir, env, childJob, delegate(string line) { lock (output) { output.Add(line); } });
+                    appDir, env, childJob, delegate(string line) { lock (output) { output.Add(line); } }, true);
             }
             catch (Exception ex)
             {
@@ -1130,7 +1131,7 @@ namespace AutoClipper.Launcher
                 }
             };
 
-            ChildProcess proc = ChildProcess.Start("uv", uvExe, arguments, workingDir, extraEnv, childJob, onLine);
+            ChildProcess proc = ChildProcess.Start("uv", uvExe, arguments, workingDir, extraEnv, childJob, onLine, true);
             _activeSetupProcess = proc;
             try
             {
@@ -1358,6 +1359,7 @@ namespace AutoClipper.Launcher
             string configsDir = Path.Combine(appDir, "configs");
             string args = LauncherLogic.BuildBackendServeArguments(apiPort, options.Mock, configsDir, instanceId);
 
+            // A Python process: drop the user's Python and uv settings so it only sees the bundle.
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             env["AUTOCLIPPER_CORS_ORIGINS"] = webOrigin;
             env[DesktopLaunchSession.TokenVariable] = session.Token;
@@ -1374,7 +1376,7 @@ namespace AutoClipper.Launcher
             ServerHandle handle = new ServerHandle("backend", logPath, OpenLogWriter(logPath));
             try
             {
-                handle.Process = ChildProcess.Start("the backend server", cliExe, args, dataDir, env, childJob, handle.OnLine);
+                handle.Process = ChildProcess.Start("the backend server", cliExe, args, dataDir, env, childJob, handle.OnLine, true);
             }
             catch (InvalidOperationException ex)
             {
