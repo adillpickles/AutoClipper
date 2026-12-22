@@ -1,8 +1,8 @@
 "use client";
 
 // The step-by-step for one clip on `/how-it-works` (#354): its peak's readings turned into points
-// and a score (one picture), the rules that touched it and its rank. Every number is one the
-// result saved; the bars and the ladder carry most of it, so the words stay short.
+// and a score (one picture), the rules that touched it, its rank and its 0 to 100 number. Every
+// number is one the result saved; the bars and the ladder carry most of it, so the words stay short.
 
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -12,7 +12,6 @@ import { formatTime } from "@/lib/format";
 import {
   pickWhy,
   scoresAddUpSignals,
-  shareWords,
   type ClipPick,
   type Explanation,
 } from "@/lib/how-it-works";
@@ -27,6 +26,8 @@ import {
 } from "@/lib/how-it-works-math";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { GradePicture } from "./grade-picture";
+import { ModelScore } from "./model-score";
 import { PointsBars } from "./points-bars";
 
 interface Step {
@@ -54,18 +55,26 @@ function Ladder({
   const max = Math.max(...ladder.map((l) => l.score));
   const lowest = Math.min(...ladder.map((l) => l.score));
   const min = fromLowest ? lowest : Math.min(0, lowest);
+  // On a phone, this many ranks side by side would run together: only this clip's is shown.
+  const crowded = ladder.length > 13;
   const height = (s: number) =>
     max > min ? 12 + ((s - min) / (max - min)) * 36 : 48;
   return (
-    <span aria-hidden="true" className="flex items-end gap-1">
+    <span
+      aria-hidden="true"
+      className={`flex items-end ${ladder.length > 10 ? "gap-0.5" : "gap-1"}`}
+    >
       {ladder.map((l) => (
-        <span key={l.rank} className="flex w-6 flex-col items-center gap-1">
+        <span
+          key={l.rank}
+          className="flex max-w-6 min-w-0 flex-1 flex-col items-center gap-1"
+        >
           <span
             className={`w-full rounded-t-[3px] ${l.rank === rank ? "bg-accent" : "bg-surface-elevated"}`}
             style={{ height: height(l.score) }}
           />
           <span
-            className={`text-2xs tabular-nums ${l.rank === rank ? "font-semibold text-ink-primary" : "text-ink-tertiary"}`}
+            className={`text-2xs tabular-nums ${l.rank === rank ? "font-semibold text-ink-primary" : crowded ? "text-ink-tertiary max-sm:invisible" : "text-ink-tertiary"}`}
           >
             {l.rank}
           </span>
@@ -95,8 +104,6 @@ function scoreLine(
     return `How often YouTube viewers replayed it: ${fixed(pick.rankScore)} (1 is the most replayed part).`;
   if (e.scoredFrom === "no_signals")
     return "No chat or audio was available; listed in stream order from viewer clips.";
-  if (e.model?.scoreIsShare && math)
-    return `A trained model put it above ${shareWords(math.base)} of the stream.`;
   if (e.trainedModel)
     return `A trained model scored it ${fixed(math?.base ?? pick.rankScore)}.`;
   return `It scored ${fixed(pick.rankScore)}.`;
@@ -139,6 +146,8 @@ function rankLine(rank: number, scoredFrom: Explanation["scoredFrom"]): string {
 export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
   const math = pieceMath(e.trace, pick.peakIndex ?? -1, e.durationS);
   const steps: Step[] = [];
+  // Today's model: its score and the viewer clips' points are one picture.
+  const modelMath = e.model?.scoreIsShare ? math : null;
   if (pointsExplain(e, math)) {
     steps.push({
       key: "points",
@@ -154,13 +163,18 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
     steps.push({
       key: "score",
       title: "Score",
-      body: scoreLine(e, pick, math),
+      body: modelMath ? (
+        <ModelScore e={e} math={modelMath} pick={pick} />
+      ) : (
+        scoreLine(e, pick, math)
+      ),
     });
   }
   const rule = ruleLine(math);
   if (rule) steps.push({ key: "rules", title: "Rules", body: rule });
   const clips = clipLine(pick, math);
-  if (clips) steps.push({ key: "clips", title: "Viewer clips", body: clips });
+  if (clips && !modelMath)
+    steps.push({ key: "clips", title: "Viewer clips", body: clips });
   steps.push({
     key: "rank",
     title: rankLine(pick.rank, e.scoredFrom),
@@ -172,6 +186,13 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
       />
     ),
   });
+  if (pick.displayScore !== null) {
+    steps.push({
+      key: "number",
+      title: `${pick.displayScore} out of 100`,
+      body: <GradePicture e={e} pick={pick} />,
+    });
+  }
   return steps;
 }
 

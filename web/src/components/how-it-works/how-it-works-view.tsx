@@ -26,6 +26,7 @@ import type {
   JobListResponse,
   JobSummary,
 } from "@/lib/api/types";
+import { effectiveClipCount } from "@/lib/clip-count";
 import { formatSpan } from "@/lib/format";
 import { explain } from "@/lib/how-it-works";
 
@@ -188,9 +189,14 @@ export function HowItWorksView() {
 
   const active =
     resultLoad && resultLoad.jobId === selectedJobId ? resultLoad : null;
+  // The count chosen last wins over the one the result was saved with, as on the results page.
+  const options = jobs.find((j) => j.job_id === selectedJobId)?.options;
   const explanation = useMemo(
-    () => (active?.kind === "ready" ? explain(active.result) : null),
-    [active],
+    () =>
+      active?.kind === "ready"
+        ? explain(active.result, effectiveClipCount(active.result, options))
+        : null,
+    [active, options],
   );
 
   function retry() {

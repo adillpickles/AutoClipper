@@ -11,6 +11,7 @@ import {
   clipVsStream,
   defaultStretch,
   explain,
+  gradeParts,
   hitMarker,
   markerRows,
   pickWhy,
@@ -21,11 +22,13 @@ import {
   scoreWords,
   seriesPath,
   shareHeight,
+  shareScore,
   shareWords,
   smoothSeries,
   type ClipPick,
 } from "@/lib/how-it-works";
 import { MODEL_ROWS, wholePercent } from "@/lib/how-it-works-data";
+import type { Grade, ShownFamily, SignalGrade } from "@/lib/score";
 import synthetic from "@/test/how-it-works-synthetic-result.json";
 
 const RESULT = synthetic as unknown as AnalysisResult;
@@ -47,6 +50,9 @@ function pick(rank: number, startS: number, endS: number): ClipPick {
     rankScore: 0,
     peakIndex: null,
     source: "discovered",
+    displayScore: null,
+    grades: [],
+    clipCount: 0,
   };
 }
 
@@ -96,7 +102,25 @@ describe("explain", () => {
     );
   });
 
-  it("keeps at most ten clips", () => {
+  it("explains the clips the app made: 5, 13 or the number chosen last", () => {
+    const made = (clip_count: number, chosen?: number) =>
+      explain(
+        {
+          ...RESULT,
+          clip_count,
+          window_scores: null,
+          candidates: Array.from({ length: 30 }, (_, i) =>
+            candidate(i + 1, i * 8),
+          ),
+        },
+        chosen,
+      ).picks.length;
+    expect(made(5)).toBe(5);
+    expect(made(13)).toBe(13);
+    expect(made(13, 7)).toBe(7);
+  });
+
+  it("keeps ten clips of a result saved without a clip count", () => {
     const many = {
       ...RESULT,
       window_scores: null,
@@ -537,5 +561,58 @@ describe("scores that say what share of the stream a piece beats", () => {
     expect(shareWords(0.9876)).toBe("98.7%");
     expect(shareWords(0.99996)).toBe("99.9%");
     expect(shareWords(0.5)).toBe("50%");
+  });
+});
+
+describe("shareScore", () => {
+  it("never rounds a share up to 1, and its parts add up", () => {
+    expect(shareScore({ ruled: 0.9996, clips: 0 }).total).toBe("0.999");
+    expect(shareScore({ ruled: 0.9978, clips: 0.095 })).toEqual({
+      share: "0.997",
+      clips: "0.095",
+      total: "1.092",
+    });
+  });
+});
+
+describe("gradeParts", () => {
+  const grade = (family: ShownFamily, letter: Grade): SignalGrade => ({
+    family,
+    label: "Chat",
+    grade: letter,
+    reason: "",
+  });
+
+  it("weighs chat, audio and viewer clips 45, 30 and 25", () => {
+    expect(
+      gradeParts([
+        grade("chat", "A"),
+        grade("audio", "D"),
+        grade("viewer_clips", "B"),
+      ]).map((p) => p.percent),
+    ).toEqual([45, 30, 25]);
+  });
+
+  it("leaves out a grade that isn't available and scales the others up", () => {
+    expect(
+      gradeParts([
+        grade("chat", "A"),
+        grade("audio", "C"),
+        grade("viewer_clips", "–"),
+      ]).map((p) => [p.family, p.percent]),
+    ).toEqual([
+      ["chat", 60],
+      ["audio", 40],
+    ]);
+  });
+
+  it("adds up to 100 for a YouTube replay with a curve, chat and audio", () => {
+    expect(
+      gradeParts([
+        grade("most_replayed", "A"),
+        grade("chat", "B"),
+        grade("audio", "D"),
+      ]).map((p) => p.percent),
+    ).toEqual([37.5, 37.5, 25]);
   });
 });

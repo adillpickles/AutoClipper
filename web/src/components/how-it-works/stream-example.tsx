@@ -1,7 +1,7 @@
 "use client";
 
 // "See it on a real stream" (#354): one finished analysis in three stages on one chart. Cut: the
-// stream as 10-second pieces. Score: each piece's saved rank score. Pick: the top 10 clips (the
+// stream as 10-second pieces. Score: each piece's saved rank score. Pick: the app's clips (the
 // saved score peaks spaced apart, and any moments viewers clipped). Zoomed to one stretch by default; "Whole stream"
 // shows all of it. Pointing (or the arrow keys, in score order) explains a piece or a clip.
 
@@ -27,6 +27,7 @@ import {
   piecesIn,
   markerRows,
   scoreWords,
+  shareScore,
   seriesPath,
   shareHeight,
   xOf,
@@ -45,6 +46,7 @@ import {
 } from "@/lib/how-it-works-math";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { ModelScore } from "./model-score";
 import { PointsBars } from "./points-bars";
 import { markerTone } from "./marker-tone";
 import { useElementWidth } from "./use-element-width";
@@ -362,6 +364,9 @@ export function StreamExample({
         readout = `${time} · score ${shown}, ${scoreWords(Number(shown), e.scoredFrom)}`;
       } else if (e.scoredFrom === "most_replayed") {
         readout = `${time} · score ${fixed(active.score, 2)} of 1`;
+      } else if (scoreIsShare) {
+        const math = pieceMath(e.trace, active.index, e.durationS);
+        readout = `${time} · score ${math ? shareScore(math).total : fixed(active.score, 3)}`;
       } else {
         readout = `${time} · score ${fixed(active.score, 2)}`;
       }
@@ -686,6 +691,15 @@ export function StreamExample({
               Raised to {fixed(formula.final)}: viewers clipped it.
             </p>
           )}
+        </div>
+      )}
+
+      {formula && scoreIsShare && (
+        <div className="flex flex-col gap-2 rounded-card bg-surface-panel p-3">
+          <p className="text-2xs text-ink-tertiary tabular-nums">
+            {formatTime(formula.startS)}–{formatTime(formula.endS)}
+          </p>
+          <ModelScore e={e} math={formula} />
         </div>
       )}
 
