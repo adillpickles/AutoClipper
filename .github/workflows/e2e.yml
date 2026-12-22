@@ -5,13 +5,9 @@
 name: E2E
 
 on:
+  # Every pull request runs this workflow so `E2E result` can be a required status check; the
+  # `changes` job applies the paths filter inside the workflow.
   pull_request:
-    paths:
-      - "web/**"
-      - "src/autoclipper/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - ".github/workflows/e2e.yml"
   push:
     branches: [main]
     paths:
@@ -30,8 +26,52 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Check changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.diff.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Same semantics as the removed paths filter: run if any changed file matches one of these
+      # patterns. Translations to grep -E:
+      #   web/**                    -> ^web/.*$
+      #   src/autoclipper/**        -> ^src/autoclipper/.*$
+      #   pyproject.toml            -> ^pyproject\.toml$
+      #   uv.lock                   -> ^uv\.lock$
+      #   .github/workflows/e2e.yml -> ^\.github/workflows/e2e\.yml$
+      - name: Check whether relevant files changed
+        id: diff
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Both sides of a move count (--no-renames), and a failed diff fails this job.
+          files=$(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")
+          run=false
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            if printf '%s\n' "$file" | grep -Eq '^web/.*$|^src/autoclipper/.*$|^pyproject\.toml$|^uv\.lock$|^\.github/workflows/e2e\.yml$'; then
+              run=true
+            fi
+          done <<< "$files"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   e2e:
     name: E2E (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -120,3 +160,23 @@ jobs:
             web/playwright-report/
             web/test-results/
           retention-days: 7
+
+  # Always reports, so branch protection can require this single check. Passes when `e2e` was
+  # skipped and fails when it failed or was cancelled.
+  e2e-result:
+    name: E2E result
+    needs: [changes, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check job results
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          if printf '%s\n' "$NEEDS" | grep -Eq '"(failure|cancelled)"'; then
+            echo "A needed job failed or was cancelled."
+            exit 1
+          fi
+          echo "All needed jobs passed or were skipped."

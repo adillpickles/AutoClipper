@@ -208,6 +208,7 @@ p {
   padding: 0.4rem 0.7rem;
   font-size: 0.875rem;
   font-weight: 500;
+  white-space: nowrap;
 }
 .nav-icon {
   width: 2.25rem;
@@ -707,6 +708,25 @@ p {
 }
 .get-card .btn {
   margin-top: 1.5rem;
+  max-width: 100%;
+  white-space: normal;
+}
+/* The quiet links under the button: the Windows guide and the releases page. */
+.get-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25rem 1.25rem;
+  margin-top: 1rem;
+  font-size: 0.9rem;
+}
+.get-links a,
+.get-card .fine a {
+  color: var(--ink-secondary);
+}
+.get-links a:hover,
+.get-card .fine a:hover {
+  color: var(--ink-primary);
 }
 .get-card .fine {
   margin-top: 0.9rem;
@@ -847,6 +867,16 @@ p {
   .wrap-wide {
     width: min(100% - 2rem, 72rem);
   }
+  /* Tighter header, so the name, "Try it", GitHub and Download share one row on a phone. */
+  .header-row {
+    gap: 0.5rem;
+  }
+  .nav-text {
+    padding-inline: 0.5rem;
+  }
+  .nav-list .btn-small {
+    padding-inline: 0.75rem;
+  }
   .clips {
     margin-inline: -1rem;
     padding-inline: 1rem;
@@ -858,6 +888,22 @@ p {
   /* Small enough that the longest rotating phrase (about 9.1em) stays on one line. */
   .hero h1 {
     font-size: min(2.4rem, calc((100vw - 2rem) / 9.4));
+  }
+}
+
+/* Too narrow for the name next to the three links: the mark alone (the link keeps its label). */
+@media (max-width: 350px) {
+  .site-header .brand span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Tighter card padding on very narrow screens so the button has room. */
+  .get-card {
+    padding-inline: 1.25rem;
   }
 }
 

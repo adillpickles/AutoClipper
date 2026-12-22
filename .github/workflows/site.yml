@@ -1,19 +1,26 @@
-# Checks for the landing page in site/: its links still match site/config.js, and its scripts
-# parse. CI (ci.yml) skips site-only changes, so this small job covers them. pages.yml publishes.
-name: Site
+# Checks for the landing page in site/ (its links still match site/config.js, and its scripts
+# parse) and for the docs (their links, commands and API endpoint table). CI (ci.yml) skips
+# changes to only these, so this small job covers them. pages.yml publishes the page.
+name: Site and docs
 
 on:
   pull_request:
     paths:
       - "site/**"
+      - "**/*.md"
       - "tests/test_site.py"
       - ".github/workflows/site.yml"
+      - "LICENSE"
+      - "packaging/windows/AutoClipper.iss"
   push:
     branches: [main]
     paths:
       - "site/**"
+      - "**/*.md"
       - "tests/test_site.py"
       - ".github/workflows/site.yml"
+      - "LICENSE"
+      - "packaging/windows/AutoClipper.iss"
 
 permissions:
   contents: read
@@ -25,7 +32,7 @@ concurrency:
 
 jobs:
   check:
-    name: Landing page links and scripts
+    name: Landing page and docs
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -39,8 +46,10 @@ jobs:
       - name: Install the project
         run: uv sync --locked
 
-      - name: Check the links against site/config.js
-        run: uv run pytest tests/test_site.py -n 0
+      - name: Check the landing page's links and the docs
+        run: >-
+          uv run pytest -n 0 tests/test_site.py tests/test_cli_docs.py
+          tests/docs/test_doc_links.py tests/api/test_api_contract_routes.py
 
       # The runner image ships Node.js; a syntax error would silently drop every script on the page.
       - name: Check the scripts parse

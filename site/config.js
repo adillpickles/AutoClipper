@@ -10,6 +10,11 @@ window.AUTOCLIPPER_SITE = {
   download:
     "https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe",
 
+  // The repository. The GitHub icon and "Source on GitHub" open it; "Releases" and "All releases"
+  // open `<repo>/releases`, "run it from source" the README's `<repo>#getting-started`, and
+  // "Windows guide" `<repo>/blob/main/docs/user/windows-app.md`.
+  repo: "https://github.com/adillpickles/AutoClipper",
+
   // "Ten clips, ready to post": one loop per tile, in page order. `path` is the clip inside the
   // sample app; the tile loops seconds `from` to `to`. Each tile's still in assets/ is its poster
   // and what shows when the clip can't load. A new sample set changes the job IDs: update them.
