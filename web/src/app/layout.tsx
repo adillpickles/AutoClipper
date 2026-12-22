@@ -8,6 +8,7 @@ import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
 import { ToastProvider } from "@/components/ui/toast";
 import { isSampleMode } from "@/lib/api/mode";
+import { FIRST_RUN_COVER_SCRIPT, onboardingPossible } from "@/lib/onboarding";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -36,8 +37,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     // Browser extensions (password managers, Grammarly, dark-mode tools) add attributes to <html>
     // and <body> before React hydrates; that's not an app bug, so only these two elements'
-    // own attributes are exempt from the hydration check (#217). <html data-sidebar> is also
-    // set before hydration, by the script below.
+    // own attributes are exempt from the hydration check (#217). <html data-sidebar> and
+    // <html data-first-run> are also set before hydration, by the scripts below.
     <html
       lang="en"
       className="h-full antialiased"
@@ -50,6 +51,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script src="/runtime-config.js" />
         {/* Restore the remembered sidebar width before the first paint. */}
         <script dangerouslySetInnerHTML={{ __html: SIDEBAR_INIT_SCRIPT }} />
+        {onboardingPossible() && (
+          <script
+            dangerouslySetInnerHTML={{ __html: FIRST_RUN_COVER_SCRIPT }}
+          />
+        )}
       </head>
       <body
         className="flex min-h-full flex-col bg-surface-canvas font-sans text-ink-primary"

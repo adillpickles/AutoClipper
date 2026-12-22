@@ -30,20 +30,28 @@ const FULL_MESSAGE = `You're tracking ${MAX_TRACKED_CHANNELS} channels, the most
 /**
  * The "Channel name or link" field and its "Track" button. It checks the text, looks the
  * channel up (`GET /channels/vods`), tracks it and hands the listing back, or shows why not
- * under the field. `hero` is the centered version for a page with no tracked channels.
+ * under the field. `hero` is the centered version for a page with no tracked channels and for
+ * the welcome screen, which calls it "Add" and asks for missing Twitch keys itself.
  */
 export function TrackChannelForm({
   variant,
   initialValue = "",
   autoSubmit = false,
+  autoFocus = false,
+  submitLabel = "Track",
   onTracked,
+  onNoCredentials,
 }: {
   variant: "hero" | "popover";
   initialValue?: string;
   /** Look `initialValue` up at once (a `?channel=` link to a channel not tracked yet). */
   autoSubmit?: boolean;
+  autoFocus?: boolean;
+  submitLabel?: string;
   /** Called with the channel's key and, when it was looked up, its listing. */
   onTracked: (login: string, data: ChannelVodsResponse | null) => void;
+  /** Called with the text instead of showing how to add the missing Twitch keys. */
+  onNoCredentials?: (text: string) => void;
 }) {
   const id = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -103,6 +111,10 @@ export function TrackChannelForm({
     } catch (caught) {
       if (current !== seq.current || !alive.current) return;
       const failure = channelLoadError(caught);
+      if (failure.kind === "no_credentials" && onNoCredentials) {
+        onNoCredentials(text.trim());
+        return;
+      }
       setError(failure.message);
       setCredentials(failure.kind === "no_credentials" ? failure : null);
       inputRef.current?.focus();
@@ -162,6 +174,8 @@ export function TrackChannelForm({
           spellCheck={false}
           placeholder="Name, @handle or link"
           value={value}
+          // The welcome screen is one question: its field is where to start.
+          autoFocus={autoFocus}
           onChange={(event) => {
             setValue(event.target.value);
             setError(null);
@@ -182,7 +196,7 @@ export function TrackChannelForm({
           disabled={pending}
           className={hero ? "shrink-0 px-6" : "shrink-0"}
         >
-          {pending ? "Looking up…" : "Track"}
+          {pending ? "Looking up…" : submitLabel}
         </Button>
       </div>
       {error && (

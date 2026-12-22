@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-export type AvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl";
+export type AvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl" | "hero";
 
 const SIZE_CLASS: Record<AvatarSize, string> = {
   xs: "size-5 text-[0.5625rem]",
@@ -12,6 +12,8 @@ const SIZE_CLASS: Record<AvatarSize, string> = {
   xl: "size-14 text-base",
   // The tracked-channels bar.
   "2xl": "size-16 text-lg",
+  // The welcome screen's streamer.
+  hero: "size-[clamp(3rem,13vh,7rem)] text-[clamp(1rem,4vh,2.25rem)]",
 };
 
 /** Up to two initials from a display name ("Jynxzi" → "J", "Kai Cenat" → "KC"). */
@@ -60,6 +62,8 @@ export function Avatar({
         <img
           src={src ?? undefined}
           alt=""
+          // YouTube's picture server turns away requests that say they come from 127.0.0.1.
+          referrerPolicy="no-referrer"
           className="size-full object-cover"
           onError={() => setFailedSrc(src ?? null)}
         />

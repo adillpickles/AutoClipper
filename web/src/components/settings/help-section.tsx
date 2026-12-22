@@ -79,7 +79,7 @@ export function HelpSection({
               <RowBody
                 icon={ToolIcon}
                 label="Show the welcome screen again"
-                hint="Set up the tools and Twitch, step by step."
+                hint="Add a streamer, the tools and your Twitch keys, step by step."
               />
             </button>
           </li>
