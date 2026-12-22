@@ -401,6 +401,27 @@ def test_malformed_clip_of_another_vod_does_not_abort_the_fetch() -> None:
     assert result.summary.n_other_videos == 1
 
 
+@pytest.mark.parametrize(
+    ("field_name", "value"), [("id", 12345), ("id", None), ("broadcaster_id", None)]
+)
+def test_a_damaged_id_on_another_vods_clip_does_not_abort_the_fetch(
+    field_name: str, value: object
+) -> None:
+    other = clip_record(2, VOD_START + timedelta(minutes=2), video_id="9100000002")
+    other[field_name] = value
+    page = {"data": [clip_record(1, VOD_START + timedelta(minutes=1)), other], "pagination": {}}
+
+    result = fetch_vod_clips(
+        client_for(Replay(page)),
+        make_vod(),
+        salt=SALT,
+        captured_at=VOD_START + timedelta(hours=1),
+    )
+
+    assert [c.clip_id for c in result.clips] == ["SyntheticClip00001"]
+    assert result.summary.n_other_videos == 1
+
+
 def test_missing_vod_offset_field_is_an_error_not_a_null_offset() -> None:
     record = clip_record(1, VOD_START)
     del record["vod_offset"]
