@@ -174,6 +174,8 @@ namespace AutoClipper.Launcher
         private const int DefaultReadinessTimeoutSeconds = 300;
         private const int BrowserWindowTimeoutMs = 30000;
         private const int MaxStartAttempts = 3;
+        // Next to AutoClipper.exe: what its window shows while setup downloads.
+        private const string SetupPageFileName = "setup.html";
         private static readonly object LogLock = new object();
 
         private static string _launcherLogPath;
@@ -496,6 +498,10 @@ namespace AutoClipper.Launcher
                 ServerHandle web = null;
                 bool startupSucceeded = false;
                 bool userCancelled = false;
+                SetupScreen screen = null; // Where a start with a window shows itself.
+                bool windowTried = false; // Setup used AutoClipper's own window, or wanted to.
+                bool browserOpened = false;
+                bool appWindowOpen = false; // The setup window went on to show the app.
 
                 Action<Action<int, string, string>, Func<string, bool>, Action<string, string, string, string, Action, string>> runStartup =
                     delegate(
@@ -522,6 +528,7 @@ namespace AutoClipper.Launcher
                             {
                                 activeStage = "setup";
                                 relevantLog = setupLogPath;
+                                RequireSafeFolder(installDir);
                                 RunSetup(installDir, appDir, setupLogPath, setupJob, setProgress, askYesNo);
                             }
                             ThrowIfCancelled();
@@ -530,7 +537,7 @@ namespace AutoClipper.Launcher
                             _step = "starting AutoClipper";
                             relevantLog = _launcherLogPath;
                             ManualResetEvent windowChosen = null;
-                            if (!options.NoBrowser)
+                            if (!options.NoBrowser && !windowTried)
                             {
                                 windowChosen = PrepareAppWindow(installDir, dataDir, profileDir);
                             }
@@ -575,15 +582,14 @@ namespace AutoClipper.Launcher
                                 ThrowIfCancelled();
                                 if (!works)
                                 {
-                                    // The same rule as a planned setup: repairing deletes folders.
-                                    string folderDetail;
-                                    string folderProblem = LauncherLogic.CheckInstallFolder(installDir, out folderDetail);
-                                    if (folderProblem != null)
-                                    {
-                                        throw new SetupException("Repair refused: " + folderDetail + ". Nothing was changed.", folderProblem);
-                                    }
+                                    RequireSafeFolder(installDir);
                                     Log("The Python environment failed its check; repairing it.");
                                     needsSetup = true;
+                                    if (screen != null)
+                                    {
+                                        windowChosen.WaitOne();
+                                        screen.UseWindow();
+                                    }
                                     setProgress(8, "Repairing AutoClipper's components...", "Repairing AutoClipper...");
                                     activeStage = "setup";
                                     relevantLog = setupLogPath;
@@ -603,9 +609,13 @@ namespace AutoClipper.Launcher
                             setProgress(99, "Opening AutoClipper...", null);
                             if (!options.NoBrowser)
                             {
-                                windowChosen.WaitOne();
+                                if (windowChosen != null)
+                                {
+                                    windowChosen.WaitOne();
+                                }
                                 if (_windowHost == null)
                                 {
+                                    browserOpened = true;
                                     OpenBrowserWindow(options, profileDir, browserStatePath);
                                 }
                             }
@@ -669,12 +679,7 @@ namespace AutoClipper.Launcher
                 }
                 else
                 {
-                    string heading = needsSetup
-                        ? (options.Repair ? "Repairing AutoClipper..." : "Setting up AutoClipper...")
-                        : "Starting AutoClipper...";
-                    string initialStatus = needsSetup ? "Preparing setup..." : "Checking AutoClipper...";
-
-                    SetupForm form = new SetupForm(heading, initialStatus, appIcon, delegate
+                    Action cancel = delegate
                     {
                         _cancelRequested = true;
                         ChildProcess setupProc = _activeSetupProcess;
@@ -688,39 +693,131 @@ namespace AutoClipper.Launcher
                         {
                             runningServerJob.TerminateAll();
                         }
-                    });
-                    _setupForm = form;
-
-                    form.Shown += delegate
+                    };
+                    string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
+                    screen = new SetupScreen(
+                        envState == EnvironmentState.Missing && !options.Repair && !LauncherLogic.HasOpenedBefore(profileDir, windowDir),
+                        Path.Combine(windowDir, LauncherLogic.IntroFileName),
+                        Log);
+                    Thread worker = new Thread(delegate()
                     {
-                        Thread worker = new Thread(delegate()
+                        for (;;)
                         {
                             bool showedError = false;
                             runStartup(
-                                delegate(int pct, string status, string head)
-                                {
-                                    form.SetProgressSafe(pct, status, head);
-                                },
-                                delegate(string question)
-                                {
-                                    return form.AskYesNoSafe(question);
-                                },
+                                screen.Progress,
+                                screen.Ask,
                                 delegate(string head, string friendly, string details, string logPath, Action repair, string actionLabel)
                                 {
                                     showedError = true;
-                                    form.ShowErrorSafe(head, friendly, details, logPath, repair, actionLabel);
+                                    screen.ShowError(head, friendly, details, logPath, repair, actionLabel);
                                 });
                             if (!showedError)
                             {
-                                form.CloseSafe();
+                                break;
                             }
-                        });
-                        worker.IsBackground = true;
-                        worker.Start();
+                            screen.WaitForRetry();
+                            Log("Setting up again from the window.");
+                            needsSetup = true;
+                        }
+                        screen.Finish(NewHandoffUrl);
+                    });
+                    worker.IsBackground = true;
+                    bool workerStarted = false;
+                    Action startWorker = delegate
+                    {
+                        if (!workerStarted)
+                        {
+                            workerStarted = true;
+                            worker.Start();
+                        }
                     };
 
-                    Application.Run(form);
-                    _setupForm = null;
+                    // A start that has to download shows AutoClipper's own window straight away. The
+                    // small box is for every other start, and for when that window can't open.
+                    bool wantWindow = needsSetup;
+                    if (wantWindow)
+                    {
+                        screen.Progress(0, "Preparing setup...", null);
+                        _windowHost = ChooseAppWindow(installDir);
+                        if (_windowHost != null)
+                        {
+                            _windowFolderProblem = PrepareWindowFolder(windowDir, profileDir);
+                        }
+                    }
+                    for (;;)
+                    {
+                        string setupPage = Path.Combine(installDir, SetupPageFileName);
+                        if (wantWindow && _windowHost != null && _windowFolderProblem == null && File.Exists(setupPage))
+                        {
+                            windowTried = true;
+                            startWorker();
+                            string failure;
+                            RunWindow(
+                                delegate(Action<string> failed)
+                                {
+                                    Form window = _windowHost.CreateSetupWindow(
+                                        new Uri(setupPage, UriKind.Absolute).AbsoluteUri,
+                                        windowDir,
+                                        Path.Combine(windowDir, LauncherLogic.AppWindowPlacementFileName),
+                                        appIcon,
+                                        delegate { return startupSucceeded && (backend.HasExited || web.HasExited); },
+                                        Log,
+                                        failed,
+                                        screen.OnWord);
+                                    screen.Attach((ISetupWindow)window);
+                                    return window;
+                                },
+                                out failure);
+                            if (failure == null)
+                            {
+                                if (startupSucceeded)
+                                {
+                                    appWindowOpen = true;
+                                }
+                                else if (!screen.ShowingError)
+                                {
+                                    Log("The window was closed during setup.");
+                                    userCancelled = true;
+                                    cancel();
+                                }
+                                break;
+                            }
+                            Log("AutoClipper's window failed (" + failure + "); using the browser instead.");
+                            _windowHost = null;
+                            if (screen.Finished)
+                            {
+                                break;
+                            }
+                        }
+                        wantWindow = false;
+
+                        SetupForm form = new SetupForm(
+                            needsSetup
+                                ? (options.Repair ? "Repairing AutoClipper..." : "Setting up AutoClipper...")
+                                : "Starting AutoClipper...",
+                            needsSetup ? "Preparing setup..." : "Checking AutoClipper...",
+                            appIcon,
+                            cancel);
+                        _setupForm = form;
+                        form.Shown += delegate
+                        {
+                            if (screen.Finished)
+                            {
+                                form.CloseSafe();
+                                return;
+                            }
+                            screen.Attach(form);
+                            startWorker();
+                        };
+                        Application.Run(form);
+                        _setupForm = null;
+                        if (!screen.WindowWanted)
+                        {
+                            break;
+                        }
+                        wantWindow = true;
+                    }
                 }
 
                 if (!startupSucceeded || userCancelled)
@@ -748,16 +845,25 @@ namespace AutoClipper.Launcher
                     }
                     else
                     {
-                        bool shown = false;
-                        if (_windowHost != null)
+                        if (!appWindowOpen && _windowHost != null)
                         {
                             string failure;
-                            exitCode = RunAppWindow(_windowHost, dataDir, backend, web, appIcon, out failure);
-                            _windowHost = null;
-                            shown = failure == null;
-                            if (!shown)
+                            RunAppWindow(_windowHost, dataDir, backend, web, appIcon, out failure);
+                            appWindowOpen = failure == null;
+                            if (!appWindowOpen)
                             {
                                 Log("AutoClipper's window couldn't show the app (" + failure + "); opening the browser's app window instead.");
+                            }
+                        }
+                        _windowHost = null;
+                        if (appWindowOpen)
+                        {
+                            exitCode = AfterAppWindow(backend, web, appIcon);
+                        }
+                        else
+                        {
+                            if (!browserOpened)
+                            {
                                 try
                                 {
                                     OpenBrowserWindow(options, profileDir, browserStatePath);
@@ -767,9 +873,6 @@ namespace AutoClipper.Launcher
                                     Log("Couldn't open the browser's app window: " + ex.Message);
                                 }
                             }
-                        }
-                        if (!shown)
-                        {
                             exitCode = MonitorBrowserOrFallback(backend, web, appIcon);
                         }
                     }
@@ -936,10 +1039,10 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Show AutoClipper's own window until it is closed. Returns the exit code; when WebView2
-        /// couldn't show the app, <paramref name="failure"/> says why and nothing else happened.
+        /// Show the app in AutoClipper's own window until it is closed; when WebView2 couldn't show
+        /// it, <paramref name="failure"/> says why and nothing else happened.
         /// </summary>
-        private static int RunAppWindow(
+        private static void RunAppWindow(
             WindowHost host,
             string dataDir,
             ServerHandle backend,
@@ -951,8 +1054,37 @@ namespace AutoClipper.Launcher
             if (_windowFolderProblem != null)
             {
                 failure = _windowFolderProblem;
-                return 0;
+                return;
             }
+            RunWindow(
+                delegate(Action<string> failed)
+                {
+                    // Like the browser window, the app window signs in by opening a fresh handoff
+                    // file, which posts a one-time ticket for the session cookie (#364).
+                    return host.CreateWindow(
+                        NewHandoffUrl(),
+                        windowDir,
+                        Path.Combine(windowDir, LauncherLogic.AppWindowPlacementFileName),
+                        appIcon,
+                        delegate { return backend.HasExited || web.HasExited; },
+                        Log,
+                        failed);
+                },
+                out failure);
+        }
+
+        private static string NewHandoffUrl()
+        {
+            return new Uri(_desktopSession.WriteHandoff(), UriKind.Absolute).AbsoluteUri;
+        }
+
+        /// <summary>
+        /// Create one of <see cref="WindowHost"/>'s windows and run it until it closes.
+        /// <paramref name="create"/> gets what the window calls when WebView2 lets it down, which
+        /// ends up in <paramref name="failure"/>; null means it was closed normally.
+        /// </summary>
+        private static void RunWindow(Func<Action<string>, Form> create, out string failure)
+        {
             string initFailure = null;
             Form window = null;
             // Only the app window is per-monitor DPI aware; everything else keeps the process's
@@ -964,24 +1096,14 @@ namespace AutoClipper.Launcher
                 : "Per-monitor DPI awareness isn't available; the app window uses the system DPI.");
             try
             {
-                // Like the browser window, the app window signs in by opening a fresh handoff
-                // file, which posts a one-time ticket for the session cookie (#364).
-                string handoffUrl = new Uri(_desktopSession.WriteHandoff(), UriKind.Absolute).AbsoluteUri;
-                window = host.CreateWindow(
-                    handoffUrl,
-                    windowDir,
-                    Path.Combine(windowDir, LauncherLogic.AppWindowPlacementFileName),
-                    appIcon,
-                    delegate { return backend.HasExited || web.HasExited; },
-                    Log,
-                    delegate(string reason) { initFailure = reason; });
+                window = create(delegate(string reason) { initFailure = reason; });
             }
             catch (Exception ex)
             {
-                host.StopEarly();
+                _windowHost.StopEarly();
                 NativeMethods.RestoreThreadDpiAwareness(previousDpi);
                 failure = "the window didn't open: " + ex.GetType().Name + ": " + ex.Message;
-                return 0;
+                return;
             }
 
             _appWindow = window;
@@ -997,10 +1119,11 @@ namespace AutoClipper.Launcher
             }
 
             failure = initFailure;
-            if (failure != null)
-            {
-                return 0;
-            }
+        }
+
+        /// <summary>The app window closed: by the person using it, or because a server stopped.</summary>
+        private static int AfterAppWindow(ServerHandle backend, ServerHandle web, Icon appIcon)
+        {
             if (backend.HasExited)
             {
                 return ReportServerStopped(backend, appIcon);
@@ -1233,6 +1356,17 @@ namespace AutoClipper.Launcher
                 }
             }
             return LauncherLogic.ExtrasNone;
+        }
+
+        /// <summary>Setup and repair delete folders: refuse unless this one is Setup's own.</summary>
+        private static void RequireSafeFolder(string installDir)
+        {
+            string detail;
+            string problem = LauncherLogic.CheckInstallFolder(installDir, out detail);
+            if (problem != null)
+            {
+                throw new SetupException("Setup refused: " + detail + ". Nothing was changed.", problem);
+            }
         }
 
         private static void ThrowIfCancelled()

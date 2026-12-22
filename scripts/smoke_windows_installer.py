@@ -28,8 +28,9 @@ WINDOW_FILES = (
     "Microsoft.Web.WebView2.WinForms.dll",
     "WebView2Loader.dll",
     "WebView2-LICENSE.txt",
+    "setup.html",
 )
-"""AutoClipper's own window and the WebView2 SDK files it needs, next to AutoClipper.exe."""
+"""AutoClipper's own window, its setup page and the WebView2 SDK files, next to AutoClipper.exe."""
 
 
 def _pid_alive(pid: int) -> bool:

@@ -65,6 +65,10 @@ namespace AutoClipper.Launcher
         /// <summary>How much of a long error <b>Copy details</b> keeps: the end says what failed.</summary>
         public const int MaxErrorLength = 4000;
 
+        // What the app's welcome screen is told about the first setup's welcome.
+        public const string IntroSeen = "intro";
+        public const string IntroSkipped = "skipped";
+
         private static readonly int[] LockRetryDelaysMs = { 100, 250, 500, 1000, 2000 };
 
         private static readonly Regex UserFolderRegex = new Regex(
@@ -231,6 +235,49 @@ namespace AutoClipper.Launcher
             {
                 return null;
             }
+        }
+
+        // --- The setup page ----------------------------------------------------------------------
+
+        /// <summary>
+        /// One event for the setup page (<c>packaging/setup.html</c> lists them) as JSON, from names
+        /// and their values: text, a whole number, true or false, or null.
+        /// </summary>
+        public static string SetupEvent(string name, params object[] fields)
+        {
+            StringBuilder json = new StringBuilder("{\"event\":");
+            AppendJson(json, name);
+            for (int i = 0; i < fields.Length; i += 2)
+            {
+                json.Append(',');
+                AppendJson(json, fields[i]);
+                json.Append(':');
+                AppendJson(json, fields[i + 1]);
+            }
+            return json.Append('}').ToString();
+        }
+
+        private static void AppendJson(StringBuilder json, object value)
+        {
+            string text = value as string;
+            if (text == null)
+            {
+                json.Append(value == null ? "null" : Convert.ToString(value, CultureInfo.InvariantCulture).ToLowerInvariant());
+                return;
+            }
+            json.Append('"');
+            foreach (char c in text)
+            {
+                if (c >= ' ' && c <= '~' && c != '"' && c != '\\' && c != '<')
+                {
+                    json.Append(c);
+                }
+                else
+                {
+                    json.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                }
+            }
+            json.Append('"');
         }
 
         // --- Copy details ------------------------------------------------------------------------

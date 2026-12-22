@@ -251,7 +251,7 @@ namespace AutoClipper.Launcher
         /// First launch: Python and the packages download from 8% to 70%, then install (72%, 76%).
         /// </summary>
         public static readonly SetupPhase ComponentsPhase =
-            new SetupPhase("AutoClipper's components", DownloadStartPercent, DownloadEndPercent, 72, 76, InstallingStatus);
+            new SetupPhase("AutoClipper", DownloadStartPercent, DownloadEndPercent, 72, 76, InstallingStatus);
 
         /// <summary>
         /// The optional captions retry has its own stretch after that (76% to 84%), so the bar
@@ -1226,6 +1226,12 @@ namespace AutoClipper.Launcher
 
         public const string AppWindowPlacementFileName = "placement.txt";
 
+        /// <summary>
+        /// In the app window's folder once the first setup's welcome was seen or skipped, holding
+        /// <see cref="SetupLogic.IntroSeen"/> or <see cref="SetupLogic.IntroSkipped"/>.
+        /// </summary>
+        public const string IntroFileName = "intro.txt";
+
         /// <summary>In the app window's folder until its window has shown the app once.</summary>
         public const string NeverOpenedFileName = "never-opened";
 
@@ -1276,6 +1282,17 @@ namespace AutoClipper.Launcher
                     try { Directory.Delete(staging, true); } catch { }
                 }
             }
+        }
+
+        /// <summary>
+        /// Whether AutoClipper has shown the app on this PC before, in either window. Call it before
+        /// the app window's folder is prepared for this launch.
+        /// </summary>
+        public static bool HasOpenedBefore(string browserProfileDir, string appWindowDir)
+        {
+            return Directory.Exists(Path.Combine(browserProfileDir, "Default"))
+                || (Directory.Exists(Path.Combine(appWindowDir, "EBWebView"))
+                    && !File.Exists(Path.Combine(appWindowDir, NeverOpenedFileName)));
         }
 
         /// <summary>The app window showed the app: from now on its own page data counts.</summary>

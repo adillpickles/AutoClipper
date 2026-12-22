@@ -17,15 +17,18 @@ namespace AutoClipper.Launcher
         private const string HostTypeName = "AutoClipper.Launcher.AppWindowHost";
 
         private readonly Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form> _createWindow;
+        private readonly Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Action<string>, Form> _createSetupWindow;
         private readonly Action<string, Action<string>> _runEarly;
         private readonly Action _stopEarly;
 
         private WindowHost(
             Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form> createWindow,
+            Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Action<string>, Form> createSetupWindow,
             Action<string, Action<string>> runEarly,
             Action stopEarly)
         {
             _createWindow = createWindow;
+            _createSetupWindow = createSetupWindow;
             _runEarly = runEarly;
             _stopEarly = stopEarly;
         }
@@ -68,6 +71,10 @@ namespace AutoClipper.Launcher
                     (Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form>)Delegate.CreateDelegate(
                         typeof(Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Form>),
                         host.GetMethod("CreateWindow", BindingFlags.Public | BindingFlags.Static));
+                Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Action<string>, Form> createSetup =
+                    (Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Action<string>, Form>)Delegate.CreateDelegate(
+                        typeof(Func<string, string, string, Icon, Func<bool>, Action<string>, Action<string>, Action<string>, Form>),
+                        host.GetMethod("CreateSetupWindow", BindingFlags.Public | BindingFlags.Static));
                 Action<string, Action<string>> runEarly = (Action<string, Action<string>>)Delegate.CreateDelegate(
                     typeof(Action<string, Action<string>>),
                     host.GetMethod("RunEarly", BindingFlags.Public | BindingFlags.Static));
@@ -79,7 +86,7 @@ namespace AutoClipper.Launcher
                     reason = "the WebView2 runtime isn't installed";
                     return null;
                 }
-                return new WindowHost(create, runEarly, stopEarly);
+                return new WindowHost(create, createSetup, runEarly, stopEarly);
             }
             catch (Exception ex)
             {
@@ -99,6 +106,23 @@ namespace AutoClipper.Launcher
             Action<string> initFailed)
         {
             return _createWindow(url, userDataDir, placementPath, icon, serverStopped, log, initFailed);
+        }
+
+        /// <summary>
+        /// The same window starting on the setup page; it is also an <see cref="ISetupWindow"/>.
+        /// <paramref name="onWord"/> gets what the page says, on the window's thread.
+        /// </summary>
+        public Form CreateSetupWindow(
+            string setupPageUrl,
+            string userDataDir,
+            string placementPath,
+            Icon icon,
+            Func<bool> serverStopped,
+            Action<string> log,
+            Action<string> initFailed,
+            Action<string> onWord)
+        {
+            return _createSetupWindow(setupPageUrl, userDataDir, placementPath, icon, serverStopped, log, initFailed, onWord);
         }
     }
 }

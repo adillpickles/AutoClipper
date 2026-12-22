@@ -46,7 +46,25 @@ namespace AutoClipper.Launcher
             Action<string> log,
             Action<string> initFailed)
         {
-            return new AppWindow(url, userDataDir, placementPath, icon, serverStopped, log, initFailed);
+            return new AppWindow(url, userDataDir, placementPath, icon, serverStopped, log, initFailed, null);
+        }
+
+        /// <summary>
+        /// The same window for a setup: it starts on the local setup page, shows what the launcher
+        /// sends it, and goes on to the app when told (<see cref="ISetupWindow"/>).
+        /// <paramref name="onWord"/> gets each word the page sends, on the window's thread.
+        /// </summary>
+        public static Form CreateSetupWindow(
+            string setupPageUrl,
+            string userDataDir,
+            string placementPath,
+            Icon icon,
+            Func<bool> serverStopped,
+            Action<string> log,
+            Action<string> initFailed,
+            Action<string> onWord)
+        {
+            return new AppWindow(setupPageUrl, userDataDir, placementPath, icon, serverStopped, log, initFailed, onWord);
         }
 
         /// <summary>
@@ -150,11 +168,11 @@ namespace AutoClipper.Launcher
         }
     }
 
-    internal sealed class AppWindow : Form
+    internal sealed class AppWindow : Form, ISetupWindow
     {
         private static readonly Color Canvas = Color.FromArgb(14, 14, 16);
 
-        private readonly string _url;
+        private string _url; // The local file it starts on: the setup page or the sign-in handoff.
         private readonly string _userDataDir;
         private readonly string _placementPath;
         private readonly Func<bool> _serverStopped;
@@ -164,6 +182,13 @@ namespace AutoClipper.Launcher
         private readonly Timer _healthTimer;
         private readonly Timer _loadTimer;
         private readonly Label _opening;
+        private readonly Action<string> _onWord;
+        private readonly object _eventLock = new object();
+        private string _event; // The setup page's latest state, sent once the page can show it.
+        private bool _setupPage; // Showing the setup page, or about to.
+        private bool _setupPageShown;
+        private string _firstRunScript;
+        private string _firstRunScriptId;
         private bool _closing;
         private bool _failed;
         private bool _ready;
@@ -182,8 +207,11 @@ namespace AutoClipper.Launcher
             Icon icon,
             Func<bool> serverStopped,
             Action<string> log,
-            Action<string> initFailed)
+            Action<string> initFailed,
+            Action<string> onWord)
         {
+            _onWord = onWord;
+            _setupPage = onWord != null;
             _url = url;
             _userDataDir = userDataDir;
             _placementPath = placementPath;
@@ -219,7 +247,8 @@ namespace AutoClipper.Launcher
             _opening.ForeColor = Color.FromArgb(161, 161, 170);
             _opening.Font = new Font("Segoe UI", 12f);
             _opening.TextAlign = ContentAlignment.MiddleCenter;
-            _opening.Text = "Opening AutoClipper...";
+            // The setup page needs a second or two at most: an empty window until then, not a flash of text.
+            _opening.Text = _setupPage ? string.Empty : "Opening AutoClipper...";
             Controls.Add(_opening);
             _opening.BringToFront();
 
@@ -242,14 +271,14 @@ namespace AutoClipper.Launcher
             // A WebView2 that never shows the app (stuck starting, or the sign-in page blocked)
             // hands over to the browser window instead of leaving an empty window.
             _loadTimer = new Timer();
-            _loadTimer.Interval = AppWindowLogic.LoadTimeoutMs;
+            _loadTimer.Interval = _setupPage ? AppWindowLogic.SetupPageTimeoutMs : AppWindowLogic.LoadTimeoutMs;
             _loadTimer.Tick += delegate
             {
                 _loadTimer.Stop();
                 if (!_ready)
                 {
-                    Fail("WebView2 didn't show the app within "
-                        + (AppWindowLogic.LoadTimeoutMs / 1000) + " seconds");
+                    Fail("WebView2 didn't show the " + (_setupPage ? "setup page" : "app") + " within "
+                        + (_loadTimer.Interval / 1000) + " seconds");
                 }
             };
         }
@@ -339,6 +368,7 @@ namespace AutoClipper.Launcher
                 {
                     core.ContextMenuRequested += OnContextMenuRequested;
                 }
+                SetPageRights(settings);
 
                 core.NavigationStarting += OnNavigationStarting;
                 core.NewWindowRequested += OnNewWindowRequested;
@@ -346,6 +376,11 @@ namespace AutoClipper.Launcher
                 core.DocumentTitleChanged += delegate { Text = AppWindowLogic.WindowTitle(core.DocumentTitle); };
                 core.ContainsFullScreenElementChanged += delegate { SetFullScreen(core.ContainsFullScreenElement); };
                 core.ProcessFailed += OnProcessFailed;
+                core.WebMessageReceived += OnWebMessageReceived;
+                if (_firstRunScript != null)
+                {
+                    _firstRunScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(_firstRunScript);
+                }
                 core.Navigate(_url);
             }
             catch (Exception ex)
@@ -355,14 +390,133 @@ namespace AutoClipper.Launcher
             }
         }
 
-        private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
+        /// <summary>
+        /// Only the setup page talks to the launcher. It also has nothing to reload, print or
+        /// right-click. Counts from the next navigation on.
+        /// </summary>
+        private void SetPageRights(CoreWebView2Settings settings)
         {
-            // The start page is the launcher's local handoff file; no other file: page opens.
-            if (string.Equals(e.Uri, _url, StringComparison.OrdinalIgnoreCase))
+            settings.IsWebMessageEnabled = _setupPage;
+            settings.AreBrowserAcceleratorKeysEnabled = !_setupPage;
+            settings.AreDefaultContextMenusEnabled = !_setupPage;
+            settings.IsZoomControlEnabled = !_setupPage;
+        }
+
+        // --- The setup page (ISetupWindow) ---------------------------------------------------------
+
+        public void Send(string eventJson)
+        {
+            lock (_eventLock)
+            {
+                _event = eventJson;
+            }
+            Post(SendLatest);
+        }
+
+        public void OpenApp(Func<string> url, string intro)
+        {
+            Post(delegate { LeaveSetupPage(url, intro); });
+        }
+
+        /// <summary>Run something on the window's thread; nothing when the window isn't open.</summary>
+        private void Post(Action action)
+        {
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke(action);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // It closed just now.
+            }
+        }
+
+        private void SendLatest()
+        {
+            string json;
+            lock (_eventLock)
+            {
+                json = _event;
+            }
+            if (!_setupPage || !_setupPageShown || json == null)
             {
                 return;
             }
-            NavigationAction action = AppWindowLogic.ClassifyNavigation(e.Uri);
+            try
+            {
+                _webView.CoreWebView2.PostWebMessageAsJson(json);
+            }
+            catch (Exception ex)
+            {
+                _log("Couldn't update the setup page: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        private async void LeaveSetupPage(Func<string> url, string intro)
+        {
+            if (!_setupPage || _failed || _closing)
+            {
+                return;
+            }
+            try
+            {
+                _setupPage = false;
+                _loadTimer.Stop();
+                _loadTimer.Interval = AppWindowLogic.LoadTimeoutMs;
+                _loadTimer.Start();
+                if (intro != null)
+                {
+                    // Kept in the app's own storage, so it survives a reload and goes nowhere else.
+                    _firstRunScript = "if (window === top && location.protocol === 'http:') "
+                        + "try { localStorage.setItem('autoclipper.first-run', '" + intro + "'); } catch (e) {}";
+                }
+                _url = url();
+                CoreWebView2 core = _webView.CoreWebView2;
+                if (core == null)
+                {
+                    return; // Still starting: StartWebView opens the new address.
+                }
+                SetPageRights(core.Settings);
+                if (_firstRunScript != null)
+                {
+                    _firstRunScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(_firstRunScript);
+                }
+                core.Navigate(_url);
+            }
+            catch (Exception ex)
+            {
+                Fail("The window couldn't go from setup to the app: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            if (!_setupPage || !AppWindowLogic.IsSameFile(e.Source, _url))
+            {
+                return;
+            }
+            string word;
+            try { word = e.TryGetWebMessageAsString(); }
+            catch (ArgumentException) { return; }
+            if (word == "close")
+            {
+                Close();
+                return;
+            }
+            _onWord(word);
+        }
+
+        private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            // The start page is a local file of the launcher's; no other file: page opens.
+            if (AppWindowLogic.IsSameFile(e.Uri, _url))
+            {
+                return;
+            }
+            NavigationAction action = _setupPage ? NavigationAction.Block : AppWindowLogic.ClassifyNavigation(e.Uri);
             if (action == NavigationAction.Allow)
             {
                 return;
@@ -411,6 +565,23 @@ namespace AutoClipper.Launcher
             }
             string source = _webView.CoreWebView2 != null ? _webView.CoreWebView2.Source : null;
             int status = e.HttpStatusCode;
+            if (_setupPage)
+            {
+                if (!e.IsSuccess)
+                {
+                    Fail("The setup page didn't load: " + e.WebErrorStatus);
+                }
+                else if (AppWindowLogic.IsSameFile(source, _url))
+                {
+                    _loadTimer.Stop();
+                    _setupPageShown = true;
+                    _opening.Visible = false;
+                    SendLatest();
+                    _webView.Focus();
+                    _log("Setup page shown (WebView2) hwnd=" + Handle.ToInt64());
+                }
+                return;
+            }
             if (!e.IsSuccess)
             {
                 _log("The app window couldn't load AutoClipper yet: " + e.WebErrorStatus);
@@ -421,6 +592,10 @@ namespace AutoClipper.Launcher
                 _ready = true;
                 _loadTimer.Stop();
                 _opening.Visible = false;
+                if (_firstRunScriptId != null)
+                {
+                    _webView.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_firstRunScriptId);
+                }
                 try
                 {
                     LauncherLogic.AppWindowOpened(_userDataDir);

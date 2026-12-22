@@ -67,6 +67,7 @@ ROOT_FILES = {
     "LICENSE": "LICENSE",
     "packaging/windows/AutoClipper.ico": "AutoClipper.ico",
     "packaging/windows/README.txt": "README.txt",
+    "packaging/setup.html": "setup.html",
 }
 LAUNCHER_SOURCES = (
     "packaging/windows/launcher/LauncherLogic.cs",
@@ -76,6 +77,7 @@ LAUNCHER_SOURCES = (
     "packaging/windows/launcher/BrowserSession.cs",
     "packaging/windows/launcher/InstancePipe.cs",
     "packaging/windows/launcher/SetupForm.cs",
+    "packaging/windows/launcher/SetupScreen.cs",
     "packaging/windows/launcher/WindowHost.cs",
     "packaging/windows/launcher/Program.cs",
 )

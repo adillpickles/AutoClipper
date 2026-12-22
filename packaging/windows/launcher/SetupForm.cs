@@ -313,23 +313,7 @@ namespace AutoClipper.Launcher
             _openLogsButton.FitWidth();
             _openLogsButton.Location = new Point(Margin_, 192);
             _openLogsButton.Visible = false;
-            _openLogsButton.Click += delegate
-            {
-                if (!string.IsNullOrEmpty(_logFolder) && Directory.Exists(_logFolder))
-                {
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo("explorer.exe", LauncherLogic.QuoteArg(_logFolder))
-                        {
-                            UseShellExecute = true
-                        });
-                    }
-                    catch
-                    {
-                        // Ignore Explorer failures.
-                    }
-                }
-            };
+            _openLogsButton.Click += delegate { OpenFolder(_logFolder); };
             Controls.Add(_openLogsButton);
 
             _copyButton = new PillButton("Copy details", false);
@@ -337,14 +321,9 @@ namespace AutoClipper.Launcher
             _copyButton.Visible = false;
             _copyButton.Click += delegate
             {
-                try
+                if (TryCopy(_details))
                 {
-                    Clipboard.SetDataObject(_details, true, 5, 100);
                     _copyButton.Text = "Copied";
-                }
-                catch (System.Runtime.InteropServices.ExternalException)
-                {
-                    // Another program is holding the clipboard; the button can be clicked again.
                 }
             };
             Controls.Add(_copyButton);
@@ -397,6 +376,42 @@ namespace AutoClipper.Launcher
             };
         }
 
+        /// <summary>Show a folder in Explorer, if it's there.</summary>
+        internal static void OpenFolder(string folder)
+        {
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+            {
+                return;
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", LauncherLogic.QuoteArg(folder)) { UseShellExecute = true });
+            }
+            catch
+            {
+                // Ignore Explorer failures.
+            }
+        }
+
+        /// <summary>Put text on the clipboard. False while another program holds it: the button can be clicked again.</summary>
+        internal static bool TryCopy(string text)
+        {
+            try
+            {
+                Clipboard.SetDataObject(text, true, 5, 100);
+                return true;
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                return false;
+            }
+        }
+
+        internal static string WindowsLines(string text)
+        {
+            return text != null ? text.Replace("\r\n", "\n").Replace("\n", "\r\n") : null;
+        }
+
         public void SetProgressSafe(int percent, string statusText, string heading)
         {
             if (IsDisposed)
@@ -446,7 +461,7 @@ namespace AutoClipper.Launcher
             }
             _inErrorState = true;
             _onRepair = onRepair;
-            _details = details != null ? details.Replace("\r\n", "\n").Replace("\n", "\r\n") : null;
+            _details = WindowsLines(details);
             _logFolder = !string.IsNullOrEmpty(logPath) ? Path.GetDirectoryName(logPath) : null;
 
             // Buttons, left to right: help (logs, details), then Close and the action. Their labels
