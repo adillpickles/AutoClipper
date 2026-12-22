@@ -31,6 +31,7 @@ import {
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  apiMode,
   ApiRequestError,
   getApiClient,
   requestErrorMessage,
@@ -449,7 +450,18 @@ export function SetupView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId, attempt, sample]);
 
-  // An earlier analysis of this VOD draws its chat activity on the range strip.
+  // Pictures from the whole video on the range strip; the in-browser modes have no server for them.
+  const framesUrl = useCallback(
+    (count: number) =>
+      videoId !== null && apiMode() === "http"
+        ? getApiClient().resolveUrl(
+            `/api/v1/vods/${encodeURIComponent(videoId)}/frames?count=${count}`,
+          )
+        : null,
+    [videoId],
+  );
+
+  // An earlier analysis of this VOD draws its chat activity (or loudness) on the range strip.
   const existingJobId =
     load.kind === "ready" ? load.info.existing_job_id : null;
   const activity =
@@ -616,6 +628,7 @@ export function SetupView() {
                 activity={activity}
                 disabled={!rangeEditable(info.duration_s)}
                 youtube={isYouTubeVideoId(info.video_id)}
+                framesUrl={framesUrl}
                 onStart={(s) =>
                   setDraft((d) =>
                     d ? withRangeStart(d, s, info.duration_s) : d,
