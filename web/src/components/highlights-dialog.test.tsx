@@ -446,6 +446,22 @@ describe("HighlightsDialog editing clips", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps the trim of a moment that was trimmed and then unticked", () => {
+    render(dialog(vi.fn()));
+
+    const end2 = screen.getByLabelText("End of moment #2") as HTMLInputElement;
+    fireEvent.change(end2, { target: { value: "4:40" } });
+    fireEvent.blur(end2);
+    fireEvent.click(screen.getAllByRole("checkbox")[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit clips" }));
+    cleanup();
+    render(dialog(vi.fn()));
+
+    expect(
+      (screen.getByLabelText("End of moment #2") as HTMLInputElement).value,
+    ).toBe("4:40");
+  });
+
   it("saves the draft and picked trims, then opens the editor on the first pick in play order", () => {
     rememberTrim("job_1", "c001", { start_s: 112.5, end_s: 151 });
     const onClose = vi.fn();

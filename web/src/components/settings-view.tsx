@@ -52,8 +52,11 @@ type Load =
       profiles: ProfileSettings | null;
       /** Null on a server without the AI helper (#385), and in the sample. */
       aiHelper: AiHelperSettings | null;
-      /** "failed" when the sizes couldn't be read; null without `/storage` and in the sample. */
-      storage: StorageUsage | "failed" | null;
+      /**
+       * "checking" while a slow disk holds the sizes up, "failed" when they couldn't be read; null
+       * without `/storage` and in the sample.
+       */
+      storage: StorageUsage | "checking" | "failed" | null;
       /** Edits the last visit to Settings couldn't save. */
       unsaved: UnsavedProfiles | null;
       capabilities: ServerCapabilities;
@@ -123,6 +126,9 @@ function SettingsSkeleton() {
   );
 }
 
+/** How long the page waits for the Storage sizes before it opens without them. */
+const STORAGE_HEAD_START_MS = 1000;
+
 const PROFILES: SettingsGroup = { id: "profiles", label: "Profiles" };
 const FOLDER: SettingsGroup = { id: "output-folder", label: "Output folder" };
 const STORAGE: SettingsGroup = { id: "storage", label: "Storage" };
@@ -154,6 +160,13 @@ export function SettingsView() {
   useEffect(() => {
     let cancelled = false;
     const client = getApiClient();
+    const storageLoad = sample
+      ? Promise.resolve(null)
+      : client
+          .getStorage()
+          .catch((error: unknown) =>
+            noProfilesEndpoint(error) ? null : ("failed" as const),
+          );
     Promise.all([
       client.getSettings(),
       // Coming back right after leaving: the save sent on the way out comes first.
@@ -170,14 +183,14 @@ export function SettingsView() {
             if (noProfilesEndpoint(error)) return null;
             throw error;
           }),
-      sample
-        ? Promise.resolve(null)
-        : client
-            .getStorage()
-            // Only the Storage group waits on the disk; the rest of the page still opens.
-            .catch((error: unknown) =>
-              noProfilesEndpoint(error) ? null : ("failed" as const),
-            ),
+      // Sizes usually arrive with the rest. A slow disk (an output folder on a network share
+      // that's off) holds up only the Storage group.
+      Promise.race([
+        storageLoad,
+        new Promise<"checking">((resolve) =>
+          setTimeout(() => resolve("checking"), STORAGE_HEAD_START_MS),
+        ),
+      ]),
     ])
       .then(([settings, profiles, health, aiHelper, storage]) => {
         if (cancelled) return;
@@ -195,6 +208,13 @@ export function SettingsView() {
           },
           capabilities,
           welcome: onboardingAvailable(health),
+        });
+        if (storage !== "checking") return;
+        void storageLoad.then((sizes) => {
+          if (cancelled) return;
+          setLoad((current) =>
+            current.kind === "ready" ? { ...current, storage: sizes } : current,
+          );
         });
       })
       .catch((reason: unknown) => {

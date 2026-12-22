@@ -255,8 +255,11 @@ export function draftOptions(
         ? draft.rangeEndS
         : null,
     clip_length: draft.clipLength,
-    // Omitted when automatic (null is the server's default), so older servers keep working.
-    ...(draft.clipCount !== null ? { clip_count: draft.clipCount } : {}),
+    // Omitted when automatic (null is the server's default), so older servers keep working, and
+    // for highlights alone: the page hides it then, but it would still limit the video's moments.
+    ...(draft.clips && draft.clipCount !== null
+      ? { clip_count: draft.clipCount }
+      : {}),
     outputs: { clips: draft.clips, highlights: draft.highlights },
     layout: draft.layout,
     caption_style: draft.captionStyle,

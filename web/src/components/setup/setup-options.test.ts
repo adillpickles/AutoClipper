@@ -277,6 +277,13 @@ describe("clip count", () => {
     expect(draftOptions(withClipCount(base, 7), 3 * HOUR).clip_count).toBe(7);
   });
 
+  it("leaves a hidden clip count out of a highlights-only job", () => {
+    const highlightsOnly = withTone(withClipCount(base, 2), "highlights");
+    expect(draftOptions(highlightsOnly, 3 * HOUR)).not.toHaveProperty(
+      "clip_count",
+    );
+  });
+
   it("shows the count in the folded summary", () => {
     expect(customiseSummary(base, 3 * HOUR)).toContain("12 clips");
     expect(customiseSummary(withClipCount(base, 7), 3 * HOUR)).toContain(

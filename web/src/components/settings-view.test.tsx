@@ -1279,6 +1279,29 @@ describe("SettingsView: storage", () => {
     ).toBe("#storage");
   });
 
+  it("opens the rest of the page while a slow disk holds the sizes up", async () => {
+    let answer: (usage: ReturnType<typeof storageUsage>) => void = () => {};
+    state.getStorage.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    render(<SettingsView />);
+
+    const section = await screen.findByTestId(
+      "storage-section",
+      {},
+      { timeout: 3000 },
+    );
+    await profileList();
+    expect(
+      within(section).getByText("Checking how much space is used…"),
+    ).toBeTruthy();
+
+    answer(storageUsage());
+    expect(await screen.findByText(/Free space on this drive:/)).toBeTruthy();
+  });
+
   it("is left out on a server without /storage", async () => {
     state.getStorage.mockRejectedValue(
       new ApiRequestError(404, {

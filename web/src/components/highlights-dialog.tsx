@@ -483,16 +483,18 @@ export function HighlightsDialog({
   }
 
   /**
-   * Save the shown trims and picker draft for the picked moments, then open the clip editor on
-   * them in play order. The draft keeps its lists as ordered lists (duplicates and positions
-   * included) so the picker comes back exactly as it was.
+   * Save the picked moments' trims, any trim moved here and the picker's draft, then open the
+   * clip editor on the picked moments in play order. The draft keeps its lists as ordered lists
+   * (duplicates and positions included) so the picker comes back exactly as it was.
    */
   function editPickedClips() {
     const picked = sequence.map((item) => item.candidate_id);
     if (picked.length === 0) return;
     for (const candidate of candidates) {
       const trim = trims[candidate.candidate_id];
-      if (!trim?.checked) continue;
+      const own = overrides[candidate.candidate_id];
+      const moved = own?.start_s !== undefined || own?.end_s !== undefined;
+      if (!trim.checked && !moved) continue;
       if (
         Math.abs(trim.start_s - candidate.start_s) <= 1e-6 &&
         Math.abs(trim.end_s - candidate.end_s) <= 1e-6

@@ -226,11 +226,13 @@ describe("StorageSection: confirmation dialogs", () => {
       within(dialog).getByRole("button", { name: "Delete videos and audio" }),
     );
 
-    expect(await screen.findByText("Freed 2 GB.")).toBeTruthy();
+    const freed = await screen.findByText("Freed 2 GB.");
     expect(state.cleanupStorage).toHaveBeenCalledWith({
       target: "source_media",
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+    // The button that opened the dialog is gone: focus moves to the result, not to the page.
+    await waitFor(() => expect(document.activeElement).toBe(freed));
     expect(screen.getByText("7 GB")).toBeTruthy();
     expect(screen.queryByText("2 GB")).toBeNull();
     expect(
@@ -256,7 +258,7 @@ describe("StorageSection: confirmation dialogs", () => {
     });
     expect(
       within(dialog).getByText(
-        "Frees 3 MB. This includes clips kept from analyses you deleted. You have no copies in an output folder, so these are the only ones.",
+        "Frees 3 MB. This includes clips kept from analyses you deleted. You have no copies in an output folder, so these are the only ones. Opening an analysis makes its clips again.",
       ),
     ).toBeTruthy();
     fireEvent.click(

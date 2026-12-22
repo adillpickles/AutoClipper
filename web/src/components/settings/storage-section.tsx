@@ -83,7 +83,7 @@ function ConfirmDialog({
       copies && copies.bytes > 0
         ? "Copies in your output folder stay."
         : "You have no copies in an output folder, so these are the only ones."
-    }`;
+    } Opening an analysis makes its clips again.`;
     confirm = "Delete clips and highlights";
   } else {
     title = "Clear working files and caches?";
@@ -164,8 +164,11 @@ export function StorageSection({
   initial,
   mock,
 }: {
-  /** The sizes as the page loaded them; "failed" when they couldn't be read (tried again here). */
-  initial: StorageUsage | "failed" | null;
+  /**
+   * The sizes as the page loaded them; "checking" until a slow disk answers, "failed" when they
+   * couldn't be read (tried again here).
+   */
+  initial: StorageUsage | "checking" | "failed" | null;
   /** Browser mock mode: no files to measure; show the backend note only. */
   mock: boolean;
 }) {
@@ -178,11 +181,17 @@ export function StorageSection({
     setUsage(initial);
   }
   const [dialog, setDialog] = useState<DialogState | null>(null);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<{ text: string } | null>(null);
+  const statusRef = useRef<HTMLParagraphElement | null>(null);
+  // The button that opened the dialog is gone once its row is empty: keep the keyboard's place.
+  useEffect(() => {
+    if (status) statusRef.current?.focus();
+  }, [status]);
 
   // While a job or render runs (or the sizes couldn't be read), look again until it's over.
   const waiting =
     !mock &&
+    usage !== "checking" &&
     (usage === "failed" ||
       (usage !== null && (usage.busy || usage.vods.some((v) => v.in_use))));
   useEffect(() => {
@@ -237,7 +246,7 @@ export function StorageSection({
     );
   }
 
-  if (usage === "failed") {
+  if (usage === "checking" || usage === "failed") {
     return (
       <section
         aria-labelledby={headingId}
@@ -246,7 +255,9 @@ export function StorageSection({
       >
         {heading}
         <p className="text-sm text-ink-secondary">
-          Couldn’t read how much space is used. Trying again…
+          {usage === "checking"
+            ? "Checking how much space is used…"
+            : "Couldn’t read how much space is used. Trying again…"}
         </p>
       </section>
     );
@@ -264,7 +275,7 @@ export function StorageSection({
     if (result.failed_files > 0) {
       text += ` ${result.failed_files} ${result.failed_files === 1 ? "file" : "files"} couldn’t be removed. Close anything using them and try again.`;
     }
-    setStatus(text);
+    setStatus({ text });
   }
 
   return (
@@ -380,7 +391,15 @@ export function StorageSection({
         </p>
       )}
       <div role="status" className="text-sm empty:hidden">
-        {status && <p className="text-ink-secondary">{status}</p>}
+        {status && (
+          <p
+            ref={statusRef}
+            tabIndex={-1}
+            className="text-ink-secondary outline-none"
+          >
+            {status.text}
+          </p>
+        )}
       </div>
       {dialog !== null && (
         <ConfirmDialog

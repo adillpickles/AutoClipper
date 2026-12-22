@@ -165,6 +165,7 @@ describe("the job's caption options (#313)", () => {
     };
     expect(normalizedCaptionOptions({ placement_y: 0.75 })).toEqual(lower);
     expect(normalizedCaptionOptions({ placement_y: null })).toBeNull();
+    expect(normalizedCaptionOptions({ placement_y: 1.2 })).toBeNull();
     expect(
       sameCaptionOptions(
         { placement_y: 0.75 },
