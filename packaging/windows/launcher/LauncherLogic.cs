@@ -146,13 +146,25 @@ namespace AutoClipper.Launcher
         public readonly string Stage;
         public readonly string LogPath;
         public readonly bool PortConflict;
+        public readonly bool TimedOut;
 
-        public ServerStartException(string stage, string message, string logPath, bool portConflict)
+        public ServerStartException(
+            string stage, string message, string logPath, bool portConflict, bool timedOut = false)
             : base(message)
         {
             Stage = stage;
             LogPath = logPath;
             PortConflict = portConflict;
+            TimedOut = timedOut;
+        }
+
+        /// <summary>
+        /// Whether the backend stopped (or couldn't be run) in a way a broken Python environment
+        /// explains, so the components are worth checking. A slow PC or a taken port isn't one.
+        /// </summary>
+        public bool MayBeBrokenComponents
+        {
+            get { return Stage == "backend" && !PortConflict && !TimedOut; }
         }
     }
 

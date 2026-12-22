@@ -514,33 +514,9 @@ namespace AutoClipper.Launcher
                             LauncherLogic.EnsureUserEnvFile(envFile, LauncherLogic.DesktopEnvTemplate);
 
                             string setupLogPath = Path.Combine(logsDir, "setup.log");
-                            if (!needsSetup)
+                            if (!needsSetup && stamp != null && stamp.Extras == LauncherLogic.ExtrasNone)
                             {
-                                _step = "checking the components";
-                                setProgress(20, "Checking AutoClipper...", null);
-                                bool works;
-                                using (StreamWriter setupLog = OpenLogWriter(setupLogPath, true))
-                                {
-                                    works = CheckPython(installDir, appDir, setupJob, setupLog, SetupLogic.QuickCheckImports) == null;
-                                }
-                                if (!works)
-                                {
-                                    ThrowIfCancelled();
-                                    // The same rule as a planned setup: repairing deletes folders.
-                                    string folderDetail;
-                                    string folderProblem = LauncherLogic.CheckInstallFolder(installDir, out folderDetail);
-                                    if (folderProblem != null)
-                                    {
-                                        throw new SetupException("Repair refused: " + folderDetail + ". Nothing was changed.", folderProblem);
-                                    }
-                                    Log("The Python environment failed its check; repairing it.");
-                                    needsSetup = true;
-                                    setProgress(8, "Repairing AutoClipper's components...", "Repairing AutoClipper...");
-                                }
-                                else if (stamp != null && stamp.Extras == LauncherLogic.ExtrasNone)
-                                {
-                                    Log("Captions aren't installed (setup finished without them). Use Modify in Windows' Installed apps to try again.");
-                                }
+                                Log("Captions aren't installed (setup finished without them). Use Modify in Windows' Installed apps to try again.");
                             }
 
                             if (needsSetup)
@@ -559,18 +535,68 @@ namespace AutoClipper.Launcher
                             {
                                 windowChosen = PrepareAppWindow(installDir, dataDir, profileDir);
                             }
-                            StartServers(
-                                installDir,
-                                appDir,
-                                dataDir,
-                                logsDir,
-                                LauncherLogic.DesktopHandoffPath(defaultLocalAppData, instanceKey),
-                                options,
-                                setProgress,
-                                needsSetup,
-                                out serverJob,
-                                out backend,
-                                out web);
+                            Action startServers = delegate
+                            {
+                                StartServers(
+                                    installDir,
+                                    appDir,
+                                    dataDir,
+                                    logsDir,
+                                    LauncherLogic.DesktopHandoffPath(defaultLocalAppData, instanceKey),
+                                    options,
+                                    setProgress,
+                                    needsSetup,
+                                    out serverJob,
+                                    out backend,
+                                    out web);
+                            };
+                            try
+                            {
+                                startServers();
+                            }
+                            catch (ServerStartException ex)
+                            {
+                                if (needsSetup || !ex.MayBeBrokenComponents)
+                                {
+                                    throw;
+                                }
+                                ThrowIfCancelled();
+                                // Checking the components takes as long as a good part of the start, and
+                                // a backend that starts has already loaded them: only one that stops
+                                // gets them checked, and repaired when they are broken.
+                                Log("The backend didn't start (" + SetupLogic.DescribeError(ex) + "); checking the components.");
+                                activeStage = "startup";
+                                _step = "checking the components";
+                                setProgress(20, "Checking AutoClipper...", null);
+                                bool works;
+                                using (StreamWriter setupLog = OpenLogWriter(setupLogPath, true))
+                                {
+                                    works = CheckPython(installDir, appDir, setupJob, setupLog, SetupLogic.QuickCheckImports) == null;
+                                }
+                                ThrowIfCancelled();
+                                if (!works)
+                                {
+                                    // The same rule as a planned setup: repairing deletes folders.
+                                    string folderDetail;
+                                    string folderProblem = LauncherLogic.CheckInstallFolder(installDir, out folderDetail);
+                                    if (folderProblem != null)
+                                    {
+                                        throw new SetupException("Repair refused: " + folderDetail + ". Nothing was changed.", folderProblem);
+                                    }
+                                    Log("The Python environment failed its check; repairing it.");
+                                    needsSetup = true;
+                                    setProgress(8, "Repairing AutoClipper's components...", "Repairing AutoClipper...");
+                                    activeStage = "setup";
+                                    relevantLog = setupLogPath;
+                                    RunSetup(installDir, appDir, setupLogPath, setupJob, setProgress, askYesNo);
+                                    ThrowIfCancelled();
+                                }
+                                // Repaired, or a file something else held for a moment: start once more.
+                                activeStage = "ports";
+                                _step = "starting AutoClipper";
+                                relevantLog = _launcherLogPath;
+                                startServers();
+                            }
                             ThrowIfCancelled();
 
                             activeStage = "browser";
@@ -1787,7 +1813,8 @@ namespace AutoClipper.Launcher
                 (late == backend ? "The backend server" : "The web server") + " did not respond within "
                     + timeoutSeconds + " seconds.\n" + late.TailText(),
                 late.LogPath,
-                false);
+                false,
+                true);
         }
 
         private static void CheckServerRunning(ServerHandle server, string label)
