@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import polars as pl
@@ -3256,6 +3257,40 @@ def test_ai_helper_text_gathering_failure_keeps_the_analysis(
     assert result.ai_helper is not None
     assert result.ai_helper.n_requests == 0
     assert all(c.ai_summary is None and c.ai_nudge is None for c in result.candidates)
+
+
+def test_the_ai_helper_is_asked_about_the_clips_the_result_shows(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.models.ai_helper import PROVIDERS, AiHelperConfig
+
+    root, video_id = _synthetic_vod(tmp_path)
+    config = AiHelperConfig(
+        provider=PROVIDERS["deepseek"],
+        api_key=SecretStr("sk-test-0123456789abcdef"),
+        max_requests=0,
+    )
+    shown: list[int] = []
+    asked: list[int] = []
+    run = analyze_module.run_ai_helper
+
+    def two_of_them(n_shown: int) -> int:
+        shown.append(n_shown)
+        return 2
+
+    def record(candidates: Any, texts: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        asked.append(len(texts))
+        return run(candidates, texts, *args, **kwargs)
+
+    monkeypatch.setattr(analyze_module, "helped_count", two_of_them)
+    monkeypatch.setattr(analyze_module, "run_ai_helper", record)
+
+    result = _analyze_synthetic(
+        root, video_id, tmp_path / "out", lexicon, ai_helper=config, clip_count=20
+    )
+
+    assert len(result.candidates) > 2
+    assert (shown, asked) == ([20], [2])
 
 
 def test_moment_texts_without_audio_has_no_transcript(

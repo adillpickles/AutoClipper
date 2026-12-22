@@ -316,7 +316,7 @@ describe("StorageSection: confirmation dialogs", () => {
     });
     expect(
       within(dialog).getByText(
-        "Frees 4 GB. Your original files, results and finished clips stay. To preview or export from one of these videos again, you’ll need to add it again.",
+        "Frees 4 GB. Your original files, results and finished clips stay. To preview or export from one of these videos again, you’ll need to add it and analyze it again.",
       ),
     ).toBeTruthy();
     expect(state.cleanupStorage).not.toHaveBeenCalled();

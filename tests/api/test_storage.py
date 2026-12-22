@@ -1016,6 +1016,49 @@ def test_an_uploaded_video_a_job_uses_is_not_deleted(
     assert (env["artifacts"] / "uploads" / f"{upload_id}.mp4").is_file()
 
 
+def test_an_uploaded_video_is_kept_until_its_jobs_clips_are_queued(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, service = make_client(probe_video=lambda _path: True, auto_export_top=3)
+    upload_id = upload(client)
+    requests = service._default_export_requests  # pyright: ignore[reportPrivateUsage]
+    answers: list[Any] = []
+
+    def delete_first(job_id: str) -> Any:  # noqa: ANN401
+        # The job is done, and its automatic clips aren't queued yet.
+        assert client.get(f"{API}/jobs/{job_id}").json()["state"] == "done"
+        answers.append(client.post(f"{API}/storage/cleanup", json={"target": "uploads"}))
+        return requests(job_id)
+
+    monkeypatch.setattr(service, "_default_export_requests", delete_first)
+    created = client.post(f"{API}/jobs", json={"vod": "9000000001", "upload_id": upload_id})
+
+    assert [answer.status_code for answer in answers] == [409]
+    assert body_with_error(answers[0])["code"] == "storage_in_use"
+    (summary,) = client.post(
+        f"{API}/jobs/status", json={"job_ids": [created.json()["job_id"]]}
+    ).json()
+    assert [render["state"] for render in summary["exports"]] == ["done"] * 3
+    assert client.get(f"{API}/storage").json()["busy"] is False
+
+
+def test_an_upload_a_job_was_also_given_by_its_path_is_kept(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    client, _ = make_client(probe_video=lambda _path: True)
+    video = env["artifacts"] / "uploads" / f"{upload(client)}.mp4"
+    created = client.post(f"{API}/jobs", json={"vod": "9000000001", "video_path": str(video)})
+    assert created.status_code == 201, created.text
+
+    body = client.post(f"{API}/storage/cleanup", json={"target": "uploads"}).json()
+
+    assert (body["deleted_files"], body["freed_bytes"]) == (0, 0)
+    assert video.read_bytes() == b"my stream"
+
+
 def test_a_job_is_not_queued_for_an_upload_deleted_while_it_was_checked(
     env: dict[str, Path],
     make_client: Callable[..., tuple[TestClient, MockService]],

@@ -260,7 +260,7 @@ The optional AI helper (#385) is **off by default** and needs no `.env` setting:
 The app's **Settings → Storage** shows disk use in plain groups and frees space safely ([API contract § 9.13](../architecture/api-contract.md#913-storage-and-cleanup)):
 
 - **Downloaded videos and audio** — `data/raw/audio`, `data/raw/video` and `data/interim/audio`; deletes all of them or one video at a time. Analysis results, processed tables, transcripts and videos you added stay. Twitch clip exports and highlights videos download the segments they need again; a YouTube video's downloaded copy needs a re-analyze to download again before exporting. Cached previews keep playing.
-- **Videos you added** — the app's copies of videos you uploaded, in `artifacts/uploads`. Your original files, results and finished clips stay; to preview or export from one of these videos again, add it again.
+- **Videos you added** — the app's copies of videos you uploaded, in `artifacts/uploads`. Your original files, results and finished clips stay; to preview or export from one of these videos again, add it and analyze it again.
 - **Rendered clips and highlights** — files under `artifacts/exports` and `artifacts/highlights`; copies in your set output folder are never deleted. The analyses stay, so clips and highlights can be rendered again.
 - **Working files and caches** — previews, filmstrips, transcripts, facecam detections, caption caches, model caches and the mock sample; they rebuild or download when needed.
 - **Kept** — analysis results, remembered webcam positions, the library database, profiles, settings, the AI helper key, CLI-trained models/reports/features and processed data are never deleted here; neither are your output folder, `.env` Twitch keys or installed tools.

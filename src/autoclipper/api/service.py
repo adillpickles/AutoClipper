@@ -1529,7 +1529,10 @@ class MockService:
             return True
         if any(count > 0 for count in self._active_segment_paths.values()):
             return True
-        if any(job.state in ("queued", "running") for job in self._jobs.values()):
+        # A job that just finished still counts until its automatic clips are queued.
+        if any(
+            job.state in ("queued", "running") or job.queuing_outputs for job in self._jobs.values()
+        ):
             return True
         return any(render.state in ("queued", "running") for render in self._renders.values())
 

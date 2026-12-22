@@ -79,7 +79,7 @@ function ConfirmDialog({
     confirm = "Delete videos and audio";
   } else if (target === "uploads") {
     title = "Delete the videos you added?";
-    body = `Frees ${size}. Your original files, results and finished clips stay. To preview or export from one of these videos again, you’ll need to add it again.`;
+    body = `Frees ${size}. Your original files, results and finished clips stay. To preview or export from one of these videos again, you’ll need to add it and analyze it again.`;
     confirm = "Delete videos";
   } else if (target === "renders") {
     title = "Delete rendered clips and highlights?";
