@@ -58,6 +58,7 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `GET` | `/api/v1/profiles` | Saved job option profiles, or the three built-ins (§ 9.10) | `200` `ProfileSettings` |
 | `PUT` | `/api/v1/profiles` | Replace the profiles (§ 9.10) | `200` `ProfileSettings` |
 | `GET` | `/api/v1/vods/lookup` | A VOD's title, channel, length and earlier analysis, before analyzing it (§ 3.10) | `200` `VodInfo` |
+| `GET` | `/api/v1/vods/{video_id}/frames` | Pictures from the whole video side by side, for the setup page's range strip (§ 3.10a) | `200` `image/jpeg`, or `204` when there are none |
 | `GET` | `/api/v1/jobs` | List analysis jobs (newest first, paginated, optional `q`, `state` and `channel` filters, § 3.7) | `200` `JobListResponse` |
 | `GET` | `/api/v1/jobs/active-counts` | Count all running and queued analyses (§ 3.7) | `200` `JobCounts` |
 | `GET` | `/api/v1/jobs/channels` | The Library's channels, with each one's analysis count and optionally its newest analyses (§ 3.7a) | `200` `JobChannelsResponse` |
@@ -622,7 +623,7 @@ Clearing the Library is one `DELETE` per row; deleting many rows one after anoth
 | `created_at` | timestamp | Twitch's video creation time |
 | `duration_s` | float | VOD length, greater than 0 |
 | `thumbnail_url` | str \| null | Ready-to-display 320×180 thumbnail URL, or `null` |
-| `existing_job_id` | str \| null | The newest job of this VOD that is `done` with its result on disk, whatever its video source or options, else `null`. The setup page uses it to offer "Open results" or "Analyze again" and to draw that result's `activity` on the range strip. |
+| `existing_job_id` | str \| null | The newest job of this VOD that is `done` with its result on disk, whatever its video source or options, else `null`. The setup page uses it to offer "Open results" or "Analyze again" and to draw that result's `activity` (its chat, or its loudness without any) on the range strip. |
 | `existing_job_finished_at` | timestamp \| null | When `existing_job_id` finished, so the page can say how long ago; `null` with it (#302). Older servers omit it. |
 | `active_job_id` | str \| null | The newest `queued` or `running` job of this VOD, whatever its source or options, like `ChannelVod.active_job_id` (§ 9.7), so the page can open its progress instead of starting another; `null` when none (#302). Older servers omit it. |
 
@@ -646,6 +647,14 @@ Errors: `422 invalid_vod_link` (not a VOD link or ID), `404 vod_unavailable` (Tw
   "active_job_id": null
 }
 ```
+
+### 3.10a Pictures of a video
+
+`GET /api/v1/vods/{video_id}/frames?count=<1-24>` returns `200` `image/jpeg`: `count` (default 8) pictures of 160×90 side by side, each from the middle of its share of the whole video, for the setup page's range strip. They come from the small pictures Twitch and YouTube keep for their own seek bars, found with yt-dlp, so nothing of the video is downloaded, no Twitch credentials are needed and nothing is saved. A YouTube lookup (§ 3.10) already read the page they are listed on; a Twitch VOD's is read on the first request, which takes a few seconds.
+
+`204` with no body means there are none (the site has none for this video, or it couldn't be reached); the strip is then plain. It isn't an error, because the page works without them. The mock always answers `204`. A `200` may be cached by the browser for an hour (`Cache-Control: private, max-age=3600`); a `204` isn't.
+
+Errors: `422 invalid_vod_link` (`video_id` isn't one) and `422 invalid_request` (`count` out of range, or another query parameter).
 
 ## 4. Results and candidates
 
@@ -1790,7 +1799,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 409 | `twitch_keys_in_environment` | `PUT /settings/twitch` (§ 9.12): a key is set in the server's environment, which would override the saved one | `null` |
 | 422 | `invalid_request` | Any body or query: malformed JSON, missing or unknown field, wrong type, invalid or unavailable enum value | `{ "fields": ["<field>", …] }` |
 | 422 | `invalid_channel` | `GET /channels/vods` | `null` |
-| 422 | `invalid_vod_link` | `POST /jobs`, `GET /vods/lookup` | `null` |
+| 422 | `invalid_vod_link` | `POST /jobs`, `GET /vods/lookup`, `GET /vods/{video_id}/frames` | `null` |
 | 422 | `vod_unsupported` | `GET /vods/lookup` (a highlight or upload, not a past broadcast, as the job failure (§ 3.5); or a VOD that is still being recorded) | `null`, or `{ "reason": "live" }` for a VOD still being recorded |
 | 422 | `invalid_range` | `POST /jobs` (§ 3.1) | `{ "min_range_s": 60.0 }` |
 | 422 | `invalid_profiles` | `PUT /profiles` (§ 9.10) | `{ "reason": "duplicate_profile_id" \| "builtin_mismatch" \| "builtin_profile_missing" \| "unknown_default_profile" }` |
@@ -2304,6 +2313,10 @@ Minor and additive: two new endpoints (§ 9.13) and their response/request model
 ### 10.10 YouTube channels
 
 No `schema_version` change. `GET /channels/vods` also takes YouTube channels (§ 9.7) and adds `ChannelInfo.platform`, `ChannelVod.created_at_estimated` and `ChannelVod.was_live`. Two things differ for older clients: `ChannelVod.created_at` can be `null`, only for a YouTube video, and a bare `@name`, which used to be read as a Twitch login, is now a YouTube handle (the name without `@` still is a Twitch login). Both runners and the browser mock support it.
+
+### 10.11 Pictures of a video
+
+Additive, no `schema_version` change: `GET /vods/{video_id}/frames` (§ 3.10a), real in pipeline mode and always `204` in the mock. A client that gets `404` from an older server shows the plain strip.
 
 ## 11. Mock scenarios (#28)
 

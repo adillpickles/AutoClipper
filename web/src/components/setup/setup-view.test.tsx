@@ -335,6 +335,60 @@ describe("SetupView", () => {
     expect(screen.queryByTestId("analyzed-before")).toBeNull();
   });
 
+  it("draws how loud a video without chat was, and says so", async () => {
+    await state.client!.createJob({ vod: "9000000001" });
+    now += 10 * 60_000;
+    const real = state.client!.getResult.bind(state.client);
+    state.client!.getResult = async (jobId: string) => ({
+      ...(await real(jobId)),
+      activity: {
+        step_s: 10,
+        chat: null,
+        loudness: Array.from({ length: 36 }, (_, i) => -40 + (i % 5) * 4),
+      },
+    });
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    const drawn = await screen.findByTestId("range-activity");
+    expect(drawn.querySelector("path")?.getAttribute("class")).toContain(
+      "stroke-loudness",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "About the range" }));
+    expect(document.body.textContent).toContain("how loud it was");
+    expect(document.body.textContent).not.toContain("The amber area");
+  });
+
+  it("shows pictures of the video on the range strip, and a plain strip without them", async () => {
+    window.__AUTOCLIPPER_RUNTIME_CONFIG__ = {
+      apiMode: "http",
+      apiOrigin: "http://127.0.0.1:8000",
+    };
+    state.client!.resolveUrl = (url) => `http://127.0.0.1:8000${url}`;
+    try {
+      await renderSetup("vod=9000000001&profile=clips");
+      await ready();
+      const frames = screen.getByTestId("range-frames");
+      expect(frames.getAttribute("src")).toBe(
+        "http://127.0.0.1:8000/api/v1/vods/9000000001/frames?count=8",
+      );
+      expect(frames.className).toContain("opacity-0");
+      fireEvent.load(frames);
+      expect(frames.className).toContain("opacity-100");
+      // A video without any answers 204, which an image reports as an error.
+      fireEvent.error(frames);
+      expect(screen.queryByTestId("range-frames")).toBeNull();
+      expect(screen.getByTestId("range-strip")).toBeTruthy();
+    } finally {
+      delete window.__AUTOCLIPPER_RUNTIME_CONFIG__;
+    }
+  });
+
+  it("asks for no pictures without a server", async () => {
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    expect(screen.queryByTestId("range-frames")).toBeNull();
+  });
+
   it("shows the layout and clip length only for clips, and colors the page by what it makes", async () => {
     await renderSetup("vod=9000000001&profile=clips");
     await ready();
