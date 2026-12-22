@@ -1661,6 +1661,8 @@ namespace AutoClipper.Launcher
             DateTime deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
             bool apiReady = false;
             bool webReady = false;
+            int apiPort = new Uri(apiOrigin).Port;
+            int webPort = new Uri(webUrl).Port;
 
             while (DateTime.UtcNow < deadline)
             {
@@ -1668,7 +1670,9 @@ namespace AutoClipper.Launcher
                 CheckServerRunning(backend, "The backend server");
                 CheckServerRunning(web, "The web server");
 
-                if (!apiReady)
+                // Ask a server only once it listens: Windows takes 2 seconds to refuse a connection
+                // to a closed port, and the app would wait those out after the server was up.
+                if (!apiReady && LauncherLogic.IsPortListening(apiPort) != false)
                 {
                     ProbeResult api = ProbeBackend(apiOrigin + "/api/v1/health", instanceId, session);
                     if (api == ProbeResult.SomeoneElse)
@@ -1681,23 +1685,27 @@ namespace AutoClipper.Launcher
                         setProgress(Math.Max(basePercent + 2, 96), "Almost ready...", null);
                     }
                 }
-                if (!webReady)
+                if (!webReady && LauncherLogic.IsPortListening(webPort) != false)
                 {
                     ProbeResult page = ProbeWeb(webUrl + "/runtime-config.js", instanceId);
                     if (page == ProbeResult.SomeoneElse)
                     {
                         throw new ServerStartException("web", "Another program answered on the web server's port.", web.LogPath, true);
                     }
-                    webReady = page == ProbeResult.Ours;
+                    if (page == ProbeResult.Ours)
+                    {
+                        webReady = true;
+                        // Load the first page once so the window opens on a warm server. The web
+                        // server is up first, so this happens while the backend still starts.
+                        int ignored;
+                        ProbeBody(webUrl + "/", 15000, out ignored);
+                    }
                 }
                 if (apiReady && webReady)
                 {
-                    // Load the first page once so the window opens on a warm server.
-                    int ignored;
-                    ProbeBody(webUrl + "/", 15000, out ignored);
                     return;
                 }
-                Thread.Sleep(250);
+                Thread.Sleep(25);
             }
             ServerHandle late = apiReady ? web : backend;
             throw new ServerStartException(

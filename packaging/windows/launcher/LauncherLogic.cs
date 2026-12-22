@@ -435,12 +435,12 @@ namespace AutoClipper.Launcher
             }
         }
 
-        public static bool IsPortAvailable(int port)
+        /// <summary>
+        /// Whether a program listens on <paramref name="port"/>, from Windows' own list, so nothing
+        /// connects. Null when that list can't be read.
+        /// </summary>
+        public static bool? IsPortListening(int port)
         {
-            if (port < 1 || port > 65535)
-            {
-                return false;
-            }
             try
             {
                 IPEndPoint[] active = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
@@ -448,13 +448,27 @@ namespace AutoClipper.Launcher
                 {
                     if (active[i].Port == port)
                     {
-                        return false;
+                        return true;
                     }
                 }
+                return false;
             }
             catch
             {
-                // Fall back to direct bind probe if IPGlobalProperties is restricted.
+                return null;
+            }
+        }
+
+        public static bool IsPortAvailable(int port)
+        {
+            if (port < 1 || port > 65535)
+            {
+                return false;
+            }
+            // When the list can't be read, the direct bind probe below decides alone.
+            if (IsPortListening(port) == true)
+            {
+                return false;
             }
 
             TcpListener listener = null;
