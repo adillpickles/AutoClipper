@@ -44,6 +44,7 @@ from autoclipper.api.uploads import create_uploads_router
 from autoclipper.config import DEFAULT_CORS_ORIGINS
 from autoclipper.export.archive import stream_archive
 from autoclipper.ingest.youtube import InfoFetcher
+from autoclipper.ingest.youtube_channel import TabFetcher
 from autoclipper.preflight import run_preflight
 from autoclipper.schemas import (
     AiHelperSettings,
@@ -258,6 +259,7 @@ def create_app(
     allowed_hosts: Sequence[str] = (),
     instance_id: str | None = None,
     youtube_info: InfoFetcher | None = None,
+    youtube_tab: TabFetcher | None = None,
     desktop_session_token: SecretStr | None = None,
     twitch_keys: TwitchKeyStore | None = None,
 ) -> FastAPI:
@@ -700,6 +702,7 @@ def create_app(
         api_prefix=API_PREFIX,
         helix_factory=helix_factory,
         youtube_info=youtube_info,
+        youtube_tab=youtube_tab,
         credentials_provider=keys.credentials,
     )
 

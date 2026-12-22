@@ -35,6 +35,7 @@ from autoclipper.ffmpeg import ffmpeg_command, run_command
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.models.candidates import CandidateParams, generate_candidates_with_trace
 from autoclipper.schemas import (
+    YOUTUBE_PREFIX,
     ApiError,
     ChannelInfo,
     ChannelVod,
@@ -104,6 +105,36 @@ def _vod(video_id: str, number: int, duration_s: float, created_at: datetime) ->
         duration_s=duration_s,
         created_at=created_at,
     )
+
+
+MOCK_YOUTUBE_CHANNEL_ID: Final = "UCMockVideos000000000000"
+MOCK_YOUTUBE_EMPTY_ID: Final = "UCMockEmpty0000000000000"
+_MOCK_YOUTUBE_NAME: Final = "Mock Videos"
+
+
+@dataclass(frozen=True, slots=True)
+class _MockYouTubeVideo:
+    title: str
+    created_at: datetime
+    view_count: int
+    was_live: bool
+
+
+# The mock YouTube channel's list, newest first (§ 11).
+_MOCK_YOUTUBE_VIDEOS: Final[dict[str, _MockYouTubeVideo]] = {
+    "yt-MockStream2": _MockYouTubeVideo(
+        "Synthetic live stream 2", datetime(2026, 10, 13, tzinfo=UTC), 5310, True
+    ),
+    "yt-MockVideo02": _MockYouTubeVideo(
+        "Synthetic video 2", datetime(2026, 10, 12, tzinfo=UTC), 8120, False
+    ),
+    "yt-MockStream1": _MockYouTubeVideo(
+        "Synthetic live stream 1", datetime(2026, 10, 6, tzinfo=UTC), 4470, True
+    ),
+    "yt-MockVideo01": _MockYouTubeVideo(
+        "Synthetic video 1", datetime(2026, 9, 22, tzinfo=UTC), 9050, False
+    ),
+}
 
 
 _GENERATED_AT: Final = datetime(2026, 10, 19, 15, 2, 41, tzinfo=UTC)
@@ -370,9 +401,20 @@ EXAMPLE_VIEWER_MOMENTS: Final = (
 
 def _example_result(video_id: str) -> AnalysisResult:
     """The first § 4.7 result (one candidate of each source) for `video_id`."""
+    vod = _vod(video_id, 1, 360.0, datetime(2026, 10, 12, 18, 0, tzinfo=UTC))
+    video = _MOCK_YOUTUBE_VIDEOS.get(video_id)
+    if video is not None:
+        vod = vod.model_copy(
+            update={
+                "title": video.title,
+                "broadcaster_id": MOCK_YOUTUBE_CHANNEL_ID,
+                "broadcaster_display_name": _MOCK_YOUTUBE_NAME,
+                "created_at": video.created_at,
+            }
+        )
     return AnalysisResult(
         generated_at=_GENERATED_AT,
-        vod=_vod(video_id, 1, 360.0, datetime(2026, 10, 12, 18, 0, tzinfo=UTC)),
+        vod=vod,
         scorer=MOCK_SCORER,
         n_viewer_clips_total=4,
         candidates=_EXAMPLE_CANDIDATES,
@@ -727,9 +769,88 @@ def channel_scenario_for(
     )
 
 
+def youtube_channel_scenario_for(
+    page: str,
+    *,
+    limit: int = 20,
+    done_jobs: Mapping[str, str] | None = None,
+    active_jobs: Mapping[str, str] | None = None,
+) -> MockChannelOutcome:
+    """The § 11 listing scenario for a YouTube channel's page (`parse_youtube_channel`)."""
+    if page == "@unknown_channel":
+        return MockChannelOutcome(
+            error_status=404,
+            error=ApiError(
+                code="channel_not_found",
+                message=(
+                    "No YouTube channel with that handle was found. Check the spelling, or leave "
+                    "out the @ for a Twitch channel."
+                ),
+            ),
+        )
+    if page == "@youtube_error":
+        return MockChannelOutcome(
+            error_status=502,
+            error=ApiError(
+                code="upstream_unavailable",
+                message="YouTube couldn't be reached. Check the connection and try again.",
+            ),
+        )
+    if page in ("@empty_channel", f"channel/{MOCK_YOUTUBE_EMPTY_ID}"):
+        return MockChannelOutcome(
+            response=ChannelVodsResponse(
+                channel=ChannelInfo(
+                    platform="youtube",
+                    broadcaster_id=MOCK_YOUTUBE_EMPTY_ID,
+                    login="empty_channel",
+                    display_name="Empty Channel",
+                    profile_image_url=None,
+                ),
+                vods=(),
+                truncated=False,
+            )
+        )
+    finished = done_jobs or {}
+    active = active_jobs or {}
+    login = MOCK_BROADCASTER_LOGINS[MOCK_YOUTUBE_CHANNEL_ID]
+    vods = tuple(
+        ChannelVod(
+            video_id=video_id,
+            title=video.title,
+            created_at=video.created_at,
+            created_at_estimated=True,
+            was_live=video.was_live,
+            duration_s=_example_result(video_id).vod.duration_s,
+            thumbnail_url=mock_thumbnail_url(video_id, video.title),
+            url=f"https://www.youtube.com/watch?v={video_id.removeprefix(YOUTUBE_PREFIX)}",
+            view_count=video.view_count,
+            analyzed=video_id in finished,
+            last_job_id=finished.get(video_id),
+            active_job_id=active.get(video_id),
+        )
+        for video_id, video in list(_MOCK_YOUTUBE_VIDEOS.items())[:limit]
+    )
+    return MockChannelOutcome(
+        response=ChannelVodsResponse(
+            channel=ChannelInfo(
+                platform="youtube",
+                broadcaster_id=MOCK_YOUTUBE_CHANNEL_ID,
+                login=login,
+                display_name=_MOCK_YOUTUBE_NAME,
+                profile_image_url=mock_avatar_url(login),
+            ),
+            vods=vods,
+            truncated=len(_MOCK_YOUTUBE_VIDEOS) > limit,
+        )
+    )
+
+
 # --- UI overhaul mock data (#259) ---------------------------------------------------------------
 
-MOCK_BROADCASTER_LOGINS: Final = {"9100000001": "user_001"}
+MOCK_BROADCASTER_LOGINS: Final = {
+    "9100000001": "user_001",
+    MOCK_YOUTUBE_CHANNEL_ID: "mock_videos",
+}
 """Logins of the mock channels, by broadcaster ID."""
 
 

@@ -200,6 +200,7 @@ from autoclipper.schemas import (
     MAX_TIMELINE_SPAN_S,
     MIN_RANGE_S,
     TIMELINE_DEFAULT_MARGIN_S,
+    YOUTUBE_CHANNEL_PREFIX,
     AiHelperSettings,
     AiKeyCheck,
     AiProvider,
@@ -8039,9 +8040,6 @@ def _load_profiles(raw: object) -> ProfileSettings:
 
 NO_CHANNEL: Final = "none"
 """The `channel` value of jobs whose channel isn't known yet (§ 3.7, #283)."""
-
-YOUTUBE_CHANNEL_PREFIX: Final = "yt:"
-"""What starts a YouTube channel's `channel` value: Twitch logins and IDs never contain `:`."""
 
 LOGIN_CHANNEL_PREFIX: Final = "login:"
 """What starts the key of a Twitch row known only by the login `NO_CHANNEL` (§ 3.7a)."""
