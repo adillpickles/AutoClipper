@@ -31,7 +31,7 @@ A finished analysis of Twitch VOD 2941757172. If it isn't in the **Library** yet
 4. Click **Edit clip** in the pop-up to open the editor.
 5. Nudge the start and end on the timeline: drag the **Clip start** and **Clip end** handles, or focus one and press ←/→ (0.1 s; Shift: 1 s). Or move the playhead to a spot and click **Set start to playhead** (I) or **Set end to playhead** (O). **Play selection** (Space) plays the trimmed range; **Reset** puts the clip's own trim, layout, captions and framing back.
 6. Click **Export**. The button shows **Exporting** with its percentage while the clip renders; when it finishes, **Download** and Share replace it. Click **Download** to save the clip.
-7. Click **Back to results** (the arrow in the editor's top bar) and click **Highlights video**.
+7. Click **Back to results** (the arrow in the editor's top bar), close the clip's pop-up, then click **Highlights video**.
 8. In the dialog, tick the **Moments** to include, pick **Stream order** or **Best first** (or drag the clips under **Play order** into your own), then click **Make highlights video**. When it is ready, play it in the dialog and click **Download**.
 
 ## If something goes wrong

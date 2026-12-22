@@ -144,6 +144,6 @@ Each one answers a question a judge or reviewer would ask:
 ## 6. Related work (for orientation)
 
 - Chat-based highlight detection in live-streamed esports (e.g. Fu et al., *Video Highlight Prediction Using Audience Chat Reactions*, EMNLP 2017) found that audience chat reactions alone are strongly predictive of highlights. That supports chat-first.
-- Commercial auto-clippers (Eklipse, Medal, Opus Clip) show there's demand. Our differentiation is learning from viewer clips and transparent evaluation.
+- Commercial auto-clippers show there's demand. Our differentiation is learning from viewer clips and transparent evaluation.
 
 > Any claim in project materials comparing AutoClipper to these tools must be backed by our own evaluation, not assumed.

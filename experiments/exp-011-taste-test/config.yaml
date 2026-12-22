@@ -15,7 +15,7 @@ methods:
   baseline: chat_spike # autoclipper analyze --scorer chat_spike
 build: # scripts/taste_test_build.py
   n_per_method: 10
-  max_rank: 10 # only each VOD's top 10, what the app shows
+  max_rank: 10 # only each VOD's top 10 (the app shows 5 to 20, by the VOD's length)
   shared_iou: 0.5 # moments both methods picked are left out of both
   balance: same number of clips from both methods in every VOD, taken rank by rank
   profanity_check:

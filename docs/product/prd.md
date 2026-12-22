@@ -55,11 +55,11 @@ All three use the same app and the same analysis; only the export differs.
 
 ## 4. The app experience
 
-Inspired by tools like Opus Clip: the analysis is a black box to the user; the output is finished video.
+The analysis is a black box to the user; the output is finished video.
 
 1. **Start.** Paste a Twitch VOD link for metadata, chat and viewer clips. If you already downloaded the VOD, upload or drop the video file, or paste its absolute path when the server runs on the same computer.
-2. **Wait.** A progress screen: "Downloading chat… Listening to audio… Finding moments… Rendering clips (4 of 10)".
-3. **Results.** When analysis finishes, the app opens the results by itself. A grid of 10 clip cards, ranked 1–10. Each card shows the vertical clip (playable), its rank and 0–100 score ring, and its length. Its title is on the card; the one-line reason, e.g. "Chat exploded to 9× normal and the streamer screamed", is in a tooltip and in the list and the clip pop-up.
+2. **Wait.** A progress screen: "Downloading chat… Listening to audio… Finding moments… Rendering clips (4 of 12)".
+3. **Results.** When analysis finishes, the app opens the results by itself. A grid of clip cards in rank order: 5 to 20 by the stream's length, or the number the user chose (1–20). Each card shows the vertical clip (playable), its rank and 0–100 score ring, and its length. Its title is on the card; the one-line reason, e.g. "Chat exploded to 9× normal and the streamer screamed", is in a tooltip and in the list and the clip pop-up.
 4. **Adjust.** Open a card to trim it on the clip timeline and re-render, or change its captions (on/off and style) or framing layout.
 5. **Download or share** one clip or all of them. A Share button sends a finished clip or highlights video to another app through the browser's share sheet where it can (the MP4 itself, or the caption and link), and offers "Copy title, channel and VOD link" (title, channel and a Twitch VOD link at the moment) and "Copy VOD link at this moment"; Download sits beside it. Posting to TikTok or YouTube directly is out of scope.
 6. **Highlights video.** A "Make highlights video" button joins the top moments (all 10 by default; untick any you don't want; uses your trims) in stream order into one 16:9 video, then offers it for download.

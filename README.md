@@ -30,7 +30,7 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 
 ## What AutoClipper does
 
-- Finds a stream's best moments from its chat and audio: 5 to 20 of them, by its length, or as many as you ask for.
+- Finds a stream's best moments from its chat and audio: 5 to 20 of them, by its length, or the number you choose (up to 20).
 - Cuts each one into a vertical 9:16 clip with burned-in captions.
 - Gives every pick a score and a one-line reason.
 - Lets you trim, crop and restyle a clip before you download it.
