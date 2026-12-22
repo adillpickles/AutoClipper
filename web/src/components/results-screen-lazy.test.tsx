@@ -88,10 +88,12 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock("next/navigation", async () => {
-  const { useTestSearchParams } = await import("@/test/results-page");
+  const { useTestPathname, useTestSearchParams } =
+    await import("@/test/results-page");
   return {
     useParams: () => ({ jobId: "job_1" }),
     useRouter: () => ({ push: vi.fn() }),
+    usePathname: useTestPathname,
     useSearchParams: useTestSearchParams,
   };
 });

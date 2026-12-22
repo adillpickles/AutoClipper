@@ -45,6 +45,15 @@ export function useTestSearchParams(): URLSearchParams {
   return new URLSearchParams(search);
 }
 
+/** A stand-in for `next/navigation`'s `usePathname`. */
+export function useTestPathname(): string {
+  return useSyncExternalStore(
+    subscribe,
+    () => window.location.pathname,
+    () => "/",
+  );
+}
+
 export function makeJob(overrides: Partial<Job> = {}): Job {
   return {
     job_id: "job_1",
