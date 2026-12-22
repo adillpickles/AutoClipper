@@ -8,6 +8,7 @@ experiments/exp-012-better-ranking/README.md and config.yaml, committed before t
     models-dev  Part B on the development streamers (leave one streamer out)
     choose      applies the written rules to those results
     blind       the sealed streamers, once, with what `choose` picked
+    report      joins the four results into the experiment's metrics.json (totals only)
 
 The sealed streamers' rows live in their own folder, which only ``blind`` opens. Reports hold
 aggregates only: streamers are letters, and per-VOD rows stay in the private output folder.
@@ -696,7 +697,9 @@ def population(tables: Tables) -> dict[str, Any]:
 def main() -> None:
     """Run one step."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=["prepare", "clips-dev", "models-dev", "choose", "blind"])
+    parser.add_argument(
+        "step", choices=["prepare", "clips-dev", "models-dev", "choose", "blind", "report"]
+    )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -713,6 +716,16 @@ def main() -> None:
 
     if args.step == "prepare":
         prepare(args.sources, args.bundle, args.workers)
+        return
+    if args.step == "report":
+        path = args.config.parent / "metrics.json"
+        steps = ("clips-dev", "models-dev", "choose", "blind")
+        metrics = {
+            "experiment_id": config["experiment_id"],
+            **{step.replace("-", "_"): read(step) for step in steps},
+        }
+        path.write_text(json.dumps(metrics, indent=1) + "\n", encoding="utf-8", newline="\n")
+        print("wrote", path)
         return
     if args.step == "clips-dev":
         tables = load(args.bundle / "dev")
