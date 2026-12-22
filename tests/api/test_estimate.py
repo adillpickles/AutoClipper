@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 
 import pytest
 
-from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, CHAT_DOWNLOAD_SHARE, YOUTUBE_DOWNLOAD_SHARE
+from autoclipper.analyze import (
+    AUDIO_CHECK_PER_HOUR_S,
+    AUDIO_DOWNLOAD_SHARE,
+    CHAT_DOWNLOAD_SHARE,
+    YOUTUBE_DOWNLOAD_SHARE,
+)
 from autoclipper.api import mock
 from autoclipper.api.estimate import (
     LOCAL_AUDIO_COST,
@@ -27,6 +32,7 @@ from autoclipper.api.estimate import (
 )
 from autoclipper.ingest.catalog import CatalogEntry
 from autoclipper.ingest.vod import LOCAL_FILE_TOOL
+from autoclipper.ingest.youtube import AUDIO_SHARE as YOUTUBE_AUDIO_SHARE
 
 HOUR = 3600.0
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
@@ -366,6 +372,22 @@ def test_a_finished_download_is_not_a_stalled_one(youtube: bool) -> None:
 
     assert before[1] is not None
     assert soon[1] == before[1] - 10.0
+
+
+def test_converting_a_youtube_videos_audio_is_not_a_stall() -> None:
+    """Between the audio's download and the picture's, the audio is checked and converted."""
+    estimate = JobEstimate(started=0.0, vod_s=6 * HOUR, cached=frozenset(STAGES[:3]), youtube=True)
+    estimate.stage_began("downloading_audio", 0.0)
+    audio_end = YOUTUBE_AUDIO_SHARE * YOUTUBE_DOWNLOAD_SHARE
+    for second in range(61):
+        estimate.stage_progress("downloading_audio", second / 60 * audio_end, float(second))
+    done, converting = estimate.estimate(60.0), estimate.estimate(110.0)
+
+    assert done[1] is not None
+    assert converting[1] == done[1] - 50.0
+    # Much longer than converting takes: the picture's download isn't getting through.
+    held = estimate.estimate(60.0 + 6 * AUDIO_CHECK_PER_HOUR_S + 60.0)
+    assert estimate.estimate(60.0 + 6 * AUDIO_CHECK_PER_HOUR_S + 120.0) == held
 
 
 def test_a_slow_download_that_still_reports_is_not_stalled() -> None:

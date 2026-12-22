@@ -42,7 +42,8 @@ While the job runs, `JobEstimate` refines that plan (#262, #287):
   Reports are expected about every `REPORT_STEP` of the stage, so `STALL_STEPS` times that
   without one (at least `STALL_MIN_S`) is a stall. A stall longer than the time left, and than
   `UNKNOWN_SLACK_S`, leaves the time left unknown. Once the measured part is over there is
-  nothing to report, so nothing stalls.
+  nothing to report, so nothing stalls. A YouTube video's audio is checked and converted before
+  its picture downloads; that reports nothing either, so its planned time isn't a stall.
 - Past `UNKNOWN_FACTOR` times its planned length (and at least `UNKNOWN_SLACK_S` over it), the
   estimate says it doesn't know: ``eta_s`` is None, and ``overall_fraction`` holds its last
   value. An absent estimate is better than a confident wrong one.
@@ -67,6 +68,7 @@ from autoclipper.analyze import (
 from autoclipper.api.mock import JOB_STAGES
 from autoclipper.ingest.catalog import CatalogEntry
 from autoclipper.ingest.vod import LOCAL_FILE_TOOL
+from autoclipper.ingest.youtube import AUDIO_SHARE as YOUTUBE_AUDIO_SHARE
 from autoclipper.schemas import is_youtube_video_id
 
 
@@ -343,6 +345,9 @@ class JobEstimate:
         if measured is None or self._measured_share() - measured.last <= REPORT_STEP:
             return 0.0
         due_s = max(STALL_STEPS * REPORT_STEP * _per_unit_s(measured, planned_s), STALL_MIN_S)
+        audio_end = YOUTUBE_AUDIO_SHARE * YOUTUBE_DOWNLOAD_SHARE
+        if self.youtube and self.vod_s and abs(measured.last - audio_end) < REPORT_STEP / 10:
+            due_s += AUDIO_CHECK_PER_HOUR_S * self.vod_s / 3600.0
         return max(now - measured.last_at - due_s, 0.0)
 
     def _stage_left(self, planned_s: float, in_stage_s: float, now: float) -> float | None:
