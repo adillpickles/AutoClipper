@@ -50,7 +50,12 @@ from autoclipper.ingest.chat import (
     _name_key,
     _Redactor,
 )
-from autoclipper.ingest.media import NETWORK_RETRIES, video_path_key, vod_url
+from autoclipper.ingest.media import (
+    NETWORK_RETRIES,
+    release_failed_download,
+    video_path_key,
+    vod_url,
+)
 from autoclipper.ingest.youtube import youtube_id
 from autoclipper.privacy import pseudonymize
 
@@ -162,7 +167,9 @@ def fetch_youtube_live_chat(video_id: str, raw_path: Path) -> bool:
         # (see media._extract).
         with yt_dlp.YoutubeDL(options) as ydl:  # pyright: ignore[reportArgumentType]
             ydl.extract_info(vod_url(video_id), download=True)
-    except BaseException:
+    except BaseException as exc:
+        # yt-dlp raises with the chat file still open, and Windows won't delete an open file.
+        release_failed_download(exc, raw_path.parent, raw_path.name.removesuffix(_RAW_SUFFIX))
         remove_youtube_live_chat_files(raw_path)
         raise
     if not raw_path.is_file():

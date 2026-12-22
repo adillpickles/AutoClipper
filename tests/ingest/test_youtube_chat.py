@@ -840,6 +840,38 @@ def test_fetch_cleans_temp_files_when_ytdlp_fails(
     assert not raw.with_name(raw.name + ".part").exists()
 
 
+def test_fetch_deletes_the_chat_file_ytdlp_left_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import yt_dlp
+
+    raw = youtube_live_chat_raw_path(tmp_path, VIDEO_ID)
+
+    class FailingPartway:
+        def __init__(self, _params: dict[str, object]) -> None:
+            pass
+
+        def __enter__(self) -> "FailingPartway":
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def extract_info(self, _url: str, *, download: bool) -> dict[str, object]:
+            assert download is True
+            # Like yt-dlp: the error keeps this frame, and with it the open file, alive.
+            stream = raw.open("wb")
+            stream.write(b"raw usernames")
+            stream.flush()
+            raise RuntimeError("HTTP Error 429")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FailingPartway)
+
+    with pytest.raises(RuntimeError, match="429"):
+        fetch_youtube_live_chat(VIDEO_ID, raw)
+    assert not raw.exists()
+
+
 def test_a_malformed_fixture_line_does_not_stop_the_good_ones() -> None:
     lines = fixture_bytes().splitlines()
     altered = copy.copy(lines)

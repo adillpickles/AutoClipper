@@ -928,7 +928,7 @@ class YtDlpDownloader:
             # A copied context keeps the FFmpeg location set in `_extract` inside this call.
             info = contextvars.copy_context().run(_extract, request, options)
         except BaseException as exc:
-            _release_failed_download(exc, request)
+            release_failed_download(exc, request.output_dir, request.stem)
             raise
         # After post-processing, the final path of each downloaded format is in
         # info["requested_downloads"][i]["filepath"] (YoutubeDL.process_video_result).
@@ -1002,20 +1002,21 @@ def _delete_staging_files(directory: Path, stem: str) -> None:
             path.unlink(missing_ok=True)
 
 
-def _release_failed_download(exc: BaseException, request: DownloadRequest) -> None:
-    """Close what a failed yt-dlp call left open, so a retry can use its files.
+def release_failed_download(exc: BaseException, directory: Path, stem: str) -> None:
+    """Close what a failed yt-dlp call left open on `directory`'s ``<stem>.*`` files.
 
     When a fragment request fails for good, yt-dlp 2026.08.19 raises without closing its
     ``.part`` stream (the HTTP downloader's error skips the fragment downloader's cleanup) or the
     HTTP error responses it kept for retrying. Both stay open while the exception's traceback is
-    referenced, and on Windows an open file can't be renamed or deleted, so a retry would fail.
+    referenced, and on Windows an open file can't be renamed or deleted, so a retry would fail
+    and a file that must go (a raw chat replay) would stay.
 
     The ``.part`` stream is closed explicitly. Then the frames in the exception's tracebacks are
     cleared (the traceback keeps file and line numbers) and garbage is collected, which frees the
     rest now instead of whenever the caller drops the exception. Their ResourceWarnings, about
     yt-dlp's leak rather than this code, are ignored while that happens.
     """
-    _close_files_left_open(request.output_dir, request.stem)
+    _close_files_left_open(directory, stem)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ResourceWarning)
         for error in _exception_chain(exc):
