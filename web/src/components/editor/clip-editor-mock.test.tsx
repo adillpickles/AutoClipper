@@ -354,11 +354,19 @@ it("opens from highlights with Back to highlights and the picked clips switcher,
   await vi.waitFor(() =>
     expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
   );
+  // The arrow and the main button both go back; there's nothing here but the trim.
   expect(
     screen
-      .getByRole("link", { name: "Back to highlights" })
-      .getAttribute("href"),
-  ).toBe(`/jobs/${job.job_id}/results?highlights=1`);
+      .getAllByRole("link", { name: "Back to highlights" })
+      .map((link) => link.getAttribute("href")),
+  ).toEqual(Array(2).fill(`/jobs/${job.job_id}/results?highlights=1`));
+  for (const name of [/^Layout/, /^Crop/, /^Captions/, "Export"]) {
+    expect(screen.queryByRole("button", { name })).toBeNull();
+  }
+  expect(screen.getByRole("button", { name: "Reset" })).toBeTruthy();
+  // A highlights video plays the stream's own frame, without the clip's layout or captions.
+  expect(screen.getByTestId("editor-canvas").dataset.layout).toBe("source");
+  expect(screen.queryByTestId("caption-sample")).toBeNull();
 
   const nav = screen.getByRole("navigation", { name: "Picked clips" });
   expect(within(nav).getByText("Picked clips")).toBeTruthy();
