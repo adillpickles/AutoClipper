@@ -271,6 +271,35 @@ def test_ranges_are_listed_together_and_read_in_order() -> None:
     assert starts == sorted(starts)
 
 
+def test_the_lookups_never_keep_the_app_from_closing_and_are_at_most_eight_at_once() -> None:
+    # Two busy ranges in a row are split, which adds ranges while earlier ones are being listed.
+    clips = [clip_record(i, VOD_START + timedelta(seconds=14 * i), views=i) for i in range(3000)]
+    fake = FakeGetClips(clips)
+    lock = threading.Lock()
+    daemons: set[bool] = set()
+    now, most = 0, 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal now, most
+        with lock:
+            now, most = now + 1, max(most, now + 1)
+            if request.url.path == "/helix/clips":
+                daemons.add(threading.current_thread().daemon)
+        time.sleep(0.002)
+        try:
+            return fake(request)
+        finally:
+            with lock:
+                now -= 1
+
+    fetch_vod_clips(
+        client_for(answer), make_vod(), salt=SALT, captured_at=VOD_START + timedelta(days=5)
+    )
+
+    assert daemons == {True}  # Python waits for any other thread when it exits
+    assert most <= 8
+
+
 def test_the_first_ranges_failure_is_the_one_reported() -> None:
     def answer(request: httpx.Request) -> httpx.Response:
         if request.url.host == "id.twitch.tv":

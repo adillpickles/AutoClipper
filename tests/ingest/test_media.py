@@ -1894,6 +1894,20 @@ def test_prepare_checks_a_new_download_once_and_an_earlier_one_again(data_dir: P
     assert sorted(prepare()) == ["-count_frames", "-progress"]
 
 
+def test_the_audio_checks_never_keep_the_app_from_closing(source: Path, data_dir: Path) -> None:
+    daemons: set[bool] = set()
+    fake = FakeFFmpeg()
+
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        if {"-count_frames", "-progress"} & set(command.args):
+            daemons.add(threading.current_thread().daemon)
+        return fake(command, timeout_s=timeout_s)
+
+    normalize_audio(source, VIDEO_ID, data_dir=data_dir, runner=runner)
+
+    assert daemons == {True}  # Python waits for any other thread when it exits
+
+
 # --- Live --------------------------------------------------------------------------------------
 
 LIVE_VOD_ENV = "AUTOCLIPPER_LIVE_AUDIO_VOD_ID"

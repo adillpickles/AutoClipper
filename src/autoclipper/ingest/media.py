@@ -57,11 +57,11 @@ import time
 import traceback
 import warnings
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Protocol
 
+from autoclipper.background import in_background, wait_for_all
 from autoclipper.disk_space import check_free_space
 from autoclipper.ffmpeg import (
     TIMELINE_AUDIO_FILTER,
@@ -1600,10 +1600,16 @@ def _checked_duration_s(
         _DamagedAudioError: Too much of the audio is damaged.
         FFmpegError: A read failed.
     """
-    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="audio-check") as pool:
-        damage_read = pool.submit(_byte_damage, info)
-        undecoded_read = pool.submit(_undecoded_fraction, info.path, runner, timeout_s=timeout_s)
-        played_read = pool.submit(_played_duration_s, info.path, runner)
+    damage_read = in_background(lambda: _byte_damage(info), name="audio-check-bytes")
+    undecoded_read = in_background(
+        lambda: _undecoded_fraction(info.path, runner, timeout_s=timeout_s),
+        name="audio-check-frames",
+    )
+    played_read = in_background(
+        lambda: _played_duration_s(info.path, runner), name="audio-check-length"
+    )
+    # All of them, whatever the first says: the caller may move or delete the file next.
+    wait_for_all(damage_read, undecoded_read, played_read)
     damage = damage_read.result()
     if damage is not None and damage.fraction > MAX_DECODE_ERROR_RATE:
         raise _DamagedAudioError(str(damage))

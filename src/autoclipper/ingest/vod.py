@@ -51,7 +51,6 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future
-from concurrent.futures import wait as futures_wait
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from operator import attrgetter
@@ -63,6 +62,7 @@ import pyarrow.parquet as pq
 from pydantic import SecretStr
 
 from autoclipper import tables
+from autoclipper.background import in_background, wait_for_all
 from autoclipper.disk_space import (
     InsufficientDiskSpaceError,
     check_free_space,
@@ -350,15 +350,7 @@ class _AudioAhead:
 
     def start(self, work: Callable[[], NormalizedAudio]) -> None:
         """Run `work` in the background."""
-        outcome = self._outcome = Future[NormalizedAudio]()
-
-        def run() -> None:
-            try:
-                outcome.set_result(work())
-            except BaseException as exc:
-                outcome.set_exception(exc)
-
-        threading.Thread(target=run, name="audio-ahead", daemon=True).start()
+        self._outcome = in_background(work, name="audio-ahead")
 
     def progress(self, fraction: float) -> None:
         """Take the download's progress, and report it once the audio step has begun."""
@@ -383,9 +375,8 @@ class _AudioAhead:
 
     def wait(self) -> None:
         """Wait for the download to end, if it was started."""
-        # In short waits: on Windows, Ctrl+C can't end a long one.
-        while self._outcome is not None and not self._outcome.done():
-            futures_wait([self._outcome], timeout=0.5)
+        if self._outcome is not None:
+            wait_for_all(self._outcome)
 
 
 def _ingest_steps(

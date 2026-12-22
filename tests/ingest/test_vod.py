@@ -957,6 +957,63 @@ class WaitingChatTool(FakeChatTool):
 
 
 @pytest.mark.ffmpeg
+def test_retrying_a_failed_chat_leaves_the_finished_audio_alone(
+    tmp_path: Path, chat_binary: Path, audio_source: Path
+) -> None:
+    data = tmp_path / "data"
+    downloader = FakeDownloader(audio_source)
+    failing = FakeChatTool(payload=b"not json")
+    first = ingest_vod(
+        VIDEO_ID, data_dir=data, tools=tools(chat_binary, chat=failing, downloader=downloader)
+    )
+    assert (outcomes(first)["chat"], outcomes(first)["audio"]) == ("failed", "ok")
+    wav = normalized_audio_path(data, VIDEO_ID)
+    made = wav.stat().st_mtime_ns
+
+    again = ingest_vod(VIDEO_ID, data_dir=data, tools=tools(chat_binary, downloader=downloader))
+
+    assert (outcomes(again)["chat"], outcomes(again)["audio"]) == ("ok", "skipped")
+    assert wav.stat().st_mtime_ns == made
+
+
+@pytest.mark.ffmpeg
+def test_without_room_for_both_the_audio_downloads_after_the_chat(
+    tmp_path: Path, chat_binary: Path, audio_source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    class Chat(FakeChatTool):
+        def __call__(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_s: float | None = None,
+            on_progress: Callable[[float], None] | None = None,
+        ) -> CommandResult:
+            time.sleep(0.3)  # an audio download started early would come first
+            order.append("chat")
+            return super().__call__(args)
+
+    class Audio(FakeDownloader):
+        def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+            order.append("audio")
+            return super().__call__(request)
+
+    def no_room(_data_dir: Path, _duration_s: float | None) -> bool:
+        return False
+
+    monkeypatch.setattr(vod_module, "_room_for_chat_and_audio", no_room)
+    report = ingest_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        tools=tools(chat_binary, chat=Chat(), downloader=Audio(audio_source)),
+    )
+
+    assert set(outcomes(report).values()) == {"ok"}
+    assert order == ["chat", "audio"]
+
+
+@pytest.mark.ffmpeg
 def test_the_audio_downloads_while_the_chat_does_and_is_reported_after_it(
     tmp_path: Path, chat_binary: Path, audio_source: Path
 ) -> None:

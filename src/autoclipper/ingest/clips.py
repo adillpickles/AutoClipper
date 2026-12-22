@@ -21,14 +21,17 @@ rows to disk is the ingest command's job (#34).
 import itertools
 import logging
 import math
+import threading
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Final
 
 from pydantic import SecretStr
 
+from autoclipper.background import in_background, wait_for_all
 from autoclipper.ingest.twitch_api import HelixClient, ResponseRecord, Vod
 from autoclipper.privacy import pseudonymize
 
@@ -274,17 +277,25 @@ def fetch_channel_clips(
     duplicates = dict.fromkeys(wanted, 0)
     listed: set[str] = set()  # every distinct clip ID of the channel seen
     asked: dict[TimeRange, Future[list[tuple[ResponseRecord, datetime]]]] = {}
-    pool = ThreadPoolExecutor(RANGES_AT_ONCE, thread_name_prefix="viewer-clips")
+    slots = threading.BoundedSemaphore(RANGES_AT_ONCE)
+    over = threading.Event()
+
+    def ask(span: TimeRange) -> list[tuple[ResponseRecord, datetime]]:
+        with slots:
+            return [] if over.is_set() else _list_clips(client, broadcaster_id, span)
+
     try:
         while pending:
             # The next few ranges are asked for at once, but read in order, so the result is the
             # same as asking one by one.
             for span in reversed(pending[-RANGES_AT_ONCE:]):
                 if span not in asked:
-                    asked[span] = pool.submit(_list_clips, client, broadcaster_id, span)
+                    asked[span] = in_background(partial(ask, span), name="viewer-clips")
             current = pending.pop()
             queried.append(current)
-            records = asked.pop(current).result()
+            answer = asked.pop(current)
+            wait_for_all(answer)
+            records = answer.result()
             if len(records) >= SATURATION_RESULTS:
                 parts = min(SPLIT_PARTS, int(current.length / min_range))
                 if parts >= 2:
@@ -321,7 +332,7 @@ def fetch_channel_clips(
                 else:
                     found[video_id][clip_id] = _parse_clip(record, fetched_at, salt)
     finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+        over.set()
 
     result: dict[str, VodClips] = {}
     for vod in vods:
