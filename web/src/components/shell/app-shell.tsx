@@ -43,7 +43,8 @@ function useScrolled(): boolean {
  * page scrolls under it. 48px on a phone; from 768px it's only as tall as what it shows: 48px
  * with breadcrumbs or a status, nothing at all without them, so no empty band sits above the
  * page. In AutoClipper's own window it's also the title bar: as tall as the window's buttons, with
- * room for them, and its empty parts move the window. Its height is `--app-topbar-h` on the shell, which backdrops reach up by.
+ * room for them, and its empty parts move the window. Its height is `--app-topbar-h` on the shell,
+ * which backdrops reach up by.
  */
 function TopBar({
   drawerOpen,
