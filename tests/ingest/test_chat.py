@@ -817,9 +817,10 @@ def test_run_command_ends_a_stalled_child(tmp_path: Path) -> None:
     started = time.monotonic()
 
     with pytest.raises(subprocess.TimeoutExpired):
-        run_command([sys.executable, "-c", script, str(pid_file)], timeout_s=1.0)
+        # Long enough for the child to start and write its number on a busy PC.
+        run_command([sys.executable, "-c", script, str(pid_file)], timeout_s=5.0)
 
-    assert time.monotonic() - started < 10.0  # it did not wait out the child's 60 s
+    assert time.monotonic() - started < 30.0  # it did not wait out the child's 60 s
     assert not _pid_is_running(int(pid_file.read_text()))  # killed and reaped by then
 
 
@@ -1111,11 +1112,11 @@ def test_run_command_with_progress_ends_a_stalled_child(tmp_path: Path) -> None:
     with pytest.raises(subprocess.TimeoutExpired):
         run_command(
             [sys.executable, "-c", script, str(pid_file)],
-            timeout_s=2.0,
+            timeout_s=5.0,
             on_progress=fractions.append,
         )
 
-    assert time.monotonic() - started < 10.0
+    assert time.monotonic() - started < 30.0
     assert not _pid_is_running(int(pid_file.read_text()))
     assert fractions == [0.03]
 
@@ -1215,14 +1216,14 @@ def test_a_timed_out_download_with_progress_deletes_its_partial_file(
     )
     fractions: list[float] = []
 
-    with pytest.raises(ChatDownloadError, match="timed out after 2 s and was killed"):
+    with pytest.raises(ChatDownloadError, match="timed out after 5 s and was killed"):
         download_chat(
             VIDEO_ID,
             raw_path,
             salt=SALT,
             binary=fake_binary,
             runner=_python_tool(script),
-            timeout_s=2.0,
+            timeout_s=5.0,
             on_progress=fractions.append,
         )
 

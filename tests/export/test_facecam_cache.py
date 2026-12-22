@@ -328,6 +328,9 @@ def test_an_entry_pruned_from_the_disk_is_detected_again_by_a_fresh_process(
         return detect_facecam(clip, SEVEN, cache=cache, face_detector=scenes.detector)
 
     first = detect()
+    # Older than the next entry whatever the clock's resolution, so it's the one pruned.
+    (entry,) = cache_dir.glob("*.json")
+    os.utime(entry, (1_600_000_000, 1_600_000_000))
     FacecamCache(cache_dir, max_disk_entries=1, prune_every=1).put(_key(7), FOUND)
     again = detect()
 
