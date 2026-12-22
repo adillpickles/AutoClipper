@@ -7,6 +7,7 @@ import {
   getApiClient,
   POLL_INTERVAL_MS,
 } from "@/lib/api/client";
+import { channelInfoKey } from "@/lib/api/channel";
 import {
   missingCredentials,
   SERVER_UNREACHABLE_MESSAGE,
@@ -282,7 +283,7 @@ export function useChannelFeed(
 
   const seed = useCallback(
     (data: ChannelVodsResponse) => {
-      const login = data.channel.login.toLowerCase();
+      const login = channelInfoKey(data.channel);
       seqRef.current.set(login, (seqRef.current.get(login) ?? 0) + 1);
       queuedRef.current.delete(login);
       poolRef.current?.remove(login);

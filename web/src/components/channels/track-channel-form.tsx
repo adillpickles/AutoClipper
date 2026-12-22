@@ -6,7 +6,11 @@ import { CredentialsHelp } from "@/components/setup/credentials-help";
 import { Button } from "@/components/ui/button";
 import { ChannelsIcon } from "@/components/ui/icons";
 import { FieldMessage } from "@/components/ui/input";
-import { channelInputMessage, parseChannel } from "@/lib/api/channel";
+import {
+  channelInfoKey,
+  channelInputMessage,
+  parseChannel,
+} from "@/lib/api/channel";
 import { getApiClient } from "@/lib/api/client";
 import type { ChannelVodsResponse } from "@/lib/api/types";
 import {
@@ -38,7 +42,7 @@ export function TrackChannelForm({
   initialValue?: string;
   /** Look `initialValue` up at once (a `?channel=` link to a channel not tracked yet). */
   autoSubmit?: boolean;
-  /** Called with the channel's login and, when it was looked up, its listing. */
+  /** Called with the channel's key and, when it was looked up, its listing. */
   onTracked: (login: string, data: ChannelVodsResponse | null) => void;
 }) {
   const id = useId();
@@ -75,7 +79,9 @@ export function TrackChannelForm({
       onTracked(login, null);
       return;
     }
-    if (tracked.length >= MAX_TRACKED_CHANNELS) {
+    // A YouTube @handle or name may be a channel tracked already: only its lookup says.
+    const known = !/[@/]/.test(login);
+    if (known && tracked.length >= MAX_TRACKED_CHANNELS) {
       setError(FULL_MESSAGE);
       return;
     }
@@ -93,7 +99,7 @@ export function TrackChannelForm({
         return;
       }
       setValue("");
-      onTracked(data.channel.login.toLowerCase(), data);
+      onTracked(channelInfoKey(data.channel), data);
     } catch (caught) {
       if (current !== seq.current || !alive.current) return;
       const failure = channelLoadError(caught);
@@ -154,7 +160,7 @@ export function TrackChannelForm({
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
-          placeholder={hero ? "Channel name or link" : "twitch.tv/name or name"}
+          placeholder="Name, @handle or link"
           value={value}
           onChange={(event) => {
             setValue(event.target.value);

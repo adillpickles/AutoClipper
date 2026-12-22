@@ -43,6 +43,21 @@ export function formatBroadcastDate(iso: string): string {
   return UTC_DATE_FORMATTER.format(date);
 }
 
+/** `3 weeks ago`, in the steps YouTube uses, for a time known only that roughly. */
+export function formatTimeAgo(iso: string, now: Date = new Date()): string {
+  const hours = (now.getTime() - Date.parse(iso)) / 3_600_000;
+  if (Number.isNaN(hours)) return iso;
+  const days = Math.round(hours / 24);
+  const ago = (count: number, unit: string) =>
+    `${count} ${unit}${count === 1 ? "" : "s"} ago`;
+  if (hours < 0.5) return "Just now";
+  if (hours < 23.5) return ago(Math.round(hours), "hour");
+  if (days < 7) return ago(days, "day");
+  if (days < 30) return ago(Math.round(days / 7), "week");
+  if (days < 360) return ago(Math.round(days / 30.44), "month");
+  return ago(Math.round(days / 365.25), "year");
+}
+
 const LOCAL_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",

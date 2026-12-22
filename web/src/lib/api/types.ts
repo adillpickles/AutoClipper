@@ -881,6 +881,8 @@ export interface ToolSetupStatus {
 }
 
 export interface ChannelInfo {
+  /** Missing from servers that only know Twitch channels. */
+  platform?: "twitch" | "youtube";
   broadcaster_id: string;
   login: string;
   display_name: string;
@@ -890,7 +892,12 @@ export interface ChannelInfo {
 export interface ChannelVod {
   video_id: string;
   title: string;
-  created_at: string;
+  /** Null when YouTube gives no date. */
+  created_at: string | null;
+  /** The date is only as exact as YouTube's "3 weeks ago". */
+  created_at_estimated?: boolean;
+  /** Whether it was a live stream (always, on Twitch). */
+  was_live?: boolean;
   duration_s: number;
   thumbnail_url: string | null;
   url: string;

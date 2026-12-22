@@ -37,7 +37,7 @@ function GhostGrid({ rows }: { rows: 1 | 2 }) {
   return (
     <>
       <p aria-hidden="true" className="mt-14 text-sm text-ink-tertiary">
-        A tracked channel&apos;s broadcasts show up here, like this
+        A tracked channel&apos;s streams and videos show up here, like this
       </p>
       <div
         aria-hidden="true"
@@ -113,8 +113,8 @@ export function TrackHero({
         Track a channel
       </h2>
       <p className="mt-3 max-w-2xl text-label text-balance text-ink-secondary">
-        Its past broadcasts land here, ready to process in one click, or on
-        their own as new ones come in.
+        Add a Twitch or YouTube channel. Its past streams and videos land here,
+        ready to process in one click.
       </p>
       <div className="mt-8 w-full max-w-2xl">
         <TrackChannelForm

@@ -1,7 +1,7 @@
 // What the start page's one link box was given (#306): a VOD (link or numeric ID) or a YouTube
-// video (#376) continues to the setup page, a channel (link or login) opens the Channels page
-// and tracks it. The server is authoritative for both (api-contract.md § 3.1 and § 9.7); this
-// gives instant feedback.
+// video (#376) continues to the setup page, a channel (a Twitch link or login, a YouTube link or
+// @handle) opens the Channels page and tracks it. The server is authoritative for both
+// (api-contract.md § 3.1 and § 9.7); this gives instant feedback.
 
 import { parseChannel } from "@/lib/api/channel";
 import {
@@ -22,23 +22,23 @@ const SPECIFIC_MESSAGES: ReadonlySet<string> = new Set([
 ]);
 
 export type TwitchLink =
-  { kind: "vod"; videoId: string } | { kind: "channel"; login: string };
+  { kind: "vod"; videoId: string } | { kind: "channel"; channel: string };
 
 /** A VOD first (a bare number is a VOD ID), then a channel; null when it's neither. */
 export function parseTwitchLink(text: string): TwitchLink | null {
   const videoId = parseVod(text);
   if (videoId !== null) return { kind: "vod", videoId };
-  const login = parseChannel(text);
-  if (login !== null) return { kind: "channel", login };
+  const channel = parseChannel(text);
+  if (channel !== null) return { kind: "channel", channel };
   return null;
 }
 
 /** Shown for anything that is neither a VOD nor a channel and has no more specific message. */
 export const TWITCH_LINK_MESSAGE =
-  "That isn't a stream, video or channel link. Paste a VOD link (twitch.tv/videos/…), a YouTube video link or a channel (twitch.tv/name).";
+  "That isn't a stream, video or channel link. Paste a VOD link (twitch.tv/videos/…), a YouTube video link or a channel (twitch.tv/name or youtube.com/@name).";
 
 const EMPTY_MESSAGE =
-  "Paste a Twitch VOD or YouTube video link to analyze it, or a Twitch channel link to track the channel.";
+  "Paste a Twitch VOD or YouTube video link to analyze it, or a channel link to track the channel.";
 
 /**
  * What's wrong with the box's text, or null when `parseTwitchLink` accepts it. A clip link, a

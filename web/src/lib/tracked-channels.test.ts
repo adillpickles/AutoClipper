@@ -252,6 +252,38 @@ describe("tracked channels", () => {
     ]);
   });
 
+  it("keeps a YouTube channel by its ID, apart from a Twitch login", () => {
+    const youtube = {
+      platform: "youtube" as const,
+      broadcaster_id: "UCMockVideos000000000000",
+      login: "samename",
+      display_name: "Same Name",
+      profile_image_url: null,
+    };
+    const key = "yt:UCMockVideos000000000000";
+    trackChannel(channel("samename"));
+    expect(trackChannel(youtube)).toBe("added");
+    expect(trackChannel({ ...youtube, login: "newhandle" })).toBe("updated");
+    markVodsSeen(key, ["yt-MockVideo01"]);
+    updateChannelInfo({ ...youtube, display_name: "New Name" });
+    expect(
+      readTrackedChannels().map((entry) => [
+        entry.login,
+        entry.display_name,
+        entry.seen_vod_ids,
+      ]),
+    ).toEqual([
+      ["samename", "samename", null],
+      [key, "New Name", ["yt-MockVideo01"]],
+    ]);
+    // Read back from storage with the ID's case kept.
+    expect(parseTrackedChannels(JSON.stringify(stored()))[1].login).toBe(key);
+    untrackChannel(key);
+    expect(readTrackedChannels().map((entry) => entry.login)).toEqual([
+      "samename",
+    ]);
+  });
+
   it("drops broken, duplicate and extra entries when parsing", () => {
     expect(parseTrackedChannels(null)).toEqual([]);
     expect(parseTrackedChannels("not json")).toEqual([]);

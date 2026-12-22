@@ -5,6 +5,7 @@ import {
   formatLocalDate,
   formatSpan,
   formatTime,
+  formatTimeAgo,
   parseTime,
   rankedRange,
 } from "./format";
@@ -113,5 +114,30 @@ describe("analysisRange", () => {
     expect(formatSpan(45)).toBe("45 s");
     expect(formatSpan(1200)).toBe("20 min");
     expect(formatSpan(3900)).toBe("1 h 5 min");
+  });
+});
+
+describe("formatTimeAgo", () => {
+  const now = new Date("2026-12-20T12:00:00Z");
+  it.each([
+    [0, "Just now"],
+    [20 / 1440, "Just now"],
+    [1 / 24, "1 hour ago"],
+    [23 / 24, "23 hours ago"],
+    [1, "1 day ago"],
+    [6, "6 days ago"],
+    [7, "1 week ago"],
+    [21, "3 weeks ago"],
+    [30, "1 month ago"],
+    [335, "11 months ago"],
+    [365, "1 year ago"],
+    [1100, "3 years ago"],
+  ])("says %d days as %s", (days, text) => {
+    const then = new Date(now.getTime() - days * 86_400_000);
+    expect(formatTimeAgo(then.toISOString(), now)).toBe(text);
+  });
+
+  it("keeps what isn't a date", () => {
+    expect(formatTimeAgo("soon", now)).toBe("soon");
   });
 });

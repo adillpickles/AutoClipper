@@ -5,7 +5,8 @@ import { MediaChip, MediaTile } from "@/components/ui/media-tile";
 import { ProgressPill } from "@/components/ui/progress-pill";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { ChannelVod } from "@/lib/api/types";
-import { formatBroadcastDate, formatTime } from "@/lib/format";
+import { isYouTubeVideoId } from "@/lib/api/vod";
+import { formatBroadcastDate, formatTime, formatTimeAgo } from "@/lib/format";
 
 import { WandIcon } from "./icons";
 import { isSelectable, vodHref, type VodTileState } from "./vod-state";
@@ -42,11 +43,21 @@ function stateText(state: VodTileState, isNew: boolean): string {
   return `, ${parts.join(", ")}`;
 }
 
-/** "Nov 28, 2026 · 10 clips". */
+/** "Nov 28, 2026 · 10 clips", or "3 weeks ago · Live stream" on YouTube. */
 function metaLine(vod: ChannelVod, state: VodTileState): string {
-  const date = formatBroadcastDate(vod.created_at);
-  if (state.kind !== "analyzed" || state.clips === null) return date;
-  return `${date} · ${state.clips} ${state.clips === 1 ? "clip" : "clips"}`;
+  const parts: string[] = [];
+  if (vod.created_at !== null) {
+    parts.push(
+      vod.created_at_estimated
+        ? formatTimeAgo(vod.created_at)
+        : formatBroadcastDate(vod.created_at),
+    );
+  }
+  if (vod.was_live && isYouTubeVideoId(vod.video_id)) parts.push("Live stream");
+  if (state.kind === "analyzed" && state.clips !== null) {
+    parts.push(`${state.clips} ${state.clips === 1 ? "clip" : "clips"}`);
+  }
+  return parts.join(" · ");
 }
 
 /**
@@ -80,7 +91,7 @@ function ProcessButton({
 }
 
 /**
- * One past broadcast: a 16:9 thumbnail with its length, the title and the date. Every tile leads
+ * One past broadcast or YouTube video: a 16:9 thumbnail with its length, the title and the date. Every tile leads
  * somewhere: a processed VOD opens its results (a green check, and its clip count once known),
  * a queued or running one its progress (a pill with the progress), a failed one why it failed,
  * and one with no job the setup page, with a round button over it that processes it at once
