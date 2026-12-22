@@ -468,6 +468,7 @@ def test_a_clip_without_a_facecam_follows_the_people_and_says_so(
 
     assert layout == FollowLayout(MOVES, CenterCrop())
     assert [(w.kind, w.effective_layout) for w in warnings] == [("full_camera", "center_crop")]
+    assert "center_crop on the people in it" in warnings[0].message
     assert warnings[0].note == (
         "The camera fills the screen in this clip, so it follows the people in it."
     )

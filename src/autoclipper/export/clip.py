@@ -583,8 +583,9 @@ def _framed_stacked(
         # No part shows the facecam (none found, or seen too briefly to keep a part), so the
         # clip renders as a crop, whatever the detection said.
         if framing.full_camera:
+            on = "the streamer" if framing.follow is None else "the people in it"
             warn(
-                f"{detection.message}; rendering center_crop on the streamer instead of stacked",
+                f"{detection.message}; rendering center_crop on {on} instead of stacked",
                 _NOTE_STREAMER_CAMERA if framing.follow is None else framing.notice or "",
                 effective="center_crop",
                 kind="full_camera",
