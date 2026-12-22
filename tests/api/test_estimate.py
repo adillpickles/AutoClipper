@@ -39,7 +39,11 @@ NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 STAGES = [name for name, _ in mock.JOB_STAGES]
 
 
-def expected_total(hours: float, *, skip: tuple[str, ...] = ()) -> float:
+AUDIO = ("downloading_audio",)
+
+
+def expected_total(hours: float, *, skip: tuple[str, ...] = AUDIO) -> float:
+    """What a fresh job plans; the audio is ready when the longer chat download ends."""
     return sum(cost.seconds(hours) for name, cost in STAGE_COSTS.items() if name not in skip)
 
 
@@ -109,11 +113,13 @@ def test_a_range_scales_only_the_ranking() -> None:
     ranged = JobEstimate(started=0.0, vod_s=2 * HOUR, range_start_s=600.0, range_end_s=2400.0)
 
     assert set(STAGES[:5]) == WHOLE_VOD_STAGES
-    whole_vod = seconds(STAGES[:5], 2.0)
+    whole_vod = seconds([*STAGES[:3], "computing_features"], 2.0)
     assert ranged.estimate(0.0) == (0.0, round(whole_vod + seconds(["ranking"], 0.5)))
     # A range past the VOD's end leaves nothing to rank: only the ranking's fixed part.
     past = JobEstimate(started=0.0, vod_s=HOUR, range_start_s=HOUR + 60.0)
-    assert past.estimate(0.0)[1] == round(seconds(STAGES[:5]) + STAGE_COSTS["ranking"].fixed_s)
+    assert past.estimate(0.0)[1] == round(
+        seconds([*STAGES[:3], "computing_features"]) + STAGE_COSTS["ranking"].fixed_s
+    )
 
 
 def test_cached_stages_and_a_local_file_expect_less() -> None:
@@ -123,10 +129,26 @@ def test_cached_stages_and_a_local_file_expect_less() -> None:
     assert cached.estimate(0.0)[1] == round(
         expected_total(1.0, skip=("downloading_chat", "fetching_clips"))
     )
-    audio = STAGE_COSTS["downloading_audio"].seconds(1.0)
-    assert local.estimate(0.0)[1] == round(
-        expected_total(1.0) - audio + LOCAL_AUDIO_COST.seconds(1.0)
-    )
+    # The job's own file is converted after the chat.
+    assert local.estimate(0.0)[1] == round(expected_total(1.0) + LOCAL_AUDIO_COST.seconds(1.0))
+
+
+def test_only_the_audio_that_outlasts_the_chat_is_added_to_it() -> None:
+    estimate = JobEstimate(started=0.0, vod_s=4 * HOUR, cached=frozenset(STAGES[:2]))
+    estimate.stage_began("downloading_chat", 0.0)
+    after = seconds(STAGES[4:], 4.0)
+    audio = seconds(AUDIO, 4.0)
+    estimate.stage_progress("downloading_chat", 0.0, 0.0)
+    assert estimate.estimate(0.0)[1] == round(seconds(["downloading_chat"], 4.0) + after)
+
+    # A quiet chat: all of it in 10 s, so the audio has 10 s behind it and the rest to go.
+    estimate.stage_progress("downloading_chat", CHAT_DOWNLOAD_SHARE, 10.0)
+    assert estimate.estimate(10.0)[1] == round(audio - 10.0 + after)
+
+    # It really had got further than the plan: its first report says so.
+    estimate.stage_began("downloading_audio", 32.0)
+    estimate.stage_progress("downloading_audio", AUDIO_DOWNLOAD_SHARE, 32.0)
+    assert estimate.estimate(32.0)[1] == round((1.0 - AUDIO_DOWNLOAD_SHARE) * audio + after)
 
 
 def test_a_youtube_video_expects_its_chat_stage_until_cached() -> None:
@@ -203,7 +225,7 @@ def test_an_overrunning_stage_grows_the_eta_then_admits_it_cant_tell() -> None:
     estimate = JobEstimate(started=0.0, vod_s=HOUR)
     estimate.stage_began("downloading_chat", 0.0)  # earlier stages cached
     expected_chat = seconds(["downloading_chat"])
-    rest = seconds(STAGES[3:])
+    rest = seconds(STAGES[4:])
 
     etas: list[float] = []
     fractions: list[float] = []
@@ -225,7 +247,7 @@ def test_an_overrunning_stage_grows_the_eta_then_admits_it_cant_tell() -> None:
     # The next stage gives it a basis again.
     estimate.stage_began("downloading_audio", expected_chat * 3)
     fraction, eta = estimate.estimate(expected_chat * 3)
-    assert eta == round(rest)
+    assert eta == round(seconds(STAGES[3:]))
     assert fraction is not None
     assert fraction >= fractions[-1]
 
@@ -309,7 +331,7 @@ def test_the_chat_download_is_measured_up_to_its_share_of_the_stage() -> None:
     estimate = JobEstimate(started=0.0, vod_s=HOUR, cached=frozenset(STAGES[:2]))
     estimate.stage_began("downloading_chat", 0.0)
     planned = seconds(["downloading_chat"])
-    rest = seconds(STAGES[3:])
+    rest = seconds(STAGES[4:])
     estimate.stage_progress("downloading_chat", 0.0, 0.0)
     # A quarter in 60 s, well behind the plan's speed.
     estimate.stage_progress("downloading_chat", 0.25, 60.0)
@@ -556,7 +578,8 @@ def test_a_chat_download_that_fails_at_once_takes_its_planned_time_with_it() -> 
     assert during is not None
     assert after is not None
     assert after == pytest.approx(seconds(STAGES[3:], vod_hours), abs=1.0)
-    assert during - after >= seconds(["downloading_chat"], vod_hours) - 2.0
+    expected_drop = seconds(["downloading_chat"], vod_hours) - seconds(AUDIO, vod_hours)
+    assert during - after >= expected_drop - 2.0
 
 
 def test_a_ranged_run_whose_chat_fails_is_estimated_within_a_third_once_the_chat_ends() -> None:

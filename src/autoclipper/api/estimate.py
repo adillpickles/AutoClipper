@@ -33,6 +33,8 @@ While the job runs, `JobEstimate` refines that plan (#262, #287):
   bound by its message count and the audio by the connection. So the stages ahead keep their
   planned length until they run. (Before #287 the clips' and chat's speed scaled the audio's
   plan, which made a busy chat add many minutes to a fast audio download.)
+- A Twitch VOD's audio downloads while its chat does (`autoclipper.ingest.vod`). So until the
+  audio stage begins, only the part of its plan that would outlast the chat counts.
 - A stage without a measurement counts down to its planned end, but a stage still running is
   assumed to need at least `MIN_LEFT_SHARE` of its planned length more, plus `OVERRUN_FACTOR`
   of any time it has run past it, so an overrunning stage makes the estimate grow without
@@ -156,6 +158,8 @@ MAX_RUNNING_FRACTION: Final = 0.99
 """The highest overall fraction a running job reports; 1 means done."""
 
 _STAGE_NAMES: Final = tuple(name for name, _ in JOB_STAGES)
+_CHAT: Final = _STAGE_NAMES.index("downloading_chat")
+_AUDIO: Final = _STAGE_NAMES.index("downloading_audio")
 _STEP_STAGES: Final = {
     "vod_meta": "resolving_vod",
     "clips": "fetching_clips",
@@ -325,6 +329,10 @@ class JobEstimate:
         if stage_left is None or stalled_s > max(stage_left, UNKNOWN_SLACK_S):
             fraction = self._last_fraction
             return (None if fraction is None else round(fraction, 3)), None
+        if self._audio_overlaps_chat() and current <= _CHAT:
+            chat_left = stage_left if current == _CHAT else expected[_CHAT]
+            audio_ran = now - self._began[_CHAT] if current == _CHAT else 0.0
+            expected[_AUDIO] = max(expected[_AUDIO] - audio_ran - chat_left, 0.0)
         left = stage_left + sum(expected[current + 1 :])
         elapsed = max(now - self.started, 0.0)
         total = elapsed + left
@@ -332,6 +340,19 @@ class JobEstimate:
         if self._last_fraction is None or fraction > self._last_fraction:
             self._last_fraction = fraction
         return round(self._last_fraction, 3), float(round(left))
+
+    def _audio_overlaps_chat(self) -> bool:
+        """Whether the audio downloads while the chat does.
+
+        A nearly full drive still makes them run one by one; that shows once the audio's stage
+        begins.
+        """
+        return not (
+            self.local_audio
+            or self.youtube
+            or "downloading_chat" in self.cached
+            or "downloading_audio" in self.cached
+        )
 
     def _measured_share(self) -> float:
         """The part of the current stage its reported fraction measures (`MEASURED_SHARES`)."""

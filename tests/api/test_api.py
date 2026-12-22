@@ -4254,9 +4254,12 @@ def test_a_cached_vod_shortens_the_estimate_and_a_range_only_its_ranking(
         f"{API}/jobs", json={"vod": "9000000102", "range_start_s": 0, "range_end_s": 1800}
     )
     assert created.status_code == 201, created.text
-    names = list(STAGE_COSTS)
-    whole_vod = sum(STAGE_COSTS[name].seconds(1.0) for name in names[:5])
-    assert names[5] == "ranking"
+    # The audio downloads during the longer chat download, so it adds nothing.
+    whole_vod = sum(
+        cost.seconds(1.0)
+        for name, cost in STAGE_COSTS.items()
+        if name not in ("downloading_audio", "ranking")
+    )
     assert other.seen == [(0.0, round(whole_vod + STAGE_COSTS["ranking"].seconds(0.5)))]
 
 
