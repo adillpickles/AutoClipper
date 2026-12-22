@@ -1,13 +1,14 @@
 "use client";
 
 // Settings' sections as a navigation column beside them (a labelled strip above them on phones).
-// The column has its own caption and hairline, so it reads as the page's menu rather than as part
-// of the Profiles list. A link jumps to its section, and the section in view is marked with the
-// accent, so Help is one tap away however long the page is.
+// The column has its own caption and hairline, and larger, heavier type than the page's lists, so it
+// reads as the page's menu rather than as part of the Profiles list. A link jumps to its section, and
+// the section in view is marked with the accent, so Help is one tap away however long the page is.
 
 import { useEffect, useId, useState } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
 export interface SettingsGroup {
@@ -32,16 +33,17 @@ export function groupInView(tops: readonly number[], atEnd: boolean): number {
 
 /** A section link: the current one gets the nav accent and a bar on its left edge. */
 function linkClass(on: boolean): string {
-  return `relative flex min-h-9 items-center rounded-control px-3 text-sm whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none ${
+  return `relative flex min-h-10 items-center rounded-control px-3 text-base whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none ${
     on
-      ? "bg-accent-soft font-medium text-ink-primary before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-pill before:bg-accent"
-      : "text-ink-secondary hover:bg-surface-control hover:text-ink-primary"
+      ? "bg-accent-soft font-semibold text-ink-primary before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-pill before:bg-accent"
+      : "font-medium text-ink-secondary hover:bg-surface-control hover:text-ink-primary"
   } ${FOCUS_RING}`;
 }
 
 export function SettingsNav({ groups }: { groups: readonly SettingsGroup[] }) {
   const reduced = usePrefersReducedMotion();
   const headingId = useId();
+  const [fadeRef, fadeStyle] = useEdgeFade<HTMLUListElement>();
   const [active, setActive] = useState(groups[0]?.id ?? "");
 
   useEffect(() => {
@@ -71,12 +73,19 @@ export function SettingsNav({ groups }: { groups: readonly SettingsGroup[] }) {
   return (
     <nav
       aria-labelledby={headingId}
-      className="flex min-w-0 flex-col gap-2 border-b border-border-subtle pb-3 md:sticky md:top-16 md:border-r md:border-b-0 md:pr-4 md:pb-0"
+      className="flex min-w-0 flex-col gap-3 border-b border-border-subtle pb-3 md:sticky md:top-16 md:border-r md:border-b-0 md:pr-4 md:pb-0"
     >
-      <p id={headingId} className="px-3 text-2xs font-medium text-ink-tertiary">
+      <p
+        id={headingId}
+        className="px-3 text-sm font-semibold text-ink-secondary"
+      >
         On this page
       </p>
-      <ul className="-mx-1 flex gap-1 overflow-x-auto px-1 md:mx-0 md:flex-col md:overflow-visible md:px-0">
+      <ul
+        ref={fadeRef}
+        style={fadeStyle}
+        className="-mx-1 flex gap-1 overflow-x-auto px-1 md:mx-0 md:flex-col md:overflow-visible md:px-0"
+      >
         {groups.map((g) => {
           const on = g.id === active;
           return (

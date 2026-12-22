@@ -316,6 +316,9 @@ describe("SettingsView: loading", () => {
     expect(links[0].className).toContain("before:bg-accent");
     expect(links[1].className).not.toContain("bg-accent-soft");
     expect(links[1].className).toContain("text-ink-secondary");
+    // Heavier than the page's own lists, and the current one heavier still.
+    expect(links[0].className).toContain("font-semibold");
+    expect(links[1].className).toContain("font-medium");
   });
 
   it("jumps to a section at once under reduced motion", async () => {
