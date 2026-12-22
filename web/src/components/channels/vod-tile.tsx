@@ -91,8 +91,8 @@ function ProcessButton({
 }
 
 /**
- * One past broadcast or YouTube video: a 16:9 thumbnail with its length, the title and the date. Every tile leads
- * somewhere: a processed VOD opens its results (a green check, and its clip count once known),
+ * One past broadcast or YouTube video: a 16:9 thumbnail with its length, the title and the date.
+ * Every tile leads somewhere: a processed VOD opens its results (a green check, and its clip count once known),
  * a queued or running one its progress (a pill with the progress), a failed one why it failed,
  * and one with no job the setup page, with a round button over it that processes it at once
  * with the default profile (`onProcess`). A "New" mark flags VODs published since the last

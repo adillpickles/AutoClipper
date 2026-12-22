@@ -72,6 +72,38 @@ test("tracks a channel and queues two of its VODs from select mode", async ({
   );
 });
 
+test("tracks a YouTube channel next to a Twitch one and processes a video", async ({
+  page,
+}) => {
+  await page.goto("/channels");
+  const channels = channelsPage(page);
+  await channels.channelInput.fill("@unknown_channel");
+  await channels.track.click();
+  await expect(page.getByText(/no youtube channel/i)).toBeVisible();
+
+  await channels.channelInput.fill("https://www.youtube.com/@MockVideos");
+  await channels.track.click();
+  await page.waitForURL(
+    (url) => url.searchParams.get("channel") === "yt:UCMockVideos000000000000",
+  );
+  await expect(channels.tiles).toHaveCount(4);
+  await expect(channels.tiles.first()).toContainText(/ago · Live stream/);
+  await expect(page.getByRole("switch")).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: /^Process / })
+    .first()
+    .click();
+  await expect(
+    channels.tiles.first().getByRole("link").first(),
+  ).toHaveAttribute("href", /^\/jobs\//);
+
+  // The same name without the @ is a Twitch channel, listed on its own.
+  await page.goto("/channels?channel=mock_videos&track=1");
+  await expect(channels.channel(/^mock_videos/)).toBeVisible();
+  await expect(channels.channel("Mock Videos on YouTube")).toBeVisible();
+});
+
 test("the start page's channel link tracks the channel once", async ({
   page,
 }) => {
