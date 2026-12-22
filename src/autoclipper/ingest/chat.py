@@ -66,6 +66,7 @@ from pydantic import SecretStr
 
 from autoclipper.disk_space import check_free_space
 from autoclipper.privacy import pseudonymize
+from autoclipper.processes import ProcessTree, run_captured
 
 log = logging.getLogger(__name__)
 
@@ -304,6 +305,7 @@ def _run_reading_progress(
         stderr=subprocess.PIPE,
         bufsize=0,
     )
+    tree = ProcessTree(process)
     stdout, stderr = process.stdout, process.stderr
     assert stdout is not None
     assert stderr is not None
@@ -325,12 +327,14 @@ def _run_reading_progress(
     try:
         returncode = process.wait(timeout=timeout_s)
     except BaseException:
-        # A timeout, or an interrupt such as Ctrl+C: end the tool, as subprocess.run does.
-        process.kill()
+        # A timeout, or an interrupt such as Ctrl+C: end the tool and whatever it started.
+        tree.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=READER_JOIN_TIMEOUT_S)
         _finish_readers(readers)
         raise
+    finally:
+        tree.close()
     _finish_readers(readers)
     return CommandResult(returncode, "".join(out), b"".join(err).decode("utf-8", errors="replace"))
 
@@ -358,14 +362,14 @@ def run_command(
 ) -> CommandResult:
     """Run ``args`` without a shell and with no stdin, and capture its output.
 
-    A run longer than ``timeout_s`` seconds is ended: the child is killed and waited for, then
-    `subprocess.TimeoutExpired` is raised. ``chatdownload`` is a single process, so this ends the
-    download. An interrupt (Ctrl+C) kills it too.
+    A run longer than ``timeout_s`` seconds is ended: the child and everything it started are
+    killed (`autoclipper.processes`), then `subprocess.TimeoutExpired` is raised. An interrupt
+    (Ctrl+C) kills them too.
 
-    Without `on_progress` this is ``subprocess.run``, as before #333. With it, stdout is read
-    while the tool runs and `on_progress` is called with each new ``Downloading N%`` as N/100
-    (`_DownloadProgress`); output without such lines reports nothing. Either way the whole
-    output is returned once the tool exits, decoded as UTF-8 with errors replaced.
+    With `on_progress`, stdout is read while the tool runs and `on_progress` is called with each
+    new ``Downloading N%`` as N/100 (`_DownloadProgress`); output without such lines reports
+    nothing. Either way the whole output is returned once the tool exits, decoded as UTF-8 with
+    errors replaced.
 
     Raises:
         OSError: The program could not be started.
@@ -373,17 +377,13 @@ def run_command(
     """
     if on_progress is not None:
         return _run_reading_progress(args, timeout_s=timeout_s, on_progress=on_progress)
-    completed = subprocess.run(
-        list(args),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdin=subprocess.DEVNULL,
-        check=False,
-        timeout=timeout_s,
-    )
-    return CommandResult(completed.returncode, completed.stdout, completed.stderr)
+    completed = run_captured(args, timeout_s=timeout_s)
+    return CommandResult(completed.returncode, _text(completed.stdout), _text(completed.stderr))
+
+
+def _text(output: bytes) -> str:
+    text = output.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 CHAT_DOWNLOAD_THREADS: Final = 1

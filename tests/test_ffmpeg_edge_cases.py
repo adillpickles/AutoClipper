@@ -47,7 +47,7 @@ def test_timeout_keeps_the_stderr_written_before_the_kill(
         )
 
     monkeypatch.setattr(ffmpeg_module, "find_program", fake_find_program)
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(ffmpeg_module, "run_captured", fake_run)
     command = FFmpegCommand(("ffmpeg", "-i", "in.mp4", "out.mp4"))
 
     with pytest.raises(FFmpegTimeoutError) as excinfo:
@@ -70,7 +70,7 @@ def test_timeout_without_stderr_says_so(monkeypatch: pytest.MonkeyPatch) -> None
         raise subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=1.0)
 
     monkeypatch.setattr(ffmpeg_module, "find_program", fake_find_program)
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(ffmpeg_module, "run_captured", fake_run)
 
     with pytest.raises(FFmpegTimeoutError, match=r"\(no output on stderr\)"):
         run_command(FFmpegCommand(("ffmpeg", "-version")), timeout_s=1.0)

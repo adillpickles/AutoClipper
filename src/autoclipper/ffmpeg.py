@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Literal, Protocol
 
+from autoclipper.processes import run_captured
+
 log = logging.getLogger(__name__)
 
 FFMPEG = "ffmpeg"
@@ -370,7 +372,8 @@ def run_subprocess(command: FFmpegCommand, /, *, timeout_s: float) -> CommandRes
         command: The command. Its program is resolved with `find_program`, and that exact
             executable is started (on Windows, starting a bare name would search other
             directories first).
-        timeout_s: Seconds the process may run before it is killed.
+        timeout_s: Seconds the process may run before it is killed, with every process it
+            started (`autoclipper.processes`).
 
     Returns:
         The exit code and captured output, whatever the exit code.
@@ -384,13 +387,7 @@ def run_subprocess(command: FFmpegCommand, /, *, timeout_s: float) -> CommandRes
     executable = find_program(command.program)
     try:
         # An argument list and no shell: nothing in the arguments is interpreted.
-        completed = subprocess.run(
-            [os.fspath(executable), *command.args[1:]],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        completed = run_captured([os.fspath(executable), *command.args[1:]], timeout_s=timeout_s)
     except subprocess.TimeoutExpired as exc:
         raise FFmpegTimeoutError(command, timeout_s, exc.stderr or b"") from exc
     except FileNotFoundError as exc:
