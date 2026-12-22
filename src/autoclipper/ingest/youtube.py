@@ -32,7 +32,6 @@ Downloading from YouTube is subject to YouTube's terms of service: the user is r
 having the right to use the video (docs/data/data-sources.md § 3a).
 """
 
-import errno
 import json
 import logging
 import math
@@ -45,22 +44,16 @@ from typing import Final, Literal
 
 import polars as pl
 
-from autoclipper.disk_space import (
-    MARGIN_BYTES,
-    InsufficientDiskSpaceError,
-    check_free_space,
-    free_bytes,
-)
+from autoclipper.disk_space import check_free_space, disk_filled_up, is_disk_full
 from autoclipper.export.seek import covered_span, probe_media_and_times, probe_stream_ends
 from autoclipper.ffmpeg import (
     FFmpegError,
     FFmpegExitError,
-    FFmpegNotFoundError,
     FFmpegOutputError,
-    FFmpegTimeoutError,
     Runner,
     ffmpeg_command,
     run_command,
+    says_file_is_bad,
 )
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.media import (
@@ -589,39 +582,6 @@ def _require_space(directory: Path, needed_bytes: int) -> None:
     check_free_space(directory, needed_bytes, what="download this video")
 
 
-# ENOSPC, and Windows' ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
-_DISK_FULL_ERRNOS: Final = frozenset({errno.ENOSPC})
-_DISK_FULL_WINERRORS: Final = frozenset({39, 112})
-_DISK_FULL: Final = re.compile(
-    r"no space left on device|not enough space on the disk|disk (?:is )?full", re.IGNORECASE
-)
-
-
-def _disk_full(exc: BaseException) -> bool:
-    """Whether `exc` (or what it wraps) says the drive is full."""
-    seen: list[BaseException] = []
-    pending: list[BaseException] = [exc]
-    while pending and len(seen) < 20:
-        current = pending.pop()
-        if any(current is other for other in seen):
-            continue
-        seen.append(current)
-        if isinstance(current, OSError) and (
-            current.errno in _DISK_FULL_ERRNOS
-            or getattr(current, "winerror", None) in _DISK_FULL_WINERRORS
-        ):
-            return True
-        text = str(current) + " " + str(getattr(current, "stderr_tail", ""))
-        if _DISK_FULL.search(text):
-            return True
-        exc_info: object = getattr(current, "exc_info", None)  # yt-dlp's DownloadError
-        original = exc_info[1] if isinstance(exc_info, tuple) and len(exc_info) == 3 else None
-        for linked in (original, current.__cause__, current.__context__):
-            if isinstance(linked, BaseException):
-                pending.append(linked)
-    return False
-
-
 def _covered_s(path: Path, runner: Runner | None) -> tuple[float | None, float | None]:
     """How long `path`'s first video and first audio stream play (None: no such stream).
 
@@ -665,9 +625,9 @@ def _picture_problem(path: Path, expected_s: float | None, runner: Runner | None
     """Why a downloaded picture can't be joined (unreadable, no video, cut short), or None."""
     try:
         video_s, _ = _covered_s(path, runner)
-    except (FFmpegNotFoundError, FFmpegTimeoutError):
-        raise  # the check didn't run, so it says nothing about the file: keep it
     except (FFmpegError, OSError) as exc:
+        if not (says_file_is_bad(exc) or isinstance(exc, FileNotFoundError)):
+            raise  # the check didn't run, so it says nothing about the file: keep it
         return f"the downloaded picture can't be read: {exc}"
     return _short_problem("the downloaded picture", video_s, expected_s)
 
@@ -684,9 +644,9 @@ def _joined_problems(
     """What's wrong with a joined file's picture side and with its audio side (None: fine)."""
     try:
         video_s, audio_s = _covered_s(path, runner)
-    except (FFmpegNotFoundError, FFmpegTimeoutError):
-        raise
     except (FFmpegError, OSError) as exc:
+        if not (says_file_is_bad(exc) or isinstance(exc, FileNotFoundError)):
+            raise
         return f"the joined file can't be read: {exc}", None
     return (
         _short_problem("the joined file's video", video_s, expected_s),
@@ -734,7 +694,7 @@ def download_youtube_video(
         InsufficientDiskSpaceError: The drive hasn't room for the download and its joined copy
             (an estimate from the length for a picture still to download, the real sizes before
             joining), or it filled up while they ran.
-        FFmpegError: FFmpeg couldn't run.
+        FFmpegError: FFmpeg couldn't run or was stopped. What was downloaded is kept.
     """
     youtube_id(video_id)
     final = youtube_video_path(data_dir, video_id)
@@ -780,16 +740,11 @@ def download_youtube_video(
         try:
             media = download(request)
         except Exception as exc:  # every downloader failure becomes a typed error
-            if _disk_full(exc):
+            if is_disk_full(exc):
                 estimate = (
                     0 if duration_s is None else 2 * int(duration_s * VIDEO_BYTES_PER_S_ESTIMATE)
                 )
-                free = free_bytes(directory)
-                raise InsufficientDiskSpaceError(
-                    what="download this video",
-                    needed_bytes=estimate + MARGIN_BYTES,
-                    free_bytes=0 if free is None else free,
-                ) from exc
+                raise disk_filled_up(directory, estimate, what="download this video") from exc
             raise classify_download_error(exc, video_id, media_gone_is_unavailable=False) from exc
         problem = _picture_problem(media.path, expected, runner)
         if problem is not None:
@@ -821,14 +776,9 @@ def download_youtube_video(
         replace_with_retry(partial, final)
     except (FFmpegExitError, FFmpegOutputError, OSError) as exc:
         partial.unlink(missing_ok=True)
-        if _disk_full(exc):  # the picture is fine: kept for the next try
-            free = free_bytes(directory)
-            raise InsufficientDiskSpaceError(
-                what="download this video",
-                needed_bytes=join_bytes + MARGIN_BYTES,
-                free_bytes=0 if free is None else free,
-            ) from exc
-        if isinstance(exc, OSError):
+        if is_disk_full(exc):  # the picture is fine: kept for the next try
+            raise disk_filled_up(directory, join_bytes, what="download this video") from exc
+        if not says_file_is_bad(exc):  # FFmpeg was stopped, or a file was in use: kept too
             raise
         _evict(directory, stem)  # FFmpeg can't join this picture: download it again
         raise DownloadIntegrityError(

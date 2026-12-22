@@ -24,6 +24,7 @@ from autoclipper import tables
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
 from autoclipper.disk_space import InsufficientDiskSpaceError
+from autoclipper.ffmpeg import FFmpegCommand, FFmpegError, FFmpegNotFoundError, FFmpegTimeoutError
 from autoclipper.ingest import vod as vod_module
 from autoclipper.ingest.catalog import (
     CatalogEntry,
@@ -1056,6 +1057,37 @@ def test_cached_local_audio_is_length_checked_once_the_vod_length_is_known(
     )
     assert outcomes(third)["audio"] == "failed"
     assert no_download.calls == 1
+
+
+@pytest.mark.parametrize("problem", ["missing", "slow"])
+def test_cached_local_audio_is_kept_when_its_check_cannot_run(
+    tmp_path: Path, chat_binary: Path, problem: str
+) -> None:
+    data = tmp_path / "data"
+    wav = normalized_audio_path(data, VIDEO_ID)
+    wav.parent.mkdir(parents=True, exist_ok=True)
+    wav.write_bytes(b"cached wav")
+    media = tmp_path / "video.mp4"
+    media.write_bytes(b"video")
+    identity = vod_module._local_file_identity(media)  # pyright: ignore[reportPrivateUsage]
+    vod_module._write_audio_source(audio_source_path(data, VIDEO_ID), identity)  # pyright: ignore[reportPrivateUsage]
+    record(data, CatalogEntry("audio", VIDEO_ID, "ok", LOCAL_FILE_TOOL, STAGE_VERSION, NOW, None))
+
+    def broken_tool(command: FFmpegCommand, /, *, timeout_s: float) -> object:
+        error: FFmpegError = (
+            FFmpegNotFoundError(command.program)
+            if problem == "missing"
+            else FFmpegTimeoutError(command, timeout_s, b"")
+        )
+        raise error
+
+    ingest = replace(tools(chat_binary), runner=broken_tool)
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=ingest, media_file=media)
+
+    assert outcomes(report)["audio"] == "skipped"
+    assert wav.read_bytes() == b"cached wav"
+    assert audio_source_path(data, VIDEO_ID).is_file()
+    assert read_catalog(data)[("audio", VIDEO_ID)].status == "ok"
 
 
 @pytest.mark.ffmpeg

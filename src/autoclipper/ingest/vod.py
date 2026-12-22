@@ -58,7 +58,7 @@ from pydantic import SecretStr
 
 from autoclipper import tables
 from autoclipper.disk_space import InsufficientDiskSpaceError
-from autoclipper.ffmpeg import Runner, probe
+from autoclipper.ffmpeg import FFmpegError, Runner, probe, says_file_is_bad
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest import chat as chat_module
 from autoclipper.ingest.catalog import (
@@ -603,10 +603,15 @@ def ingest_vod(
                     probe(wav, runner=tools.runner).duration_s, vod.duration_s, media_file or wav
                 )
             except Exception as exc:  # the wrong length, or unreadable: recorded, not fatal
-                if not aliases_wav:
-                    _unlink_quietly(wav)
-                _unlink_quietly(source_file)
-                finish("audio", "failed", LOCAL_FILE_TOOL, _describe(exc))
+                if isinstance(exc, FFmpegError) and not says_file_is_bad(exc):
+                    # The check didn't run, so it says nothing about the audio: keep it.
+                    log.warning("cached audio not checked video_id=%s error=%s", video_id, exc)
+                    skip("audio", audio_entry)
+                else:
+                    if not aliases_wav:
+                        _unlink_quietly(wav)
+                    _unlink_quietly(source_file)
+                    finish("audio", "failed", LOCAL_FILE_TOOL, _describe(exc))
             else:
                 skip("audio", audio_entry)
         else:

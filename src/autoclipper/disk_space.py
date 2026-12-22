@@ -6,7 +6,9 @@ parent), so it works on Windows, macOS and Linux. `InsufficientDiskSpaceError.me
 plain sentence with the needed and free space in GB and no filesystem path.
 """
 
+import errno
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import Final
@@ -36,6 +38,49 @@ class InsufficientDiskSpaceError(Exception):
             f"{_gigabytes(free_bytes)} is free. Free some space and try again."
         )
         super().__init__(self.message)
+
+
+# ENOSPC, and Windows' ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
+_DISK_FULL_ERRNOS: Final = frozenset({errno.ENOSPC})
+_DISK_FULL_WINERRORS: Final = frozenset({39, 112})
+_DISK_FULL: Final = re.compile(
+    r"no space left on device|not enough space on the disk|disk (?:is )?full", re.IGNORECASE
+)
+
+
+def is_disk_full(exc: BaseException) -> bool:
+    """Whether `exc` (or what it wraps) says the drive is full."""
+    seen: list[BaseException] = []
+    pending: list[BaseException] = [exc]
+    while pending and len(seen) < 20:
+        current = pending.pop()
+        if any(current is other for other in seen):
+            continue
+        seen.append(current)
+        if isinstance(current, OSError) and (
+            current.errno in _DISK_FULL_ERRNOS
+            or getattr(current, "winerror", None) in _DISK_FULL_WINERRORS
+        ):
+            return True
+        text = str(current) + " " + str(getattr(current, "stderr_tail", ""))
+        if _DISK_FULL.search(text):
+            return True
+        exc_info: object = getattr(current, "exc_info", None)  # yt-dlp's DownloadError
+        original = exc_info[1] if isinstance(exc_info, tuple) and len(exc_info) == 3 else None
+        for linked in (original, current.__cause__, current.__context__):
+            if isinstance(linked, BaseException):
+                pending.append(linked)
+    return False
+
+
+def disk_filled_up(directory: Path, needed_bytes: int, *, what: str) -> InsufficientDiskSpaceError:
+    """The error to raise when writing `needed_bytes` into `directory` found the drive full."""
+    free = free_bytes(directory)
+    return InsufficientDiskSpaceError(
+        what=what,
+        needed_bytes=needed_bytes + MARGIN_BYTES,
+        free_bytes=0 if free is None else free,
+    )
 
 
 def _gigabytes(n: int) -> str:

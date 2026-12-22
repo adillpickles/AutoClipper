@@ -15,6 +15,7 @@ from typing import Self
 import polars as pl
 import pytest
 
+from autoclipper import disk_space
 from autoclipper.ffmpeg import (
     CommandResult,
     FFmpegCommand,
@@ -820,7 +821,7 @@ def test_a_download_without_a_known_length_skips_the_size_estimate(
         del directory
         raise AssertionError("free space shouldn't be checked before an unestimated download")
 
-    monkeypatch.setattr(youtube_mod, "free_bytes", unexpected_free_space)
+    monkeypatch.setattr(disk_space, "free_bytes", unexpected_free_space)
     data = tmp_path / "data"
     with pytest.raises(DownloadNetworkError):
         youtube_mod.download_youtube_video(
@@ -846,7 +847,7 @@ def test_a_joined_video_whose_picture_is_short_evicts_the_picture_and_fails(
             "full.part.mp4": [("video", 2.0), ("audio", 10.0)],
         }
     )
-    monkeypatch.setattr(youtube_mod, "free_bytes", _enough_space)
+    monkeypatch.setattr(disk_space, "free_bytes", _enough_space)
     with pytest.raises(DownloadIntegrityError) as caught:
         youtube_mod.download_youtube_video(
             VIDEO_ID, data_dir=data, audio_file=audio, duration_s=10.0, runner=runner
@@ -868,7 +869,7 @@ def test_a_joined_video_whose_sound_is_short_keeps_the_picture(
             "full.part.mp4": [("video", 10.0), ("audio", 2.0)],
         }
     )
-    monkeypatch.setattr(youtube_mod, "free_bytes", _enough_space)
+    monkeypatch.setattr(disk_space, "free_bytes", _enough_space)
     with pytest.raises(DownloadIntegrityError) as caught:
         youtube_mod.download_youtube_video(
             VIDEO_ID, data_dir=data, audio_file=audio, duration_s=10.0, runner=runner
@@ -894,7 +895,7 @@ def test_an_os_error_while_joining_keeps_the_picture_and_is_raised(
         },
         join=OSError("the join was interrupted"),
     )
-    monkeypatch.setattr(youtube_mod, "free_bytes", _enough_space)
+    monkeypatch.setattr(disk_space, "free_bytes", _enough_space)
     with pytest.raises(OSError, match="the join was interrupted"):
         youtube_mod.download_youtube_video(
             VIDEO_ID, data_dir=data, audio_file=audio, duration_s=10.0, runner=runner
@@ -918,7 +919,7 @@ def test_an_interrupted_join_cleans_up_the_partial_and_keeps_the_picture(
         },
         join=KeyboardInterrupt(),
     )
-    monkeypatch.setattr(youtube_mod, "free_bytes", _enough_space)
+    monkeypatch.setattr(disk_space, "free_bytes", _enough_space)
     with pytest.raises(KeyboardInterrupt):
         youtube_mod.download_youtube_video(
             VIDEO_ID, data_dir=data, audio_file=audio, duration_s=10.0, runner=runner
@@ -926,3 +927,97 @@ def test_an_interrupted_join_cleans_up_the_partial_and_keeps_the_picture(
     assert staged.is_file()
     assert not final.exists()
     assert not partial.exists()
+
+
+# How a check can end without saying anything about the file: ffprobe was killed or crashed
+# (POSIX, Windows), was told to stop, or couldn't open the file.
+UNFINISHED_CHECKS = [
+    pytest.param(-9, b"", id="killed"),
+    pytest.param(0xC0000005, b"", id="crashed"),
+    pytest.param(0xC000013A, b"", id="ctrl-c"),
+    pytest.param(255, b"Exiting normally, received signal 2.", id="stopped"),
+    pytest.param(1, b"full.mp4: Permission denied", id="locked"),
+]
+
+
+@pytest.mark.parametrize("name", ["full.mp4", "video.download.mp4"])
+@pytest.mark.parametrize(("returncode", "stderr"), UNFINISHED_CHECKS)
+def test_a_check_that_ended_early_keeps_the_downloaded_video(
+    tmp_path: Path, name: str, returncode: int, stderr: bytes
+) -> None:
+    data = tmp_path / "data"
+    kept = youtube_video_path(data, VIDEO_ID).with_name(name)
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(b"gigabytes of video")
+
+    def ended_early(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return CommandResult(returncode, stderr=stderr)
+
+    def no_download(request: DownloadRequest) -> DownloadedMedia:
+        raise AssertionError(f"should not download {request.url}")
+
+    with pytest.raises(FFmpegError):
+        youtube_mod.download_youtube_video(
+            VIDEO_ID,
+            data_dir=data,
+            audio_file=tmp_path / "unused.m4a",
+            duration_s=10.0,
+            downloader=no_download,
+            runner=ended_early,
+        )
+    assert kept.read_bytes() == b"gigabytes of video"
+
+
+def test_a_finished_video_ffprobe_calls_damaged_is_downloaded_again(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    final = youtube_video_path(data, VIDEO_ID)
+    final.parent.mkdir(parents=True)
+    final.write_bytes(b"not a video")
+    asked: list[DownloadRequest] = []
+
+    def damaged(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return CommandResult(1, stderr=b"full.mp4: Invalid data found when processing input")
+
+    def offline(request: DownloadRequest) -> DownloadedMedia:
+        asked.append(request)
+        raise RuntimeError("ERROR: Unable to download webpage: timed out")
+
+    with pytest.raises(DownloadNetworkError):
+        youtube_mod.download_youtube_video(
+            VIDEO_ID,
+            data_dir=data,
+            audio_file=tmp_path / "unused.m4a",
+            duration_s=None,
+            downloader=offline,
+            runner=damaged,
+        )
+    assert len(asked) == 1
+    assert not final.exists()
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "kept"),
+    [
+        *(pytest.param(*case.values, True, id=case.id) for case in UNFINISHED_CHECKS),
+        pytest.param(1, b"Invalid data found when processing input", False, id="bad-picture"),
+    ],
+)
+def test_a_join_that_was_stopped_keeps_the_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: bytes, kept: bool
+) -> None:
+    data, staged, audio = _staged_download(tmp_path)
+    checks = _FakeMediaRunner({"video.download.mp4": [("video", 10.0)]})
+
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        if command.program == "ffmpeg":
+            return CommandResult(returncode, stderr=stderr)
+        return checks(command, timeout_s=timeout_s)
+
+    monkeypatch.setattr(disk_space, "free_bytes", _enough_space)
+    with pytest.raises(FFmpegError if kept else DownloadIntegrityError):
+        youtube_mod.download_youtube_video(
+            VIDEO_ID, data_dir=data, audio_file=audio, duration_s=10.0, runner=runner
+        )
+    assert staged.exists() is kept

@@ -30,7 +30,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal, Protocol
+from typing import ClassVar, Final, Literal, Protocol
 
 from autoclipper.processes import run_captured
 
@@ -102,6 +102,11 @@ _REFUSED_OVERWRITE = re.compile(
 # ANSI color codes ("\x1b[38;5;0m", "\x1b[0m") that FFmpeg puts around its messages when stderr
 # is a terminal or AV_LOG_FORCE_COLOR is set. They're removed before looking for the line above.
 _ANSI_COLOR = re.compile(rb"\x1b\[[0-9;]*m")
+
+# FFmpeg's exit code after Ctrl+C or another request to stop.
+_STOPPED_EXIT_CODE: Final = 255
+# What FFmpeg says when the machine, not the media file, was the problem.
+_RUN_PROBLEM = re.compile(r"permission denied|cannot allocate memory", re.IGNORECASE)
 
 
 # --- Commands ----------------------------------------------------------------------------------
@@ -251,6 +256,21 @@ class FFmpegExitError(FFmpegError):
     returncode: int
     stderr_tail: str
 
+    @property
+    def says_file_is_bad(self) -> bool:
+        """Whether the failure is a verdict on the media file, rather than on the run.
+
+        False when the process was killed or crashed (a signal on POSIX, an ``0xC000....``
+        status on Windows), was told to stop (FFmpeg then exits with 255), or couldn't open the
+        file or get memory: the file may be fine, so nothing should be deleted for it.
+        """
+        ended_early = (
+            self.returncode < 0
+            or self.returncode == _STOPPED_EXIT_CODE
+            or 0xC0000000 <= self.returncode <= 0xC000FFFF
+        )
+        return not ended_early and _RUN_PROBLEM.search(self.stderr_tail) is None
+
     def __init__(self, command: FFmpegCommand, returncode: int, stderr: bytes) -> None:
         self.command = command
         self.returncode = returncode
@@ -268,6 +288,18 @@ class FFmpegExitError(FFmpegError):
 
 class FFmpegOutputError(FFmpegError):
     """The process succeeded, but its output is missing something or can't be parsed."""
+
+
+def says_file_is_bad(exc: Exception) -> bool:
+    """Whether `exc`, from checking a media file, means the file itself is bad.
+
+    True when the program ran and couldn't make sense of the file. False when the check didn't
+    run to its end (the program is missing, couldn't start, took too long, crashed or was
+    stopped): that says nothing about the file, which must then be kept.
+    """
+    return isinstance(exc, FFmpegOutputError) or (
+        isinstance(exc, FFmpegExitError) and exc.says_file_is_bad
+    )
 
 
 def _refused_overwrite(stderr: bytes) -> bool:

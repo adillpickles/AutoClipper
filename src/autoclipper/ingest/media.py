@@ -77,6 +77,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
     run_subprocess,
+    says_file_is_bad,
 )
 from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.chat import (
@@ -1181,7 +1182,8 @@ def download_audio(
             `classify_download_error`.
         DownloadIntegrityError: The finished download was damaged; it has been deleted.
         AudioDownloadError: More than one complete download exists for the VOD.
-        FFmpegError: FFmpeg or FFprobe could not run (not installed, timed out).
+        FFmpegError: FFmpeg or FFprobe could not run (not installed, timed out, stopped). The
+            finished download is kept, and the next run checks it again.
     """
     key = video_path_key(video_id)
     audio_dir = raw_audio_dir(data_dir)
@@ -1223,6 +1225,8 @@ def download_audio(
         info = probe(media.path, runner=runner)
         problem = _download_problem(info, media.duration_s, runner)
     except (FFmpegExitError, FFmpegOutputError) as exc:
+        if not says_file_is_bad(exc):
+            raise  # the check didn't run to its end: the download is kept for the next run
         _delete_staging_files(audio_dir, stem)
         raise DownloadIntegrityError(video_id, f"FFmpeg can't read it: {exc}") from exc
     if problem is not None:

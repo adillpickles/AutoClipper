@@ -510,6 +510,32 @@ def test_download_without_readable_audio_is_deleted(data_dir: Path, runner: Fake
     assert list(raw_audio_dir(data_dir).iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    "result",
+    [
+        CommandResult(-9),
+        CommandResult(0xC0000005),
+        CommandResult(255, stderr=b"Exiting normally, received signal 2."),
+        CommandResult(1, stderr=b"9000000001.download.mp4: Permission denied"),
+    ],
+    ids=["killed", "crashed", "stopped", "locked"],
+)
+def test_a_check_that_ended_early_keeps_the_download_for_the_next_run(
+    data_dir: Path, result: CommandResult
+) -> None:
+    downloader = FakeDownloader()
+
+    def ended_early(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del command, timeout_s
+        return result
+
+    with pytest.raises(FFmpegExitError):
+        download_audio(VIDEO_ID, data_dir=data_dir, downloader=downloader, runner=ended_early)
+
+    # yt-dlp finds the finished file under this name and hands it back without downloading.
+    assert [path.name for path in raw_audio_dir(data_dir).iterdir()] == [f"{STEM}.mp4"]
+
+
 def test_download_whose_frames_fail_to_decode_is_deleted(data_dir: Path) -> None:
     # Kept, it would never be fetched again, and normalizing it would fail on every run.
     runner = downloaded_probe()
