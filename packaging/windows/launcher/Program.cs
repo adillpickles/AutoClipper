@@ -170,7 +170,8 @@ namespace AutoClipper.Launcher
     internal static class Program
     {
         private const string LauncherVersion = "2";
-        private const int DefaultReadinessTimeoutSeconds = 120;
+        // A slow laptop can need minutes the first time; a server that crashed is noticed at once.
+        private const int DefaultReadinessTimeoutSeconds = 300;
         private const int BrowserWindowTimeoutMs = 30000;
         private const int MaxStartAttempts = 3;
         private static readonly object LogLock = new object();

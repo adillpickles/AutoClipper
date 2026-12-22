@@ -54,7 +54,7 @@ Exporting clips needs FFmpeg, and chat needs TwitchDownloaderCLI. The welcome sc
 ## Something isn't working
 
 - **An error when it opens:** do what the message says and choose **Try again**. If it fails again, choose **Copy details** and paste them into your message or [report](https://github.com/adillpickles/AutoClipper/issues). They say what failed, your Windows and app versions and your free space. Your user folder's name, keys and tokens are left out.
-- **The download fails but websites open:** some school and work networks block it. Try another network, such as a phone hotspot. You only need it for the first launch.
+- **The download fails but websites open:** some school and work networks block it. Try another network, such as a phone hotspot, for this one download.
 - **Antivirus is blocking it:** restart your PC and open AutoClipper again. If that doesn't help, allow the folder `%LOCALAPPDATA%\Programs\AutoClipper` in your antivirus.
 - **Repair** (also brings back missing captions): close AutoClipper first. Then open Windows **Settings > Apps > Installed apps**, find **AutoClipper**, click **...** and choose **Modify**. AutoClipper downloads its components again. If AutoClipper is still open, it asks you to close it and try again.
 - **Logs:** they're in `%LOCALAPPDATA%\AutoClipper\logs`. Attach them when you [report a problem](https://github.com/adillpickles/AutoClipper/issues).
