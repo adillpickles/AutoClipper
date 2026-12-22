@@ -195,6 +195,7 @@ export function RangeStrip({
   draft,
   activity,
   disabled = false,
+  youtube = false,
   onStart,
   onEnd,
   onMove,
@@ -203,6 +204,8 @@ export function RangeStrip({
   draft: Pick<SetupDraft, "rangeStartS" | "rangeEndS">;
   activity: Activity | null;
   disabled?: boolean;
+  /** A YouTube video, which the readout calls a video. */
+  youtube?: boolean;
   onStart: (seconds: number) => void;
   onEnd: (seconds: number) => void;
   onMove: (startS: number) => void;
@@ -223,7 +226,7 @@ export function RangeStrip({
   const startPct = pctOf(startS, durationS);
   const endPct = pctOf(endS, durationS);
   const ticks = useMemo(() => rulerTicks(durationS, 6), [durationS]);
-  const readout = rangeReadout(draft, durationS);
+  const readout = rangeReadout(draft, durationS, youtube);
   const hasChatGaps = useMemo(() => {
     if (!activity) return false;
     const chat = drawableActivity(activity, durationS).chat;
