@@ -1980,6 +1980,27 @@ def test_details_that_cannot_be_saved_are_a_failed_step(
     assert error.startswith("the video's details couldn't be saved")
 
 
+def test_a_raw_chat_file_still_in_use_does_not_stop_the_run(
+    tmp_path: Path, chat_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    offline = FakeDownloader(None, RuntimeError("offline"))
+    ingest_vod(VIDEO_ID, data_dir=data, tools=tools(chat_binary, downloader=offline))
+    raw = raw_chat_path(data, VIDEO_ID)
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_text("{}", encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def unlink_refused(self: Path, missing_ok: bool = False) -> None:
+        if self == raw:
+            raise PermissionError(13, "The process cannot access the file")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_refused)
+
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=tools(chat_binary, downloader=offline))
+
+    assert outcomes(report)["chat"] == "skipped"  # the chat saved earlier is still used
 
 
 def test_a_legacy_saved_chat_that_cannot_be_read_is_kept_and_skipped(

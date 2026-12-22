@@ -42,6 +42,7 @@ from typing import BinaryIO, Final
 
 from pydantic import SecretStr
 
+from autoclipper.fsutil import retry_windows_lock
 from autoclipper.ingest.chat import (
     ChatDownloadError,
     ChatMessage,
@@ -244,7 +245,7 @@ def parse_youtube_live_chat_file(path: Path, *, video_id: str, salt: SecretStr) 
     youtube_id(video_id)
     _check_salt(salt)
     try:
-        with path.open("rb") as stream:
+        with retry_windows_lock(lambda: path.open("rb")) as stream:
             return _parse_stream(stream, video_id=video_id, salt=salt)
     except OSError as exc:
         raise ChatDownloadError(

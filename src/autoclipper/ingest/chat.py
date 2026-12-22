@@ -65,6 +65,7 @@ from typing import IO, Final, Literal, Protocol, TypeGuard
 from pydantic import SecretStr
 
 from autoclipper.disk_space import check_free_space
+from autoclipper.fsutil import retry_windows_lock
 from autoclipper.privacy import pseudonymize
 from autoclipper.processes import ProcessTree, run_captured
 
@@ -483,6 +484,21 @@ def find_twitchdownloader(binary: str | Path | None = None) -> Path:
     return Path(found)
 
 
+def remove_raw_chat(path: Path) -> bool:
+    """Delete a raw chat file (it holds usernames); whether it is gone.
+
+    Windows won't delete a file another program (an antivirus scanner) has open, so this waits
+    a moment for it. A file that stays is logged, never raised: it mustn't cost the user a chat
+    replay that downloaded fine, and the video's next analysis deletes it.
+    """
+    try:
+        retry_windows_lock(lambda: path.unlink(missing_ok=True))
+    except OSError as exc:
+        log.warning("raw chat file not deleted path=%s error=%s", path, exc.strerror)
+        return False
+    return True
+
+
 def build_chatdownload_command(
     binary: Path, video_id: str, output_path: Path, *, embed_images: bool = False
 ) -> list[str]:
@@ -533,7 +549,7 @@ def download_chat(
     Args:
         video_id: The Twitch video ID (digits only).
         raw_path: Where the tool writes the raw JSON, e.g. ``<data_dir>/raw/chat/<video_id>.json``.
-            Its directory is created if needed; an existing file is overwritten.
+            Its directory is created if needed; an existing file is deleted first.
         salt: The HMAC key for ``user_hash`` (``get_settings().require_chat_hash_salt()``).
         binary: The TwitchDownloaderCLI executable; see `find_twitchdownloader`.
         runner: Runs the command; the default starts a subprocess.
@@ -577,6 +593,12 @@ def download_chat(
         what="download the chat replay",
     )
     raw_path.parent.mkdir(parents=True, exist_ok=True)
+    # The file read below must be this run's: an old one would pass for a new download when the
+    # tool writes nothing.
+    if not remove_raw_chat(raw_path):
+        raise ChatDownloadError(
+            f"another program has the old chat file open, so a new one can't replace it: {raw_path}"
+        )
     delays = CHAT_RETRY_DELAYS_S
     result = CommandResult(1, "", "")
     for attempt in range(1, len(delays) + 2):
@@ -587,7 +609,7 @@ def download_chat(
         except subprocess.TimeoutExpired as exc:
             # A partial raw file holds usernames and is worthless: never keep it (#89). A run
             # that took its whole limit isn't tried again: that could take hours.
-            raw_path.unlink(missing_ok=True)
+            remove_raw_chat(raw_path)
             raise ChatDownloadError(
                 f"{TOOL_NAME} chatdownload timed out after {exc.timeout:g} s and was killed for "
                 f"video_id={video_id}."
@@ -597,7 +619,7 @@ def download_chat(
         if result.returncode == 0:
             break
         # A quick crash (`RETRY_WITHIN_S`) may pass in a moment; a late failure fails at once.
-        raw_path.unlink(missing_ok=True)
+        remove_raw_chat(raw_path)
         took_s = _monotonic() - started
         retry = attempt <= len(delays) and took_s <= RETRY_WITHIN_S
         log.warning(
@@ -634,14 +656,15 @@ def download_chat(
     if not raw_path.is_file():
         raise ChatDownloadError(f"{TOOL_NAME} exited successfully but wrote no file at {raw_path}")
     try:
-        replay = parse_chat_json(raw_path.read_bytes(), video_id=video_id, salt=salt)
+        data = retry_windows_lock(raw_path.read_bytes)  # a scanner may hold the new file a moment
+        replay = parse_chat_json(data, video_id=video_id, salt=salt)
     except ChatDownloadError as exc:
         exc.add_note(
             f"The raw file was kept at {raw_path}; it holds usernames, delete it after use."
         )
         raise
     if not keep_raw:
-        raw_path.unlink()
+        remove_raw_chat(raw_path)
     log.info(
         "downloaded chat replay video_id=%s tool_version=%s raw_kept=%s",
         video_id,

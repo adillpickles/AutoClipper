@@ -299,7 +299,7 @@ def ingest_vod(
         raise FileNotFoundError(f"media file not found: {media_file}")
     # A raw replay left by an interrupted run holds usernames: remove it before any early exit.
     raw_chat = raw_chat_path(data_dir, video_id)
-    raw_chat.unlink(missing_ok=True)
+    chat_module.remove_raw_chat(raw_chat)
     raw_live_chat = youtube_live_chat_raw_path(data_dir, video_id)
     remove_youtube_live_chat_files(raw_live_chat)
     catalog = read_catalog(data_dir)
@@ -508,7 +508,7 @@ def ingest_vod(
             finally:
                 # The raw replay holds usernames: never leave it behind, not after a failure
                 # and not after an interrupt (Ctrl+C) either.
-                raw_chat.unlink(missing_ok=True)
+                chat_module.remove_raw_chat(raw_chat)
 
         def download() -> chat_module.ChatReplay | None:
             if youtube:

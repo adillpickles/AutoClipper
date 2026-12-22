@@ -5,11 +5,13 @@ transport, a fake TwitchDownloaderCLI and a fake downloader), and the synthetic 
 covers the post-ingest stages end to end on real (generated) data.
 """
 
+import contextlib
 import json
 import logging
 import math
 import os
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -517,6 +519,81 @@ def test_a_full_drive_while_saving_the_details_is_insufficient_disk_space(
 
     assert caught.value.code == "insufficient_disk_space"
     assert caught.value.message.startswith("Not enough disk space to save this video's details.")
+
+
+@contextlib.contextmanager
+def held_open(path: Path) -> Iterator[Callable[[], None]]:
+    """`path` open in "another program" that lets nobody else read it; yields its close."""
+    assert sys.platform == "win32"
+    import _winapi
+
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+    closed = False
+
+    def let_go() -> None:
+        nonlocal closed
+        if not closed:
+            closed = True
+            _winapi.CloseHandle(handle)
+
+    try:
+        yield let_go
+    finally:
+        let_go()
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
+@pytest.mark.parametrize("brief", [True, False], ids=["for-a-moment", "all-along"])
+def test_a_chat_file_another_program_has_open_does_not_stop_the_analysis(
+    tmp_path: Path,
+    chat_binary: Path,
+    audio_source: Path,
+    lexicon: Lexicon,
+    monkeypatch: pytest.MonkeyPatch,
+    brief: bool,
+) -> None:
+    data = tmp_path / "data"
+
+    def analyze() -> AnalysisResult:
+        return analyze_vod(
+            VIDEO_ID,
+            data_dir=data,
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(chat_binary, downloader=FakeDownloader(audio_source)),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    first = analyze()
+    with held_open(chat_path(data, VIDEO_ID)) as let_go:
+        real_read = Path.read_bytes
+        refusals: list[Path] = []
+
+        def read(self: Path) -> bytes:
+            try:
+                return real_read(self)
+            except PermissionError:
+                refusals.append(self)
+                if brief:  # let go as soon as a read was refused, so nothing depends on timing
+                    let_go()
+                raise
+
+        monkeypatch.setattr(Path, "read_bytes", read)
+        locked = analyze()
+
+    assert refusals
+    if brief:
+        assert locked.n_chat_messages == first.n_chat_messages
+        assert "chat_missing" not in warning_codes(locked)
+        return
+    (warning,) = [w for w in locked.warnings if w.code == "chat_missing"]
+    assert warning.reason == "download_failed"
+    assert locked.n_chat_messages is None
+    assert locked.candidates
+    # The chat isn't lost: the next analysis reads the same file.
+    assert read_catalog(data)[("chat", VIDEO_ID)].status == "ok"
+    assert analyze().n_chat_messages == first.n_chat_messages
 
 
 def test_missing_audio_warns_and_degrades_the_scorer(
