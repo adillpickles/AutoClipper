@@ -965,6 +965,27 @@ export interface Framing {
   parts?: FramedPart[] | null;
   /** Whether that facecam is the one remembered for the VOD or the channel (#313). */
   facecam_remembered?: FacecamRemembered | null;
+  /**
+   * Where the 9:16 crop of a `stacked` export is over the clip, for a clip of people talking to a
+   * camera (no facecam); null for any other clip. Older servers omit it.
+   */
+  crop_path?: CropPathPoint[] | null;
+}
+
+/**
+ * One move of a clip's crop (§ 6.7 `crop_path`): its middle starts moving to `x` (0-1 of the
+ * frame's width) at `at_s` (VOD seconds) and is there `ease_s` later, 0 being at once.
+ */
+export interface CropPathPoint {
+  at_s: number;
+  x: number;
+  ease_s: number;
+}
+
+/** The trim a framing is asked for (§ 6.7); without it, the candidate's own. */
+export interface FramingParams {
+  start_s: number;
+  end_s: number;
 }
 
 /** One horizontal sprite of frame thumbnails across a timeline span (§ 6.8). */

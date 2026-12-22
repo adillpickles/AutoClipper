@@ -107,7 +107,7 @@ describe("layoutFallbackMessages", () => {
       "No facecam was on screen in clips 2–4, so they're framed on the middle of the picture.",
       "The facecam isn't on screen in clip 8, so it's framed on the streamer's camera and the gameplay.",
       "No facecam was found in clip 9, so it shows the whole frame.",
-      "The whole frame is the streamer's camera in clip 7, so it's framed on the streamer.",
+      "The camera fills the screen in clip 7, so it's framed on the people in it.",
       "The facecam is on screen only for part of clip 5, so the rest of it is framed on the streamer's camera or the gameplay.",
     ]);
     expect(
@@ -118,7 +118,7 @@ describe("layoutFallbackMessages", () => {
         noted(4, "facecam_part", "stacked", PART),
       ]),
     ).toEqual([
-      "The whole frame is the streamer's camera in clips 1 and 6, so they're framed on the streamer.",
+      "The camera fills the screen in clips 1 and 6, so they're framed on the people in it.",
       "The facecam is on screen only for part of clips 3 and 4, so the rest of each is framed on the streamer's camera or the gameplay.",
     ]);
   });

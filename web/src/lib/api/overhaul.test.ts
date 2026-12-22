@@ -57,12 +57,14 @@ describe("HTTP client additions", () => {
 
     await client.lookupVod("https://www.twitch.tv/videos/9000000001?t=1h");
     await client.getFraming("job 1", "c/1");
+    await client.getFraming("job 1", "c/1", { start_s: 10.5, end_s: 30 });
     await client.getClipTimeline("job_1", "c001");
     await client.getClipTimeline("job_1", "c001", { start_s: 10.5, end_s: 70 });
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "http://127.0.0.1:8000/api/v1/vods/lookup?vod=https%3A%2F%2Fwww.twitch.tv%2Fvideos%2F9000000001%3Ft%3D1h",
       "http://127.0.0.1:8000/api/v1/jobs/job%201/candidates/c%2F1/framing",
+      "http://127.0.0.1:8000/api/v1/jobs/job%201/candidates/c%2F1/framing?start_s=10.5&end_s=30",
       "http://127.0.0.1:8000/api/v1/jobs/job_1/candidates/c001/timeline",
       "http://127.0.0.1:8000/api/v1/jobs/job_1/candidates/c001/timeline?start_s=10.5&end_s=70",
     ]);

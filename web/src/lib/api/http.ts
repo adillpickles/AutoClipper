@@ -22,6 +22,7 @@ import type {
   Export,
   ArchiveStatus,
   Framing,
+  FramingParams,
   Health,
   HighlightsVideo,
   Job,
@@ -460,9 +461,16 @@ export function createHttpClient(
       return data;
     },
 
-    async getFraming(jobId: string, candidateId: string): Promise<Framing> {
+    async getFraming(
+      jobId: string,
+      candidateId: string,
+      params?: FramingParams,
+    ): Promise<Framing> {
+      const qs = params
+        ? `?start_s=${params.start_s}&end_s=${params.end_s}`
+        : "";
       const { data } = await request<Framing>(
-        `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/framing`,
+        `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/framing${qs}`,
       );
       return data;
     },
