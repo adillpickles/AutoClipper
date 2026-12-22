@@ -13,24 +13,25 @@ To open AutoClipper again, use its **AutoClipper** entry in the Start menu. Setu
 
 ## First launch
 
-The first time you open AutoClipper, a small window downloads its components (about 280 MB, once; they take about 1.1 GB of disk space). This takes a few minutes, longer on a slow PC or connection. After that, AutoClipper opens in its own window in a few seconds. It remembers the window's size and position, and works with Windows' snap layouts like any other app.
+The first time you open AutoClipper, its window opens right away and says hello while it downloads the rest of the app (about 280 MB, once; it takes about 1.1 GB of disk space). This takes a few minutes, longer on a slow PC or connection. The bar at the bottom shows how far it is, and **Skip intro** in the corner goes past the hello. After that, AutoClipper opens in a few seconds. It remembers the window's size and position, and works with Windows' snap layouts like any other app.
 
-AutoClipper's window uses Microsoft Edge WebView2, which comes with Windows 11. If your PC doesn't have it, AutoClipper opens in an Edge or Chrome window instead. Links to other websites open in your usual browser.
+AutoClipper's window uses Microsoft Edge WebView2, which comes with Windows 11. If your PC doesn't have it, a small window shows the download and AutoClipper opens in an Edge or Chrome window instead. Links to other websites open in your usual browser.
 
 You can close the window or lose your connection partway: open AutoClipper again and it carries on. If something stops it, the window says what to do. See [Something isn't working](#something-isnt-working).
+
+After an update or a repair the same window says **Updating AutoClipper** while it downloads what changed.
 
 Closing the AutoClipper window quits it.
 
 ## The welcome screen
 
-The first time AutoClipper opens, a short welcome screen walks you through setup:
+When the download is done, the same window helps you set up:
 
-1. **What it does:** paste a stream link, it finds the best moments, you get ready-to-post clips.
-2. **Tools:** one click downloads the free tools AutoClipper uses to cut clips and read chat, with a progress bar for each.
-3. **Twitch keys** (optional, see below): paste them and AutoClipper checks them with Twitch.
-4. **Where things are:** Home for a link, Channels for the latest from the Twitch and YouTube channels you add (paste a link, or type a Twitch name or a YouTube @handle), Library for your clips.
+1. **First, a few free tools:** one click downloads the tools AutoClipper uses to read streams and cut clips. You can go on while they download.
+2. **Who do you want to clip?** Add your first streamer: a Twitch name, a YouTube @handle, or a link to either. Their latest streams show up. YouTube works right away. For a Twitch streamer, AutoClipper asks for your [Twitch keys](#add-your-twitch-keys) next.
+3. **That's it.** AutoClipper opens on that streamer's page, or on Home if you didn't add one.
 
-You can skip any step or close the screen. To see it again, open **Settings > Help > Show the welcome screen again**.
+You can skip any step, and **Skip setup** in the corner leaves right away. If you skipped the intro, only the tools and the Twitch keys come up. To see it again, open **Settings > Help > Show the welcome screen again**.
 
 ## Add your Twitch keys
 
