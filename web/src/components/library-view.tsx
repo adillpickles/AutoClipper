@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ChannelSection } from "@/components/library/channel-section";
 import { GALLERY_GRID } from "@/components/library/grids";
@@ -166,6 +166,18 @@ function stillMatches(
   return matchesQuery(job, request.query);
 }
 
+/** `next` with the loaded job itself for each job that didn't change, so its tile isn't redrawn. */
+function keepUnchanged(
+  loaded: readonly JobSummary[],
+  next: JobSummary[],
+): JobSummary[] {
+  const before = new Map(loaded.map((job) => [job.job_id, job]));
+  return next.map((job) => {
+    const old = before.get(job.job_id);
+    return old && JSON.stringify(old) === JSON.stringify(job) ? old : job;
+  });
+}
+
 function moveCount(
   counts: StatusCounts | null,
   from: State | null,
@@ -207,6 +219,24 @@ function withoutJobs(
     const vodCount = channel.vod_count - gone;
     return vodCount > 0 ? [{ ...channel, jobs, vod_count: vodCount }] : [];
   });
+}
+
+/** A delete confirmation for `jobs`, worded for what the server deletes (`wholeRows`). */
+function deletionOf(
+  jobs: JobSummary[],
+  wholeRows: boolean | null,
+  { all = false, skipped = 0 }: { all?: boolean; skipped?: number } = {},
+): DeleteRequest {
+  return {
+    jobs,
+    all,
+    skipped,
+    wholeRows,
+    deleteExports: false,
+    pending: false,
+    error: null,
+    report: null,
+  };
 }
 
 /** Why nothing shows, in plain words: the search, else the status filter or the channel. */
@@ -376,7 +406,12 @@ export function LibraryView() {
       membershipChanged = true,
     ) => {
       if (membershipChanged) listRevision.current += 1;
-      listRef.current = { channels: null, ...next, generation };
+      listRef.current = {
+        channels: null,
+        ...next,
+        items: keepUnchanged(listRef.current.items, next.items),
+        generation,
+      };
       setList(listRef.current);
       if (next.channels) setKnownChannels(next.channels);
     },
@@ -918,23 +953,6 @@ export function LibraryView() {
     }
   }
 
-  /** A delete confirmation for `jobs`, worded for what the server deletes. */
-  function deletionOf(
-    jobs: JobSummary[],
-    { all = false, skipped = 0 }: { all?: boolean; skipped?: number } = {},
-  ): DeleteRequest {
-    return {
-      jobs,
-      all,
-      skipped,
-      wholeRows,
-      deleteExports: false,
-      pending: false,
-      error: null,
-      report: null,
-    };
-  }
-
   async function confirmDelete() {
     if (!deletion || deletion.pending) return;
     const { jobs: targets, deleteExports, all } = deletion;
@@ -1060,16 +1078,6 @@ export function LibraryView() {
     setSelectedAll(false);
   }
 
-  function toggleSelected(job: JobSummary, checked: boolean) {
-    setSelected((value) => {
-      const next = new Map(value);
-      if (checked) next.set(job.job_id, job);
-      else next.delete(job.job_id);
-      return next;
-    });
-    if (!checked) setSelectedAll(false);
-  }
-
   // Select all, Delete and Clear all act on the view on screen, so they wait until the list
   // has loaded for the current filter and search (a chip just picked, a search still typing).
   const searchPending = searchInput.trim() !== request.query;
@@ -1121,7 +1129,7 @@ export function LibraryView() {
       return;
     }
     setDeletion(
-      deletionOf(deletable, {
+      deletionOf(deletable, wholeRows, {
         all: true,
         skipped: pool.length - deletable.length,
       }),
@@ -1139,26 +1147,45 @@ export function LibraryView() {
       return;
     }
     // A selected job that started rendering since stays, and the dialog says so.
-    setDeletion(deletionOf(jobs, { skipped: chosen.length - jobs.length }));
+    setDeletion(
+      deletionOf(jobs, wholeRows, { skipped: chosen.length - jobs.length }),
+    );
   }
 
+  // The tiles' actions and checkboxes keep their identity between renders, so a tile redraws
+  // only when its own job or state changed.
   // Sample mode (#347): re-analyzing and deleting need a server; the note says so instead.
-  const actions: JobActions = {
-    onDetails: setDetails,
-    onReanalyze: (job) => {
-      if (!blockInSample("reanalyze")) setReanalyzing(job);
-    },
-    onDelete: (job) => {
-      if (!blockInSample("delete")) setDeletion(deletionOf([job]));
-    },
+  const actions = useMemo<JobActions>(
+    () => ({
+      onDetails: setDetails,
+      onReanalyze: (job) => {
+        if (!blockInSample("reanalyze")) setReanalyzing(job);
+      },
+      onDelete: (job) => {
+        if (!blockInSample("delete")) setDeletion(deletionOf([job], wholeRows));
+      },
+    }),
+    [wholeRows],
+  );
+  const [ticked, unticked] = useMemo<[JobSelection, JobSelection]>(() => {
+    const onChange = (job: JobSummary, checked: boolean) => {
+      setSelected((value) => {
+        const next = new Map(value);
+        if (checked) next.set(job.job_id, job);
+        else next.delete(job.job_id);
+        return next;
+      });
+      if (!checked) setSelectedAll(false);
+    };
+    return [
+      { checked: true, onChange },
+      { checked: false, onChange },
+    ];
+  }, []);
+  const selectionFor = (job: JobSummary): JobSelection | undefined => {
+    if (!selectMode) return undefined;
+    return selected.has(job.job_id) ? ticked : unticked;
   };
-  const selectionFor = (job: JobSummary): JobSelection | undefined =>
-    selectMode
-      ? {
-          checked: selected.has(job.job_id),
-          onChange: (checked) => toggleSelected(job, checked),
-        }
-      : undefined;
 
   // Escape leaves select mode, unless a dialog or a menu is taking it.
   const overlayOpen =

@@ -2098,6 +2098,60 @@ describe("LibraryView", () => {
       false,
     );
   });
+
+  it("redraws only the jobs a poll or a refresh changed", async () => {
+    vi.useFakeTimers();
+    let draws = 0;
+    // A copy as the server would send it, counting how often its tile reads the title.
+    const idle = () =>
+      Object.defineProperty(
+        makeSummary({ job_id: "job_idle", video_id: "9000000001" }),
+        "title",
+        {
+          enumerable: true,
+          get() {
+            // JSON.stringify reads it too, when a refresh compares the jobs.
+            if (!new Error().stack?.includes("JSON.stringify")) draws += 1;
+            return "Idle stream";
+          },
+        },
+      );
+    const running = (percent: number) =>
+      makeSummary({
+        job_id: "job_running",
+        video_id: "9000000002",
+        title: "Live stream",
+        state: "running",
+        progress: {
+          stage: "scoring",
+          stage_index: 5,
+          stage_count: 7,
+          stage_fraction: null,
+          overall_fraction: percent / 100,
+          eta_s: null,
+          message: "Scoring moments",
+        },
+      });
+    state.listJobs.mockImplementation(() =>
+      Promise.resolve(page([idle(), running(40)])),
+    );
+    state.getJobStatuses.mockResolvedValue([running(55)]);
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    const drawn = draws;
+    expect(drawn).toBeGreaterThan(0);
+
+    await tickPoll();
+    expect(statusOf(link("Live stream"))).toContain("55%");
+    expect(draws).toBe(drawn);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    });
+    expect(statusOf(link("Live stream"))).toContain("40%");
+    expect(draws).toBe(drawn);
+  });
 });
 
 describe("LibraryView after review", () => {
