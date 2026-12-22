@@ -13,6 +13,7 @@ import logging
 import os
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -989,6 +990,22 @@ def test_failed_hls_download_leaves_no_open_files_while_its_error_is_kept(
     path = download_audio(VIDEO_ID, data_dir=data_dir, downloader=download)
     assert path.read_bytes() == b"".join(hls_server.segments)
     assert kept.value.video_id == VIDEO_ID
+
+
+def test_cleaning_up_a_failed_download_leaves_network_connections_alone(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    directory = raw_audio_dir(data_dir)
+    directory.mkdir(parents=True)
+    ours, theirs = socket.socketpair()
+    with ours, theirs, ours.makefile("rb") as reading, ours.makefile("rb", buffering=0) as raw:
+        assert isinstance(raw.name, int)  # a number for a name, as an open .part file may have
+
+        media_module._close_files_left_open(directory, STEM)  # pyright: ignore[reportPrivateUsage]
+
+        assert not reading.closed
+        assert not raw.closed
+    assert caplog.messages == []
 
 
 @pytest.mark.ffmpeg

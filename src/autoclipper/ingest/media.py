@@ -51,6 +51,7 @@ import math
 import mmap
 import os
 import re
+import socket
 import threading
 import time
 import traceback
@@ -1081,7 +1082,8 @@ def _close_files_left_open(directory: Path, stem: str) -> None:
     The garbage collector's object list finds a stream wherever it is referenced. Outside
     Windows, yt-dlp opens the ``.part`` file with ``os.fdopen`` (``locked_file`` in
     yt_dlp/utils/_utils.py), so the stream's ``name`` is a file descriptor, not a path; such
-    streams are matched to the staging files by device and inode instead.
+    streams are matched to the staging files by device and inode instead. Network connections are
+    streams with a number for a name too, but not files: they are left to the garbage collector.
     """
     directory = directory.resolve()
     staging = {
@@ -1095,7 +1097,7 @@ def _close_files_left_open(directory: Path, stem: str) -> None:
             continue
         name = getattr(obj, "name", None)
         try:
-            if obj.closed:
+            if obj.closed or isinstance(getattr(obj, "raw", obj), socket.SocketIO):
                 continue
             if isinstance(name, str):
                 ours = Path(name).name.startswith(f"{stem}.") and (
