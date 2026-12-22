@@ -24,6 +24,7 @@ import {
 import { Menu, MenuItem } from "@/components/ui/menu";
 import { Spinner } from "@/components/ui/progress";
 import { Tooltip } from "@/components/ui/tooltip";
+import { channelText } from "@/lib/api/channel";
 import { ApiRequestError } from "@/lib/api/client";
 import type { ProfileSettings } from "@/lib/api/types";
 import {
@@ -108,7 +109,7 @@ function ComposerForm() {
   // The setup page can remove the file; then the key no longer names an upload.
   const activeUploadKey = upload ? uploadKey : null;
   const parsed = parseTwitchLink(link);
-  const channel = parsed?.kind === "channel" ? parsed.login : null;
+  const channel = parsed?.kind === "channel" ? parsed.channel : null;
   const profile = settings ? pickProfile(settings, profileId) : null;
   const tone = outputTone(
     profile?.outputs ?? { clips: true, highlights: false },
@@ -253,7 +254,7 @@ function ComposerForm() {
     // A channel: track it on the Channels page (which drops `&track=1` once it has). The form
     // starts clean for the next visit: a file attached for a VOD has nothing to go with now.
     if (target.kind === "channel") {
-      router.push(trackChannelHref(target.login));
+      router.push(trackChannelHref(target.channel));
       if (uploadKey) removeUpload(uploadKey);
       setUploadKey(null);
       setFileError(null);
@@ -504,7 +505,9 @@ function ComposerForm() {
             className="flex items-center gap-1.5 text-sm text-ink-secondary motion-safe:animate-rise-in"
           >
             <ChannelsIcon className="size-4 text-[var(--tone)]" />
-            Tracks {channel} on the Channels page
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              Tracks {channelText(channel)} on the Channels page
+            </span>
           </p>
         )}
 

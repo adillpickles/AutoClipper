@@ -27,9 +27,10 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { CredentialsHelp } from "@/components/setup/credentials-help";
-import { parseChannel } from "@/lib/api/channel";
+import { channelText, isYouTubeChannel, parseChannel } from "@/lib/api/channel";
 import { getApiClient, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/client";
 import type { ChannelVod, ChannelVodsResponse, Job } from "@/lib/api/types";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 import { loadProfiles, pickProfile } from "@/lib/profiles";
 import { useMediaQuery } from "@/lib/use-media-query";
 import {
@@ -151,7 +152,10 @@ function channelState(
   }));
   let newest: string | null = null;
   for (const { vod } of vods) {
-    if (newest === null || Date.parse(vod.created_at) > Date.parse(newest)) {
+    if (
+      vod.created_at !== null &&
+      (newest === null || Date.parse(vod.created_at) > Date.parse(newest))
+    ) {
       newest = vod.created_at;
     }
   }
@@ -352,21 +356,37 @@ export function ChannelsView() {
     return byChannel;
   }, [channels, loads, localJobs, jobs, finished, starting]);
 
+  // Missing Twitch keys stop only the Twitch channels: one notice stands in for them, and the
+  // YouTube channels stay on the page.
+  const credentialsError =
+    selected && isYouTubeChannel(selected)
+      ? undefined
+      : Object.values(loads).find(
+          (load): load is { status: "error"; error: ChannelLoadError } =>
+            load.status === "error" && load.error.kind === "no_credentials",
+        )?.error;
+  const listed = selectedChannel
+    ? credentialsError
+      ? []
+      : [selectedChannel]
+    : credentialsError
+      ? channels.filter(({ login }) => isYouTubeChannel(login))
+      : channels;
+
   // The tiles on screen per channel: one channel's whole listing, or two rows' worth in "All".
   // (Cheap, so worked out on each render; the VODs go on to the queue requests.)
   const rowCount = useRowVodCount();
   const shown: Record<string, ShownVod[]> = {};
-  for (const { login } of channels) {
-    if (selected && login !== selected) continue;
+  for (const { login } of listed) {
     const vods = states[login]?.vods ?? [];
     shown[login] = selected ? vods : vods.slice(0, rowCount);
   }
   const visible = Object.values(shown).flat();
-  // The VOD IDs on screen per channel ("login:id,id|login:id"), for the "New" marks below.
+  // The VOD IDs on screen per channel ("login=id,id|login=id"), for the "New" marks below.
   const shownKey = Object.entries(shown)
     .map(
       ([login, vods]) =>
-        `${login}:${vods.map(({ vod }) => vod.video_id).join(",")}`,
+        `${login}=${vods.map(({ vod }) => vod.video_id).join(",")}`,
     )
     .join("|");
 
@@ -477,8 +497,9 @@ export function ChannelsView() {
     return { failed, message };
   }
 
-  function failureText(count: number, message: string | null): string {
-    return `Couldn't queue ${plural(count, "VOD", "VODs")}. ${
+  function failureText(ids: ReadonlySet<string>, message: string | null) {
+    const youtube = [...ids].some(isYouTubeVideoId);
+    return `Couldn't queue ${youtube ? plural(ids.size, "video", "videos") : plural(ids.size, "VOD", "VODs")}. ${
       message ?? SERVER_UNREACHABLE_MESSAGE
     }`;
   }
@@ -486,7 +507,7 @@ export function ChannelsView() {
   async function processOne(login: string, vod: ChannelVod) {
     const { failed, message } = await queue([{ login, vods: [vod] }]);
     if (failed.size > 0) {
-      toast.show(failureText(failed.size, message), { tone: "failed" });
+      toast.show(failureText(failed, message), { tone: "failed" });
     }
   }
 
@@ -511,7 +532,7 @@ export function ChannelsView() {
       return next;
     });
     if (failed.size > 0) {
-      toast.show(failureText(failed.size, message), { tone: "failed" });
+      toast.show(failureText(failed, message), { tone: "failed" });
     }
   }
 
@@ -532,9 +553,7 @@ export function ChannelsView() {
       return;
     }
     setSelectedIds(failed);
-    setQueueError(
-      `${failureText(failed.size, message)} They're still selected.`,
-    );
+    setQueueError(`${failureText(failed, message)} They're still selected.`);
   }
 
   const newCounts = useMemo(() => {
@@ -543,17 +562,18 @@ export function ChannelsView() {
     return counts;
   }, [logins, states]);
 
-  const credentialsError = Object.values(loads).find(
-    (load): load is { status: "error"; error: ChannelLoadError } =>
-      load.status === "error" && load.error.kind === "no_credentials",
-  )?.error;
-  // In "All", one notice for the page when no channel could be listed (the server is down).
+  // In "All", one notice for the page when no channel could be listed for the same reason (the
+  // server is down). Twitch and YouTube failing each on their own stay on their channels.
   const listingErrors = channels.map(({ login }) => loads[login]);
   const allListingsFailed =
     !selectedChannel &&
     listingErrors.length > 0 &&
     listingErrors.every(
-      (load) => load?.status === "error" && load.error.kind === "unavailable",
+      (load, _, [first]) =>
+        load?.status === "error" &&
+        load.error.kind === "unavailable" &&
+        first?.status === "error" &&
+        load.error.message === first.error.message,
     );
   const pageError =
     allListingsFailed && listingErrors[0]?.status === "error"
@@ -562,11 +582,11 @@ export function ChannelsView() {
 
   // The VODs on screen count as seen for the next visit's "New" marks (not the rest of the
   // listing, which a row doesn't show).
-  const tilesOnScreen = mounted && !orphanParam && !credentialsError;
+  const tilesOnScreen = mounted && !orphanParam;
   useEffect(() => {
     if (!tilesOnScreen || !shownKey) return;
     for (const part of shownKey.split("|")) {
-      const [login, ids] = part.split(":");
+      const [login, ids] = part.split("=");
       if (ids) markVodsSeen(login, ids.split(","));
     }
   }, [tilesOnScreen, shownKey]);
@@ -591,7 +611,7 @@ export function ChannelsView() {
             reset it to the URL's channel before the URL moves on. */}
         <TrackHero
           key={`${orphanParam ?? ""}:${arrived?.id ?? 0}`}
-          initialValue={orphanParam ?? ""}
+          initialValue={orphanParam ? channelText(orphanParam) : ""}
           autoSubmit={autoTrack}
           compact={channels.length > 0}
           onTracked={handleTracked}
@@ -665,9 +685,17 @@ export function ChannelsView() {
         </p>
       )}
 
-      {credentialsError ? (
-        <CredentialsMissing error={credentialsError} onRetry={() => reload()} />
-      ) : pageError ? (
+      {credentialsError && (
+        <CredentialsMissing
+          error={credentialsError}
+          onRetry={() =>
+            logins
+              .filter((login) => !isYouTubeChannel(login))
+              .forEach((login) => reload(login))
+          }
+        />
+      )}
+      {pageError ? (
         <ErrorState
           alert
           title="Couldn't load your channels"
@@ -679,14 +707,18 @@ export function ChannelsView() {
           }
           className="mx-auto w-full max-w-2xl"
         />
-      ) : selectedChannel ? (
-        <ChannelPage {...sectionProps(selectedChannel)} />
       ) : (
-        <div className="flex flex-col gap-12">
-          {channels.map((channel) => (
-            <ChannelRow key={channel.login} {...sectionProps(channel)} />
-          ))}
-        </div>
+        listed.length > 0 && (
+          <div className="flex flex-col gap-12">
+            {listed.map((channel) =>
+              selectedChannel ? (
+                <ChannelPage key={channel.login} {...sectionProps(channel)} />
+              ) : (
+                <ChannelRow key={channel.login} {...sectionProps(channel)} />
+              ),
+            )}
+          </div>
+        )
       )}
 
       {selectMode && (
@@ -870,13 +902,15 @@ function ChannelRow(props: ChannelSectionProps) {
       ) : vods.length === 0 ? (
         <p className="flex min-h-14 items-center gap-2 text-sm text-ink-secondary">
           <FilmIcon className="size-4 text-ink-tertiary" />
-          No past broadcasts yet.
+          {isYouTubeChannel(channel.login)
+            ? "No videos or past streams yet."
+            : "No past broadcasts yet."}
         </p>
       ) : (
         <ul
           ref={fadeTarget}
           role="list"
-          aria-label={`${channel.display_name}'s newest VODs`}
+          aria-label={`${channel.display_name}'s newest ${isYouTubeChannel(channel.login) ? "videos" : "VODs"}`}
           style={fadeStyle}
           className={ROW}
         >
@@ -902,12 +936,17 @@ function RowMessage({ text, action }: { text: string; action?: ReactNode }) {
 function ChannelPage(props: ChannelSectionProps) {
   const { channel, load, vods, onRetry, onUntrack } = props;
   const headingId = useId();
-  const twitch = (
+  const youtube = isYouTubeChannel(channel.login);
+  const site = (
     <IconLink
-      href={`https://www.twitch.tv/${channel.login}/videos`}
+      href={
+        youtube
+          ? `https://www.${channelText(channel.login)}/videos`
+          : `https://www.twitch.tv/${channel.login}/videos`
+      }
       target="_blank"
       rel="noopener noreferrer"
-      label="Open on Twitch"
+      label={youtube ? "Open on YouTube" : "Open on Twitch"}
     >
       <ExternalLinkIcon />
     </IconLink>
@@ -961,14 +1000,14 @@ function ChannelPage(props: ChannelSectionProps) {
     body = (
       <EmptyState
         icon={<FilmIcon />}
-        title={`${channel.display_name} has no past broadcasts yet.`}
+        title={`${channel.display_name} has no ${youtube ? "videos or past streams" : "past broadcasts"} yet.`}
       />
     );
   } else {
     body = (
       <ul
         role="list"
-        aria-label={`${channel.display_name}'s VODs`}
+        aria-label={`${channel.display_name}'s ${youtube ? "videos" : "VODs"}`}
         className={GRID}
       >
         {tiles(props, () => "min-w-0")}
@@ -978,7 +1017,7 @@ function ChannelPage(props: ChannelSectionProps) {
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-6">
-      {header(props, "page", headingId, twitch)}
+      {header(props, "page", headingId, site)}
       {body}
     </section>
   );

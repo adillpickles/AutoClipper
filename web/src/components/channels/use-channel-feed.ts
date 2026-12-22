@@ -7,6 +7,7 @@ import {
   getApiClient,
   POLL_INTERVAL_MS,
 } from "@/lib/api/client";
+import { channelInfoKey, isYouTubeChannel } from "@/lib/api/channel";
 import {
   missingCredentials,
   SERVER_UNREACHABLE_MESSAGE,
@@ -81,14 +82,17 @@ export function channelLoadError(error: unknown): ChannelLoadError {
 /** How many channel listings run at once (the browser shares ~6 connections per host). */
 export const CHANNEL_FETCH_CONCURRENCY = 3;
 
-/** The logins in display order, with the selected channel's moved to the front. */
+/**
+ * The logins in display order, with the selected channel's moved to the front and YouTube's to
+ * the end: YouTube answers more slowly, and mustn't keep the Twitch channels waiting.
+ */
 function selectedFirst(
   logins: readonly string[],
   selected: string | null,
 ): string[] {
-  return selected && logins.includes(selected)
-    ? [selected, ...logins.filter((login) => login !== selected)]
-    : [...logins];
+  const place = (login: string) =>
+    login === selected ? 0 : isYouTubeChannel(login) ? 2 : 1;
+  return [...logins].sort((a, b) => place(a) - place(b));
 }
 
 /**
@@ -282,7 +286,7 @@ export function useChannelFeed(
 
   const seed = useCallback(
     (data: ChannelVodsResponse) => {
-      const login = data.channel.login.toLowerCase();
+      const login = channelInfoKey(data.channel);
       seqRef.current.set(login, (seqRef.current.get(login) ?? 0) + 1);
       queuedRef.current.delete(login);
       poolRef.current?.remove(login);

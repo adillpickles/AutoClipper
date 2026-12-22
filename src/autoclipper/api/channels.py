@@ -1,11 +1,13 @@
-"""Twitch lookups: channel VOD listing (§ 9.7) and single VOD lookup (§ 3.10).
+"""Channel listings (§ 9.7) and single VOD lookups (§ 3.10), on Twitch and YouTube.
 
-The channel listing resolves a Twitch channel link or login via Helix Get Users, checks whether
-the channel is currently live via Get Streams so an in-progress recording isn't offered as a
-past broadcast, and lists recent archive VODs via Get Videos (paginated up to `limit`). It marks
+The Twitch channel listing resolves a Twitch channel link or login via Helix Get Users, checks
+whether the channel is currently live via Get Streams so an in-progress recording isn't offered as
+a past broadcast, and lists recent archive VODs via Get Videos (paginated up to `limit`). It marks
 VODs that already have an analysis result on disk or a finished job in the current server
 session. The VOD lookup (#259) resolves one VOD link with Get Videos and its channel with Get
-Users. In ``mock`` mode both serve matching synthetic scenarios without Twitch credentials.
+Users. A YouTube channel or video is read with yt-dlp instead
+(`autoclipper.ingest.youtube_channel`, `autoclipper.ingest.youtube`) and needs no Twitch
+credentials. In ``mock`` mode both serve matching synthetic scenarios, also without credentials.
 """
 
 import logging
@@ -13,6 +15,7 @@ import re
 import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Final
 
@@ -23,6 +26,7 @@ from autoclipper.analyze import result_path
 from autoclipper.api import mock
 from autoclipper.api.service import ApiException, MockService
 from autoclipper.config import MissingSettingError, TwitchCredentials, get_settings
+from autoclipper.ingest.media import vod_url
 from autoclipper.ingest.twitch_api import (
     Broadcaster,
     HelixClient,
@@ -39,6 +43,7 @@ from autoclipper.ingest.youtube import (
     fetch_youtube_video,
     to_broadcaster,
 )
+from autoclipper.ingest.youtube_channel import TabFetcher, YouTubeChannelCache, ytdlp_tab
 from autoclipper.schemas import (
     ChannelInfo,
     ChannelVod,
@@ -48,6 +53,7 @@ from autoclipper.schemas import (
     is_youtube_video_id,
     parse_channel,
     parse_vod,
+    parse_youtube_channel,
 )
 
 log = logging.getLogger(__name__)
@@ -70,12 +76,12 @@ class ChannelVodsQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    channel: str = Field(description="Twitch channel URL or login.")
+    channel: str = Field(description="Twitch channel URL or login, or YouTube URL or @handle.")
     limit: int = Field(
         default=DEFAULT_CHANNEL_VOD_LIMIT,
         ge=1,
         le=MAX_CHANNEL_VOD_LIMIT,
-        description="Maximum number of recent archive VODs to return.",
+        description="Maximum number of recent VODs or videos to return.",
     )
 
     @field_validator("limit", mode="before")
@@ -151,44 +157,54 @@ def list_channel_vods(
     limit: int = DEFAULT_CHANNEL_VOD_LIMIT,
     helix_factory: HelixFactory | None = None,
     shared_helix: _SharedHelix | None = None,
+    youtube: YouTubeChannelCache | None = None,
 ) -> ChannelVodsResponse:
     """Resolve `channel` and return up to `limit` completed archive VODs with analyzed status.
+
+    A YouTube channel's videos and finished streams come from `youtube` (default: yt-dlp, not
+    cached), outside mock mode.
 
     Raises:
         ApiException: With the contract's § 8 / § 9.7 status and error code on invalid input,
             missing Helix credentials, unknown channel, auth error, or Twitch failure.
     """
+    youtube_page = parse_youtube_channel(channel)
+    if youtube_page is not None:
+        if service.job_runner == "mock":
+            return _mock_listing(
+                mock.youtube_channel_scenario_for(
+                    youtube_page,
+                    limit=limit,
+                    done_jobs=service.done_jobs_by_video(),
+                    active_jobs=service.active_jobs_by_video(),
+                )
+            )
+        return _list_youtube_channel(
+            service, youtube_page, limit, YouTubeChannelCache() if youtube is None else youtube
+        )
     login = parse_channel(channel)
     if login is None:
         if parse_vod(channel) is not None:
             message = (
                 "That's a VOD link or ID, not a channel. Paste a channel link like "
-                "twitch.tv/<name> or the channel name."
+                "twitch.tv/<name> or youtube.com/@<name>."
             )
         else:
             message = (
-                "That isn't a Twitch channel link or login. Paste a link like "
-                "twitch.tv/<name> or just the channel name."
+                "That isn't a Twitch or YouTube channel. Paste a link like twitch.tv/<name> or "
+                "youtube.com/@<name>, a Twitch name or a YouTube @handle."
             )
         raise ApiException(422, "invalid_channel", message)
 
     if helix_factory is None and service.job_runner == "mock":
-        outcome = mock.channel_scenario_for(
-            login,
-            limit=limit,
-            done_jobs=service.done_jobs_by_video(),
-            active_jobs=service.active_jobs_by_video(),
-        )
-        if outcome.error is not None:
-            assert outcome.error_status is not None
-            raise ApiException(
-                outcome.error_status,
-                outcome.error.code,
-                outcome.error.message,
-                outcome.error.details,
+        return _mock_listing(
+            mock.channel_scenario_for(
+                login,
+                limit=limit,
+                done_jobs=service.done_jobs_by_video(),
+                active_jobs=service.active_jobs_by_video(),
             )
-        assert outcome.response is not None
-        return outcome.response
+        )
 
     def _fetch(helix: HelixClient) -> tuple[Broadcaster, list[Vod], bool]:
         (resolved,) = helix.get_users([login])
@@ -279,7 +295,7 @@ def list_channel_vods(
     )
     # Remembered like a lookup (#259), so jobs queued from the channel page show the VOD and
     # channel in the Library while they wait.
-    for vod in vods:
+    for vod, item in zip(vods, vod_items, strict=True):
         service.remember_vod_info(
             VodInfo(
                 video_id=vod.video_id,
@@ -288,7 +304,7 @@ def list_channel_vods(
                 broadcaster_login=broadcaster.login,
                 broadcaster_display_name=broadcaster.display_name,
                 profile_image_url=broadcaster.profile_image_url,
-                created_at=vod.created_at,
+                created_at=item.created_at,
                 duration_s=vod.duration_s,
                 thumbnail_url=vod.thumbnail_url,
                 existing_job_id=vod.last_job_id,
@@ -304,6 +320,82 @@ def list_channel_vods(
         vods=vods,
         truncated=truncated,
     )
+
+
+def _mock_listing(outcome: mock.MockChannelOutcome) -> ChannelVodsResponse:
+    if outcome.error is not None:
+        assert outcome.error_status is not None
+        raise ApiException(
+            outcome.error_status,
+            outcome.error.code,
+            outcome.error.message,
+            outcome.error.details,
+        )
+    assert outcome.response is not None
+    return outcome.response
+
+
+def _list_youtube_channel(
+    service: MockService, page: str, limit: int, youtube: YouTubeChannelCache
+) -> ChannelVodsResponse:
+    """A YouTube channel's latest videos and finished live streams (§ 9.7)."""
+    try:
+        channel = youtube.get(page)
+    except YouTubeLookupError as exc:
+        log.warning("youtube channel lookup failed problem=%s: %s", exc.problem, exc)
+        if exc.problem == "unavailable":
+            raise ApiException(404, "channel_not_found", exc.message) from None
+        raise ApiException(502, "upstream_unavailable", exc.message) from None
+    videos, truncated = channel.latest(limit)
+    info = ChannelInfo(
+        platform="youtube",
+        broadcaster_id=channel.channel_id,
+        login=(channel.handle or channel.channel_id).lower(),
+        display_name=channel.name,
+        profile_image_url=channel.avatar_url,
+    )
+    # Read after the YouTube round trip, like the Twitch listing.
+    done_jobs = service.done_jobs_by_video()
+    active_jobs = service.active_jobs_by_video()
+    artifacts_dir = (
+        service.artifacts_dir if service.artifacts_dir is not None else service.output_dir
+    )
+    vods = tuple(
+        ChannelVod(
+            video_id=video.video_id,
+            title=video.title,
+            created_at=video.created_at,
+            created_at_estimated=video.created_at is not None,
+            was_live=video.was_live,
+            duration_s=video.duration_s,
+            thumbnail_url=video.thumbnail_url,
+            url=vod_url(video.video_id),
+            view_count=video.view_count,
+            analyzed=(
+                video.video_id in done_jobs or _has_saved_analysis(artifacts_dir, video.video_id)
+            ),
+            last_job_id=done_jobs.get(video.video_id),
+            active_job_id=active_jobs.get(video.video_id),
+        )
+        for video in videos
+    )
+    for vod in vods:
+        service.remember_vod_info(
+            VodInfo(
+                video_id=vod.video_id,
+                title=vod.title,
+                broadcaster_id=info.broadcaster_id,
+                broadcaster_login=info.login,
+                broadcaster_display_name=info.display_name,
+                profile_image_url=info.profile_image_url,
+                # Not kept on a job: the analysis reads the video's real date.
+                created_at=vod.created_at or datetime.now(tz=UTC),
+                duration_s=vod.duration_s,
+                thumbnail_url=vod.thumbnail_url,
+                existing_job_id=vod.last_job_id,
+            )
+        )
+    return ChannelVodsResponse(channel=info, vods=vods, truncated=truncated)
 
 
 def _run_helix[T](
@@ -491,16 +583,19 @@ def register_channel_routes(
     api_prefix: str,
     helix_factory: HelixFactory | None = None,
     youtube_info: InfoFetcher | None = None,
+    youtube_tab: TabFetcher | None = None,
     credentials_provider: Callable[[], TwitchCredentials] | None = None,
 ) -> Callable[[], None]:
     """Register channel browsing routes on `app` and return a shutdown callback.
 
-    `youtube_info` reads a YouTube page's details for ``/vods/lookup`` (default: yt-dlp).
+    `youtube_info` reads a YouTube page's details for ``/vods/lookup``, and `youtube_tab` a
+    YouTube channel's lists for ``/channels/vods`` (default: yt-dlp).
     `credentials_provider` gives the Twitch keys for each lookup (default: `get_settings()`'s).
     """
     shared_helix = (
         _SharedHelix(credentials_provider=credentials_provider) if helix_factory is None else None
     )
+    youtube_channels = YouTubeChannelCache(ytdlp_tab if youtube_tab is None else youtube_tab)
 
     @app.get(f"{api_prefix}/vods/lookup", response_model=VodInfo)
     def get_vod_lookup(query: Annotated[VodLookupQuery, Query()]) -> Response:
@@ -526,6 +621,7 @@ def register_channel_routes(
             limit=query.limit,
             helix_factory=helix_factory,
             shared_helix=shared_helix,
+            youtube=youtube_channels,
         )
         return Response(
             content=result.model_dump_json(),

@@ -23,11 +23,11 @@ describe("parseTwitchLink", () => {
   it("reads a channel link or login as a channel", () => {
     expect(parseTwitchLink("twitch.tv/User_001/videos")).toEqual({
       kind: "channel",
-      login: "user_001",
+      channel: "user_001",
     });
     expect(parseTwitchLink("@someone")).toEqual({
       kind: "channel",
-      login: "someone",
+      channel: "@someone",
     });
   });
 

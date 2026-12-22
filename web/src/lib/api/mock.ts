@@ -78,6 +78,7 @@ import {
   channelKeyer,
   jobChannels,
   MAX_JOBS_PER_CHANNEL,
+  YOUTUBE_CHANNEL_PREFIX,
 } from "@/lib/api/job-channels";
 import {
   EXPORT_STAGES,
@@ -90,6 +91,7 @@ import {
   INVALID_VOD_MESSAGE,
   looksAbsolute,
   parseVod,
+  videoPageUrl,
 } from "@/lib/api/vod";
 import {
   buildClipFilename,
@@ -183,8 +185,23 @@ function scenarioFor(videoId: string): Scenario {
       };
     default: {
       const base = result(exampleResult);
+      const video = MOCK_YOUTUBE_VIDEOS.find(
+        (entry) => entry.video_id === videoId,
+      );
       return {
-        result: { ...base, vod: { ...base.vod, video_id: videoId } },
+        result: {
+          ...base,
+          vod: {
+            ...base.vod,
+            video_id: videoId,
+            ...(video && {
+              title: video.title,
+              created_at: video.created_at,
+              broadcaster_id: MOCK_YOUTUBE_CHANNEL_ID,
+              broadcaster_display_name: "Mock Videos",
+            }),
+          },
+        },
         warnings: [],
         fractions: true,
       };
@@ -1182,6 +1199,109 @@ const MOCK_CHANNEL_VODS: ReadonlyArray<{
   { video_id: "9000000007", view_count: 1210 },
 ];
 
+const MOCK_YOUTUBE_CHANNEL_ID = "UCMockVideos000000000000";
+const MOCK_YOUTUBE_EMPTY_ID = "UCMockEmpty0000000000000";
+
+/** The mock YouTube channel's list, newest first (§ 11). */
+const MOCK_YOUTUBE_VIDEOS: ReadonlyArray<
+  Pick<
+    ChannelVod,
+    "video_id" | "title" | "created_at" | "view_count" | "was_live"
+  > & { created_at: string }
+> = [
+  {
+    video_id: "yt-MockStream2",
+    title: "Synthetic live stream 2",
+    created_at: "2026-10-13T00:00:00Z",
+    view_count: 5310,
+    was_live: true,
+  },
+  {
+    video_id: "yt-MockVideo02",
+    title: "Synthetic video 2",
+    created_at: "2026-10-12T00:00:00Z",
+    view_count: 8120,
+    was_live: false,
+  },
+  {
+    video_id: "yt-MockStream1",
+    title: "Synthetic live stream 1",
+    created_at: "2026-10-06T00:00:00Z",
+    view_count: 4470,
+    was_live: true,
+  },
+  {
+    video_id: "yt-MockVideo01",
+    title: "Synthetic video 1",
+    created_at: "2026-09-22T00:00:00Z",
+    view_count: 9050,
+    was_live: false,
+  },
+];
+
+/** The § 11 listing of a YouTube channel (a `parseChannel` value that isn't a Twitch login). */
+function mockYouTubeListing(
+  channel: string,
+  limit: number,
+  finished: ReadonlyMap<string, string>,
+  active: ReadonlyMap<string, string>,
+): ChannelVodsResponse {
+  if (channel === "@unknown_channel") {
+    throw new ApiRequestError(404, {
+      code: "channel_not_found",
+      message:
+        "No YouTube channel with that handle was found. Check the spelling, or leave out the @ for a Twitch channel.",
+      details: null,
+    });
+  }
+  if (channel === "@youtube_error") {
+    throw new ApiRequestError(502, {
+      code: "upstream_unavailable",
+      message:
+        "YouTube couldn't be reached. Check the connection and try again.",
+      details: null,
+    });
+  }
+  if (
+    channel === "@empty_channel" ||
+    channel === `${YOUTUBE_CHANNEL_PREFIX}${MOCK_YOUTUBE_EMPTY_ID}`
+  ) {
+    return {
+      channel: {
+        platform: "youtube",
+        broadcaster_id: MOCK_YOUTUBE_EMPTY_ID,
+        login: "empty_channel",
+        display_name: "Empty Channel",
+        profile_image_url: null,
+      },
+      vods: [],
+      truncated: false,
+    };
+  }
+  const login = MOCK_LOGINS[MOCK_YOUTUBE_CHANNEL_ID];
+  return {
+    channel: {
+      platform: "youtube",
+      broadcaster_id: MOCK_YOUTUBE_CHANNEL_ID,
+      login,
+      display_name: "Mock Videos",
+      profile_image_url: mockAvatarUrl(login),
+    },
+    vods: MOCK_YOUTUBE_VIDEOS.slice(0, limit).map((video) => ({
+      ...video,
+      created_at_estimated: true,
+      duration_s: (scenarioFor(video.video_id).result as AnalysisResult).vod
+        .duration_s,
+      thumbnail_url: mockThumbnailUrl(video.video_id, video.title),
+      url: videoPageUrl(video.video_id),
+      analyzed: finished.has(video.video_id),
+      last_job_id: finished.get(video.video_id) ?? null,
+      active_job_id: active.get(video.video_id) ?? null,
+    })),
+    truncated: MOCK_YOUTUBE_VIDEOS.length > limit,
+  };
+}
+
 type JobSource = Pick<
   StoredJob,
   "video_id" | "video_path" | "upload_id" | "options"
@@ -1850,13 +1970,21 @@ export function createMockClient(
       if (login === null) {
         const message =
           parseVod(channel) !== null
-            ? "That's a VOD link or ID, not a channel. Paste a channel link like twitch.tv/<name> or the channel name."
+            ? "That's a VOD link or ID, not a channel. Paste a channel link like twitch.tv/<name> or youtube.com/@<name>."
             : INVALID_CHANNEL_MESSAGE;
         throw new ApiRequestError(422, {
           code: "invalid_channel",
           message,
           details: null,
         });
+      }
+      if (/[@/:]/.test(login)) {
+        return mockYouTubeListing(
+          login,
+          limit,
+          doneJobsByVideo(current(), now()),
+          activeJobsByVideo(current(), now()),
+        );
       }
       if (login === "unknown_channel") {
         throw new ApiRequestError(404, {
@@ -1884,6 +2012,7 @@ export function createMockClient(
       if (login === "empty_channel") {
         return {
           channel: {
+            platform: "twitch",
             broadcaster_id: "9100000099",
             login: "empty_channel",
             display_name: "Empty_Channel",
@@ -1907,6 +2036,8 @@ export function createMockClient(
                 ? mockLongTitle(vod.title)
                 : vod.title,
             created_at: vod.created_at,
+            created_at_estimated: false,
+            was_live: true,
             duration_s: vod.duration_s,
             thumbnail_url: mockThumbnailUrl(entry.video_id, vod.title),
             url: `https://www.twitch.tv/videos/${entry.video_id}`,
@@ -1921,6 +2052,7 @@ export function createMockClient(
       );
       return {
         channel: {
+          platform: "twitch",
           broadcaster_id: "9100000001",
           login,
           // The login, as the mock results name the broadcaster (and the Python mock does).
@@ -3526,6 +3658,7 @@ export function mockThumbnailUrl(videoId: string, title: string): string {
 
 const MOCK_LOGINS: Readonly<Record<string, string>> = {
   "9100000001": "user_001",
+  [MOCK_YOUTUBE_CHANNEL_ID]: "mock_videos",
 };
 
 /** The VOD a mock scenario describes, or null for the one Twitch doesn't have (§ 11). */

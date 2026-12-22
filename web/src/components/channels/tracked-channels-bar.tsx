@@ -3,21 +3,29 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { Avatar } from "@/components/ui/avatar";
 import { FOCUS_RING } from "@/components/ui/button";
 import { useEdgeFade } from "@/components/ui/edge-fade";
 import { CloseIcon, GridIcon, PlusIcon } from "@/components/ui/icons";
 import { Popover, usePopoverClose } from "@/components/ui/popover";
 import { Tooltip } from "@/components/ui/tooltip";
+import { isYouTubeChannel } from "@/lib/api/channel";
 import type { ChannelVodsResponse } from "@/lib/api/types";
 import {
   MAX_TRACKED_CHANNELS,
   type TrackedChannel,
 } from "@/lib/tracked-channels";
 
+import { ChannelAvatar } from "./icons";
 import { TrackChannelForm } from "./track-channel-form";
 
-/** `/channels` for "All", `/channels?channel=<login>` for one channel. */
+/** A channel's name for screen readers: the same one can be on both sites. */
+function spokenName(channel: TrackedChannel): string {
+  return isYouTubeChannel(channel.login)
+    ? `${channel.display_name} on YouTube`
+    : channel.display_name;
+}
+
+/** `/channels` for "All", `/channels?channel=<key>` for one channel. */
 export function channelHref(login: string | null): string {
   return login ? `/channels?channel=${encodeURIComponent(login)}` : "/channels";
 }
@@ -58,7 +66,7 @@ export function TrackedChannelsBar({
   onTracked,
 }: {
   channels: readonly TrackedChannel[];
-  /** The selected channel's login, if one is showing. */
+  /** The selected channel's key, if one is showing. */
   selected: string | null;
   /** "All" is showing. */
   allSelected: boolean;
@@ -104,18 +112,13 @@ export function TrackedChannelsBar({
                 aria-current={isSelected ? "page" : undefined}
                 aria-label={
                   fresh > 0
-                    ? `${channel.display_name}, ${fresh} new`
-                    : channel.display_name
+                    ? `${spokenName(channel)}, ${fresh} new`
+                    : spokenName(channel)
                 }
                 className={LINK}
               >
                 <span className={`${RING} ${ringClass(isSelected)}`}>
-                  <Avatar
-                    src={channel.profile_image_url}
-                    name={channel.display_name}
-                    size="2xl"
-                    decorative
-                  />
+                  <ChannelAvatar channel={channel} size="2xl" />
                 </span>
                 <span className={`${NAME} ${nameClass(isSelected)}`}>
                   {channel.display_name}
@@ -158,7 +161,7 @@ function UntrackButton({
   return (
     <button
       type="button"
-      aria-label={`Untrack ${channel.display_name}`}
+      aria-label={`Untrack ${spokenName(channel)}`}
       onClick={() => onUntrack(channel)}
       className={`pointer-events-none absolute top-0.5 right-1 inline-flex size-6 items-center justify-center rounded-full border border-border-strong bg-surface-elevated text-ink-secondary opacity-0 transition-[opacity,color] duration-150 group-has-focus-visible/chan:pointer-events-auto group-has-focus-visible/chan:opacity-100 hover:text-ink-primary pointer-fine:group-hover/chan:pointer-events-auto pointer-fine:group-hover/chan:opacity-100 ${
         selected

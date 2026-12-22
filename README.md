@@ -35,6 +35,7 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 - Gives every pick a score and a one-line reason.
 - Lets you trim, crop and restyle a clip before you download it.
 - Joins the best moments into one 16:9 highlights video to watch.
+- Follows Twitch and YouTube channels: see their latest streams and videos and analyze one with a click.
 - Works on YouTube videos too: ranked by YouTube's "Most replayed" data, with a live replay's chat replay feeding the Chat grade, explanations and timeline.
 
 ## How it works
