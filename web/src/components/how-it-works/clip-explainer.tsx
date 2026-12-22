@@ -12,6 +12,7 @@ import { formatTime } from "@/lib/format";
 import {
   pickWhy,
   scoresAddUpSignals,
+  shareWords,
   type ClipPick,
   type Explanation,
 } from "@/lib/how-it-works";
@@ -39,10 +40,20 @@ function capital(text: string): string {
 }
 
 /** The picks' scores as bars, best first, with this clip's bar lit. */
-function Ladder({ picks, rank }: { picks: readonly ClipPick[]; rank: number }) {
+function Ladder({
+  picks,
+  rank,
+  fromLowest,
+}: {
+  picks: readonly ClipPick[];
+  rank: number;
+  /** Start the bars at the lowest clip instead of 0, for scores that are all close to 1. */
+  fromLowest: boolean;
+}) {
   const ladder = scoreLadder(picks);
   const max = Math.max(...ladder.map((l) => l.score));
-  const min = Math.min(0, ...ladder.map((l) => l.score));
+  const lowest = Math.min(...ladder.map((l) => l.score));
+  const min = fromLowest ? lowest : Math.min(0, lowest);
   const height = (s: number) =>
     max > min ? 12 + ((s - min) / (max - min)) * 36 : 48;
   return (
@@ -84,23 +95,33 @@ function scoreLine(
     return `How often YouTube viewers replayed it: ${fixed(pick.rankScore)} (1 is the most replayed part).`;
   if (e.scoredFrom === "no_signals")
     return "No chat or audio was available; listed in stream order from viewer clips.";
+  if (e.model?.scoreIsShare && math)
+    return `A trained model put it above ${shareWords(math.base)} of the stream.`;
   if (e.trainedModel)
     return `A trained model scored it ${fixed(math?.base ?? pick.rankScore)}.`;
   return `It scored ${fixed(pick.rankScore)}.`;
 }
 
-/** Only the rules that touched this clip, one short line each. */
-function ruleLines(pick: ClipPick, math: PieceMath | null): string[] {
-  const lines: string[] = [];
-  if (math?.rule) {
-    lines.push(
-      `${capital(ruleWords(math.rule.flags))}: kept ${factorWords(math.rule.factor)} its lift, ${fixed(math.base)} → ${fixed(math.final)}.`,
-    );
-  }
-  if (pick.source === "both") lines.push("Viewers clipped it too.");
+/** "3.30 → 4.50", with true minus signs. */
+function change(from: number, to: number): string {
+  return `${fixed(from)} → ${fixed(to)}`.replaceAll("-", "−");
+}
+
+/** The rules that touched this clip, or `null`. */
+function ruleLine(math: PieceMath | null): string | null {
+  return math?.rule
+    ? `${capital(ruleWords(math.rule.flags))}: kept ${factorWords(math.rule.factor)} its lift, ${change(math.base, math.ruled)}.`
+    : null;
+}
+
+/** What viewer clips did for this clip, or `null` when nobody clipped it. */
+function clipLine(pick: ClipPick, math: PieceMath | null): string | null {
+  if (math && math.clips > 0)
+    return `Viewers clipped it: ${change(math.ruled, math.final)}.`;
+  if (pick.source === "both") return "Viewers clipped it too.";
   if (pick.source === "viewer_clips")
-    lines.push("Added because viewers clipped it.");
-  return lines;
+    return "Added because viewers clipped it.";
+  return null;
 }
 
 function rankLine(rank: number, scoredFrom: Explanation["scoredFrom"]): string {
@@ -136,24 +157,20 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
       body: scoreLine(e, pick, math),
     });
   }
-  const rules = ruleLines(pick, math);
-  if (rules.length > 0) {
-    steps.push({
-      key: "rules",
-      title: "Rules",
-      body: (
-        <span className="flex flex-col gap-1">
-          {rules.map((line) => (
-            <span key={line}>{line}</span>
-          ))}
-        </span>
-      ),
-    });
-  }
+  const rule = ruleLine(math);
+  if (rule) steps.push({ key: "rules", title: "Rules", body: rule });
+  const clips = clipLine(pick, math);
+  if (clips) steps.push({ key: "clips", title: "Viewer clips", body: clips });
   steps.push({
     key: "rank",
     title: rankLine(pick.rank, e.scoredFrom),
-    body: <Ladder picks={e.picks} rank={pick.rank} />,
+    body: (
+      <Ladder
+        picks={e.picks}
+        rank={pick.rank}
+        fromLowest={e.model?.scoreIsShare ?? false}
+      />
+    ),
   });
   return steps;
 }

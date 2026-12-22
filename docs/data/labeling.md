@@ -87,6 +87,23 @@ but have null strengths/weights and no training-eligible rows. This weighting fi
 in the previously configurable v0 default and is the same in `v1`, which changes only
 where clips are (§ 2).
 
+## 4a. View grades (#371)
+
+A second, graded label for the app's [view ranker](../ml/modeling-plan.md#2a-the-view-ranker-371). It is computed at training time from the pinned clip snapshot and is not a column of `window_labels`, so dataset `v1` is unchanged.
+
+1. Rank a VOD's clips by `view_count`, most viewed first; ties go to the smaller `clip_id`. A clip listed twice counts once, with its higher view count. Clips without a position keep their rank.
+2. A window's grade comes from the best-ranked clip whose **own** interval (§ 2, not the merged moment) overlaps it:
+
+| Grade | Best overlapping clip |
+|---|---|
+| 4 | One of the VOD's 3 most-viewed clips |
+| 3 | 4th or 5th |
+| 2 | 6th to 20th |
+| 1 | Any other clip |
+| 0 | No clip |
+
+Why the clip's own interval: a moment merges every overlapping clip and can run for minutes, so grading the whole moment would mark windows far from what viewers watched. Why ranks within the VOD: views differ by orders of magnitude between channels, and the model ranks one VOD's windows against each other. Implemented in `autoclipper.labels.view_grades.view_grades` (version `view-grades-v1`).
+
 ## 5. Chat lag
 
 Chat reacts **after** the event: viewers see the stream with a delay, then type. Expect a lag of several seconds up to roughly 15 s. ⚠️ Estimate it from data by cross-correlating chat rate with moment starts.

@@ -5,10 +5,10 @@ trained model when one is available, and falls back to ``chat_loudness`` with th
 when it isn't (`autoclipper.analyze`). The model is a bundle folder (`load_app_model`):
 
 ```text
-lightgbm-v1/
-  scorer.json, members/seed<N>/...   a scorer `load_scorer` reads (the 5-seed `EnsembleScorer`)
-  app.json                           how the app uses it (`AppModel`); optional
-  MODEL_CARD.md, build.json          what it is and how it was built (scripts/build_app_model.py)
+view-ranker-v1/
+  scorer.json, model-<n>.txt, ...   a scorer `load_scorer` reads (the 5-seed `ViewRankScorer`)
+  app.json                          how the app uses it (`AppModel`); optional
+  MODEL_CARD.md, build.json         what it is and how it was built (scripts/build_app_model.py)
 ```
 
 It is not in git. `AppModelResolver` finds it, in this order:
@@ -58,22 +58,26 @@ from autoclipper.models.base import Scorer, load_scorer
 
 log = logging.getLogger(__name__)
 
-APP_MODEL_ID: Final = "lightgbm-v1"
+APP_MODEL_ID: Final = "view-ranker-v1"
 """The shipped bundle's folder name and ``ScorerInfo.run_id``."""
-APP_MODEL_TAG: Final = "model-lightgbm-v1"
+APP_MODEL_TAG: Final = "model-view-ranker-v1"
 """The GitHub release that holds the bundle."""
 APP_MODEL_URL: Final = (
     f"https://github.com/adillpickles/AutoClipper/releases/download/{APP_MODEL_TAG}/"
     f"{APP_MODEL_ID}.zip"
 )
-APP_MODEL_SHA256: Final = "22be777cdfd4b1f6b24526db03f2fce1259e2cc322157cb888dde945882810e4"
+APP_MODEL_SHA256: Final = "f9fcb00b92aa489bb908fe7580b17fb555d1b4f5c3fa13e347eee4b65995c2e6"
 """SHA-256 of the release asset, as scripts/build_app_model.py printed it."""
 APP_MODEL_FEATURE_VERSIONS: Final[Mapping[str, str]] = MappingProxyType(
-    {"chat": "chat-v2+lexicon-v2", "audio": "audio-v1"}
+    {
+        "chat": "chat-v2+lexicon-v2",
+        "audio": "audio-v1",
+        "reactions": "reactions-v1+lexicon-v2",
+    }
 )
-"""The chat and audio ``feature_version`` the pinned bundle was trained on (dataset v1, its
-``build.json``). Pinned in code because the released bundle can't change: update it with
-`APP_MODEL_SHA256` when a new bundle is pinned. A run whose features differ falls back."""
+"""The ``feature_version`` per family the pinned bundle was trained on (its ``build.json``).
+Pinned in code because the released bundle can't change: update it with `APP_MODEL_SHA256` when a
+new bundle is pinned. A run whose features differ falls back."""
 APP_FILE: Final = "app.json"
 BUILD_FILE: Final = "build.json"
 SOURCE_FILE: Final = ".source-sha256"
@@ -81,7 +85,7 @@ SOURCE_FILE: Final = ".source-sha256"
 DOWNLOAD_TIMEOUT_S: Final = 15.0
 """The longest any single connect or read of the download may take."""
 DOWNLOAD_DEADLINE_S: Final = 45.0
-"""The whole download's time limit (the archive is about 0.75 MB), checked between reads: with
+"""The whole download's time limit (the archive is about 0.5 MB), checked between reads: with
 `DOWNLOAD_TIMEOUT_S`, a slow connection holds an analysis up for about a minute at most."""
 RETRY_AFTER_S: Final = 300.0
 """How long a failed lookup is remembered before the next analysis tries again."""
@@ -162,15 +166,15 @@ class AppModel:
     """A loaded model and how the app uses it.
 
     Attributes:
-        scorer: Scores windows (a trained model, usually the 5-seed `EnsembleScorer`).
-        name: ``ScorerInfo.name`` in results, e.g. ``lightgbm_5seed``.
-        model_id: ``ScorerInfo.run_id`` in results, e.g. ``lightgbm-v1``.
+        scorer: Scores windows (a trained model).
+        name: ``ScorerInfo.name`` in results, e.g. ``view_ranker``.
+        model_id: ``ScorerInfo.run_id`` in results, e.g. ``view-ranker-v1``.
         ranking_rules: Whether the #192 ranking rules apply on top of its scores (exp-008).
         display_low_quantile: The zero point of the within-VOD 0-100 number
             (`within_vod_scale`); None keeps the grade-based number.
-        feature_versions: The ``feature_version`` per family (``chat``, ``audio``) the model
-            was trained on, which the run's features must match; None when unknown (not
-            checked). `AppModelResolver` sets it.
+        feature_versions: The ``feature_version`` per family (``chat``, ``audio``,
+            ``reactions``) the model was trained on, which the run's features must match; None
+            when unknown (not checked). `AppModelResolver` sets it.
     """
 
     scorer: Scorer
@@ -230,8 +234,9 @@ def build_feature_versions(directory: Path) -> dict[str, str] | None:
 
     ``build.json`` (scripts/build_app_model.py) lists them as
     ``versions.feature_versions.features_chat`` / ``features_audio``, each a list holding one
-    version. Anything else (no file, unreadable, another shape, several versions) is None: the
-    versions can't be checked.
+    version, and ``features_reactions`` for a model that reads the reaction features. Anything
+    else (no file, unreadable, another shape, several versions) is None: the versions can't be
+    checked.
     """
     try:
         data: object = json.loads((directory / BUILD_FILE).read_text(encoding="utf-8"))
@@ -242,7 +247,8 @@ def build_feature_versions(directory: Path) -> dict[str, str] | None:
     if not isinstance(tables, dict):
         return None
     found: dict[str, str] = {}
-    for family in ("chat", "audio"):
+    families = ["chat", "audio", *(["reactions"] if "features_reactions" in tables else [])]
+    for family in families:
         listed = tables.get(f"features_{family}")
         if not (isinstance(listed, list) and len(listed) == 1 and isinstance(listed[0], str)):
             return None

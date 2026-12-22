@@ -531,6 +531,28 @@ def test_viewer_clips_alone_are_graded_when_no_signal_arrived() -> None:
     assert out.reason == "Lots of viewers clipped it"
 
 
+def test_a_single_clip_is_named_only_when_clips_counted_in_the_ranking() -> None:
+    one = _candidate(1, source="viewer_clips", n_viewer_clips=1)
+    (plain,) = explain_candidates([one], n_viewer_clips_total=1)
+    (ranked,) = explain_candidates([one], n_viewer_clips_total=1, viewer_clips_ranked=True)
+    assert plain.reason == "Nothing stood out much here"
+    assert ranked.reason == "A viewer clipped it"
+    # A heavily clipped stream, where three clips is about its usual level: still a C.
+    three = _candidate(1, source="viewer_clips", n_viewer_clips=3)
+    length = three.end_s - three.start_s
+    (usual,) = explain_candidates(
+        [three], n_viewer_clips_total=200, duration_s=100 * length, viewer_clips_ranked=True
+    )
+    assert usual.grades is not None
+    assert usual.grades.viewer_clips.grade == "C"
+    assert usual.reason == "A few viewers clipped it"
+    # Nobody clipped it: nothing about clips.
+    (none,) = explain_candidates(
+        [_candidate(1, n_viewer_clips=0)], n_viewer_clips_total=9, viewer_clips_ranked=True
+    )
+    assert "clipped" not in (none.reason or "")
+
+
 # --- Title, sentence and grades agree -----------------------------------------------------------
 
 

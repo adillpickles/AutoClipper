@@ -29,7 +29,7 @@ Tasks are GitHub issues. Each issue lists what it depends on; anything whose dep
 
 **Left:**
 
-- **Data and models (critical path):** dataset v1 from the pilot VODs (#40), baselines on it (#41), logistic regression (#42), LightGBM (#43) and the best scorer in the app (#47). Since #47 the app ranks with LightGBM averaged over 5 seeds and falls back to the `chat_loudness` baseline plus the #192 rules; the model is not proven better than those rules on new streamers (#49).
+- **Data and models (critical path):** dataset v1 from the pilot VODs (#40), baselines on it (#41), logistic regression (#42), LightGBM (#43) and the best scorer in the app (#47). The app ranks with a LightGBM ranker trained on 36 streamers, counts viewers' clips on top, and falls back to the `chat_loudness` baseline plus the #192 rules. On 10 streamers it had never seen the model found more of the biggest clips than those rules, on a small test ([exp-012](../../experiments/exp-012-better-ranking/README.md)).
 - **Demo:** results write-up against the baselines (#49), blind taste test (#69), demo prep and rehearsal (#50).
 - **Small app items:** UI primitives and loading/error states in the results screen, clip editor and highlights dialog (#117, partly done in #224), the webcam in the stacked gameplay pane (#229) and reusing an identical highlights render (#230).
 

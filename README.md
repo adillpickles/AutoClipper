@@ -41,20 +41,29 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 
 1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio. A YouTube video's details, "Most replayed" curve, live chat replay (when it has one) and video come from yt-dlp instead.
 2. **Windows.** Cut the stream into 10-second time windows.
-3. **Features.** Measure each window's signals: how fast chat moves, how much it laughs, and how loud the stream is.
-4. **Scoring.** Rate every window with a LightGBM model (machine learning), five copies trained on viewers' own clips with different seeds and averaged. It reads only chat and audio, so it works on a stream nobody has clipped. If the model can't be used, the app falls back to chat plus loudness, with rules that play down silence and the stream's first and last 3 minutes. The model isn't proven better than those rules: it found more of the biggest clips in validation, and the rules found more on the held-out streamer ([results](#evaluation-results)).
+3. **Features.** Measure each window's signals: how many people chat, how much they laugh, and how loud the stream is.
+4. **Scoring.** Rate every window with a LightGBM ranking model (machine learning): five copies, averaged, that learned from 36 streamers which moments viewers clipped and watched most. It reads only chat and audio, so it works on a stream nobody has clipped. When viewers have clipped the stream, moments more people clipped score higher. If the model can't be used, the app falls back to chat plus loudness, with rules that play down silence and the stream's first and last 3 minutes ([results](#evaluation-results)).
 5. **Top moments.** Pick the best ones, more for a longer stream. Moments viewers clipped join the shortlist, and clip edges move to nearby pauses.
 6. **Clips.** FFmpeg cuts each moment and reframes it to 9:16. faster-whisper (speech-to-text) writes the captions.
 7. **Highlights.** On request, join the top moments into one 16:9 video with short fades.
 
 ## Evaluation results
 
-On the held-out streamer, the chat + loudness fallback with ranking rules
-recovered more of the most-viewed moments than the released LightGBM model.
-The ranking-quality comparison (NDCG@10) was inconclusive. Earlier validation
-favored LightGBM on the primary metric. Viewer clips are an incomplete measure
-of highlights, and the pilot covered large channels.
-[Final test and reproduction command](experiments/exp-009-held-out-test/README.md)
+How many of a stream's 5 most-watched clips the app's top 10 found, on 30 streams from
+10 streamers no model had seen, scored once:
+
+| Ranking | Normal chat | Quiet chat (5% of chatters) |
+|---|---:|---:|
+| Random | 6% | 6% |
+| Chat + loudness + rules (the fallback) | 25% | 18% |
+| The model before (4 streamers) | 28% | 14% |
+| **The model now (36 streamers)** | **34%** | **26%** |
+
+The model beat the fallback on 6 of the 10 streamers and lost on 3. Ten streamers is a small
+test: the 95% range of its lead is −4 to +22 points. These numbers leave viewers' own clips out.
+Counting them helped most when the app had already seen the early clips (+14 to +16 points). For
+clips it hadn't seen, the gain was 3 points or less.
+[The full test](experiments/exp-012-better-ranking/README.md)
 
 ## What it looks like
 

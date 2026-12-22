@@ -407,10 +407,12 @@ class WindowScores(_Model):
     ``candidate_peaks`` maps each returned candidate to its peak window index.
 
     The walkthrough fields (#354) show how each score was made. ``base_scores`` are the scorer's
-    own scores before the ranking rules (present when ``rules_applied``); ``rules_median`` is the
-    median of ``base_scores`` the rules measured heights from; ``rule_adjustments`` lists every
-    window they lowered, ascending by index. ``signals`` holds the chat and loudness each window
-    was scored from. All are omitted in files saved before them.
+    own scores, before the ranking rules and viewer clips (present when either changed a score);
+    ``rules_median`` is the median of ``base_scores`` the rules measured heights from;
+    ``rule_adjustments`` lists every window they lowered, ascending by index; ``clip_points`` is
+    what viewer clips added to each window after the rules (present when any did). ``signals``
+    holds the chat and loudness each window was scored from. All are omitted in files saved
+    before them.
     """
 
     start_s: FiniteFloat = Field(ge=0)
@@ -431,6 +433,9 @@ class WindowScores(_Model):
     rule_adjustments: tuple[RuleAdjustment, ...] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    clip_points: tuple[Annotated[FiniteFloat, Field(ge=0)], ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     signals: WindowSignals | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
@@ -440,6 +445,11 @@ class WindowScores(_Model):
             raise ValueError("window_scores.smoothed must have the same length as scores")
         if self.base_scores is not None and len(self.base_scores) != n:
             raise ValueError("window_scores.base_scores must have the same length as scores")
+        if self.clip_points is not None:
+            if len(self.clip_points) != n:
+                raise ValueError("window_scores.clip_points must have the same length as scores")
+            if self.base_scores is None:
+                raise ValueError("window_scores.clip_points needs base_scores")
         if self.rule_adjustments:
             indices = [a.window_index for a in self.rule_adjustments]
             if any(i >= n for i in indices) or indices != sorted(set(indices)):

@@ -28,6 +28,7 @@ import {
   markerRows,
   scoreWords,
   seriesPath,
+  shareHeight,
   xOf,
   type ClipPick,
   type DrawnMarker,
@@ -35,7 +36,6 @@ import {
   type Span,
   scoresAddUpSignals,
 } from "@/lib/how-it-works";
-import { MODEL_SIGNALS } from "@/lib/how-it-works-data";
 import {
   fixed,
   hasSignals,
@@ -99,7 +99,12 @@ function stageLine(stage: Stage, e: Explanation): string {
   if (stage === "cut") {
     return `Cut into ${e.pieceCount.toLocaleString("en-US")} ten-second pieces.`;
   }
-  if (stage === "score") return scoreLine(e);
+  if (stage === "score") {
+    const line = scoreLine(e);
+    return e.trace?.clip_points
+      ? `${line} Moments viewers clipped score higher.`
+      : line;
+  }
   if (e.picks.length === 0) return "Nothing stood out enough to make a clip.";
   const clipped = e.picks.filter((p) => p.fromViewers).length;
   const others = e.picks.length - clipped;
@@ -137,9 +142,9 @@ function scoreLine(e: Explanation): string {
     chat: ["chat", "chat jumps above", "chat speed"],
     voice: ["voice", "the voice gets louder than", "voice loudness"],
   }[e.scoredFrom];
-  if (e.trainedModel) {
+  if (e.model) {
     return e.scoredFrom === "chat_and_voice"
-      ? `A trained model scores each piece from ${MODEL_SIGNALS} chat and voice signals.`
+      ? `A trained model scores each piece from ${e.model.signals} chat and voice signals.`
       : `A trained model scores each piece from its ${what[0]}.`;
   }
   return e.pieces
@@ -191,8 +196,14 @@ export function StreamExample({
   );
 
   // The score axis: zero sits where the visible scores put it.
+  const scoreIsShare = e.model?.scoreIsShare ?? false;
   const scale = useMemo(() => {
     const scores = visiblePieces?.map((p) => p.score) ?? [];
+    if (scoreIsShare) {
+      const top = Math.max(1, ...scores);
+      const y = (s: number) => 100 - shareHeight(s, top) * (100 - TOP);
+      return { zeroY: 100, y };
+    }
     const max = Math.max(1, ...scores);
     const min = Math.min(0, ...scores);
     const zeroY = min < 0 ? TOP + (100 - TOP) * ZERO_AT : 100;
@@ -201,7 +212,7 @@ export function StreamExample({
         ? zeroY - (s / max) * (zeroY - TOP)
         : zeroY + (s / min) * (100 - zeroY);
     return { zeroY, y };
-  }, [visiblePieces]);
+  }, [visiblePieces, scoreIsShare]);
 
   // Number markers that would overlap stack into rows.
   const clampX = (raw: number) =>
@@ -666,8 +677,13 @@ export function StreamExample({
           <PointsBars e={e} math={formula} />
           {formula.rule && (
             <p className="text-sm text-ink-secondary">
-              Lowered to {fixed(formula.final)}: {ruleWords(formula.rule.flags)}
+              Lowered to {fixed(formula.ruled)}: {ruleWords(formula.rule.flags)}
               .
+            </p>
+          )}
+          {formula.clips > 0 && (
+            <p className="text-sm text-ink-secondary">
+              Raised to {fixed(formula.final)}: viewers clipped it.
             </p>
           )}
         </div>

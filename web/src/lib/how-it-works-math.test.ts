@@ -60,6 +60,19 @@ describe("pieceMath", () => {
     expect(hasSignals(m)).toBe(true);
   });
 
+  it("separates what viewer clips added from the rules", () => {
+    const clip_points = WS.scores.map((_, i) => (i === 7 ? 1.25 : 0));
+    const m = pieceMath({ ...traced(), clip_points }, 7, 256)!;
+    expect(m.clips).toBe(1.25);
+    expect(m.ruled).toBeCloseTo(WS.scores[7] - 1.25);
+    expect(m.final).toBe(WS.scores[7]);
+    // Results without clip points (none on the stream, or saved before them) add nothing.
+    expect(pieceMath(traced(), 7, 256)).toMatchObject({
+      clips: 0,
+      ruled: WS.scores[7],
+    });
+  });
+
   it("keeps a missing reading as null and clamps the last piece", () => {
     expect(pieceMath(traced(), 3, 256)!.loudness).toMatchObject({
       value: null,

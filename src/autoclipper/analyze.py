@@ -19,9 +19,10 @@ analyze`` writes and the API will return (#45):
    media Twitch refuses to serve without a user-provided file (deleted, expired or
    subscriber-only: `vod_unavailable`); nothing to rank fails with `no_usable_signals`, or
    `upstream_unavailable` when an input the ranking needs failed transiently.
-3. **Features**: the VOD's windows, then its chat and audio features per window.
-4. **Scoring**: the default ranking uses the app's trained model (`app_model`, #47: the 5-seed
-   LightGBM bundle, `autoclipper.models.app_model`) when it can be had and both chat and audio
+3. **Features**: the VOD's windows, then its chat and audio features per window (and the
+   reaction features, `compute_reaction_features`, when a trained model reads them).
+4. **Scoring**: the default ranking uses the app's trained model (`app_model`, the bundle of
+   `autoclipper.models.app_model`) when it can be had and both chat and audio
    arrived; otherwise, or when it can't score, it runs ``chat_loudness`` as below and logs one
    ``scorer fallback`` WARNING line with the reason. A baseline by name (`baseline`) or a saved
    model run (`model_dir`, `load_scorer`) is used strictly as named. The composite default
@@ -35,13 +36,16 @@ analyze`` writes and the API will return (#45):
    anything to rank, and the § 3.5 precedence decides the code.
 5. **Ranking rules** (`apply_ranking_rules`, #192), for the default ranking only: on
    ``chat_loudness`` (and what it degrades to) always, and on the app's model when its bundle
-   says so (``lightgbm-v1`` doesn't: they lowered its top-clip recall in exp-008). Windows at
+   says so (the shipped one doesn't). Windows at
    the stream's start and end, with silent audio or
    greeting/farewell waves (and, once enabled, answer spam) are down-weighted, never dropped.
    Each lowered candidate's reason says why, and a VOD with a long silent stretch gets the
    ``audio_partly_silent`` warning (whatever the scorer). Named baselines and ``--model`` runs
    rank unchanged.
-6. **Candidates** (`generate_candidates`): ranked, merged with the snapshot's moments, each as
+6. **Viewer clips** (`apply_clip_boost`), for the default ranking of a Twitch VOD only: the
+   windows viewers clipped score higher, by how many different people clipped them. A VOD
+   without viewer clips ranks exactly as it would without this step.
+7. **Candidates** (`generate_candidates`): ranked, merged with the snapshot's moments, each as
    long as the user's clip length allows (`clip_length`, `candidate_params_for`). The result
    keeps the whole ranked list (at most `MAX_CANDIDATES`) and records the resolved
    `clip_count` (the requested count or the automatic count for the analyzed length), which
@@ -110,6 +114,8 @@ from autoclipper.features.audio import FEATURE_COLUMNS as AUDIO_FEATURE_COLUMNS
 from autoclipper.features.audio import STD_FLOOR_RMS, compute_audio_features
 from autoclipper.features.chat import FEATURE_COLUMNS as CHAT_FEATURE_COLUMNS
 from autoclipper.features.chat import Lexicon, compute_chat_features
+from autoclipper.features.reactions import FEATURE_COLUMNS as REACTION_FEATURE_COLUMNS
+from autoclipper.features.reactions import compute_reaction_features
 from autoclipper.features.speech import (
     DEFAULT_SPEECH_PAD_S,
     DEFAULT_SPEECH_TOP_N,
@@ -164,6 +170,7 @@ from autoclipper.models.candidates import (
     candidate_params_for,
     generate_candidates_with_trace,
 )
+from autoclipper.models.clip_boost import apply_clip_boost
 from autoclipper.models.explain import candidate_stats, explain_candidates
 from autoclipper.models.ranking_rules import (
     RankingRules,
@@ -673,6 +680,7 @@ def analyze_vod(
     clips_ok = clips_entry is not None and clips_entry.status == "ok" and snapshot is not None
     moments: list[MomentInput] = []
     viewer_moments: tuple[ViewerMoment, ...] | None = None
+    viewer_clips: pl.DataFrame | None = None  # this VOD's clips, for the default ranking
     n_viewer_clips_total: int | None = None
     # A YouTube video ranked by its "Most replayed" curve; None when it isn't (#376).
     # Only the default ranking (no named scorer and no model) chooses the curve.
@@ -688,11 +696,10 @@ def analyze_vod(
                     MOST_REPLAYED_MISSING_CHAT if chat_ok else MOST_REPLAYED_MISSING,
                 )
     elif clips_ok and snapshot is not None:
-        n_viewer_clips_total = int(
-            snapshot.clips.filter(
-                (pl.col("video_id") == video_id) & pl.col("vod_offset_s").is_not_null()
-            )["clip_id"].n_unique()
-        )
+        viewer_clips = snapshot.clips.filter(
+            (pl.col("video_id") == video_id) & pl.col("vod_offset_s").is_not_null()
+        ).unique("clip_id", keep="last", maintain_order=True)
+        n_viewer_clips_total = viewer_clips.height
         all_moments = _moments_of(snapshot.clips, video_id, None)
         viewer_moments = _viewer_moments_of(all_moments, vod.duration_s)
         moments = _moments_in(all_moments, video_id, span)
@@ -787,10 +794,18 @@ def analyze_vod(
     app: AppModel | None = None
     model_scores: pl.DataFrame | None = None
     fallback: tuple[str, str] | None = None
+
+    def reactions() -> pl.DataFrame | None:
+        if chat_messages is None:
+            return None
+        return compute_reaction_features(windows, chat_messages, lexicon=lexicon)
+
     if default_ranking and app_model is not None and not youtube:
         app, model_scores, fallback = _timed(
             "model_scoring",
-            lambda: _try_app_model(app_model, ranked_windows, chat_features, audio_features),
+            lambda: _try_app_model(
+                app_model, ranked_windows, chat_features, audio_features, reactions
+            ),
         )
     # The ranking rules run on the default chat_loudness ranking: Twitch's fallback, and a
     # YouTube video with chat but no curve (never on the Most replayed curve).
@@ -830,6 +845,7 @@ def analyze_vod(
                         baseline=effective_baseline,
                         model_dir=model_dir,
                         allow_degrade=default_ranking,
+                        reactions=reactions,
                     )
                 ),
             )
@@ -868,6 +884,9 @@ def analyze_vod(
                 scores, features, duration_s=vod.duration_s, rules=rules, analysis_range=span
             )
             scores = ruled.scores
+        before_clips = scores
+        if default_ranking and viewer_clips is not None:
+            scores = apply_clip_boost(scores, viewer_clips)
         audio_wav = normalized_audio_path(data_dir, video_id) if audio_ok else None
         ranked_scores = scores
         if app is not None and app.display_low_quantile is not None:
@@ -892,7 +911,13 @@ def analyze_vod(
             flags = candidate_flags(candidates, ruled)
         if window_scores is not None:
             window_scores = _with_walkthrough(
-                window_scores, ranked_scores, base_scores, ruled, chat_features, audio_features
+                window_scores,
+                ranked_scores,
+                base_scores,
+                before_clips,
+                ruled,
+                chat_features,
+                audio_features,
             )
     if include_speech_features and candidates:
         if not audio_ok:
@@ -940,6 +965,7 @@ def analyze_vod(
             # Whether the VOD's clips couldn't be fetched (None) or it has none (0), and its
             # clip rate, for the Viewer clips grade; lost chat isn't graded as quiet (#303).
             n_viewer_clips_total=n_viewer_clips_total,
+            viewer_clips_ranked=default_ranking,
             chat_missing_spans=chat_gaps or None,
             # The rules' own threshold (configs/ranking.yaml), so a window the ranking calls
             # silent has no usable audio for the Audio grade either.
@@ -1600,17 +1626,18 @@ def _with_walkthrough(
     trace: WindowScores,
     ranked: pl.DataFrame,
     base: pl.DataFrame,
+    before_clips: pl.DataFrame,
     ruled: RuledScores | None,
     chat_features: pl.DataFrame | None,
     audio_features: pl.DataFrame | None,
 ) -> WindowScores:
     """`trace` with the numbers each window's score was made from (#354, api-contract § 4.1).
 
-    `ranked` holds the scores candidate generation saw (after the rules) and `base` the
-    scorer's own; both are keyed by ``window_id``, in the trace's window order once sorted by
-    start. The signals are the scorer's inputs: ``chat_msg_rate`` and ``audio_rms_max`` with
-    their VOD z-scores, ``None`` where the scorer counted a signal as 0 (Twitch-muted audio,
-    lost chat).
+    `ranked` holds the scores candidate generation saw, `base` the scorer's own and
+    `before_clips` those after the rules but before viewer clips were added; all are keyed by
+    ``window_id``, in the trace's window order once sorted by start. The signals are the scorer's
+    inputs: ``chat_msg_rate`` and ``audio_rms_max`` with their VOD z-scores, ``None`` where the
+    scorer counted a signal as 0 (Twitch-muted audio, lost chat).
     """
     order = ranked.select("window_id", "start_s").sort("start_s").select("window_id")
     if order.height != len(trace.scores):
@@ -1625,9 +1652,19 @@ def _with_walkthrough(
             for v in joined[name].cast(pl.Float64).to_list()
         ]
 
+    def scores_of(frame: pl.DataFrame) -> tuple[float, ...]:
+        return tuple(v if v is not None else 0.0 for v in column(frame, "score"))
+
     update: dict[str, object] = {}
+    clip_points = tuple(
+        after - before
+        for after, before in zip(scores_of(ranked), scores_of(before_clips), strict=True)
+    )
+    if any(clip_points):
+        update["base_scores"] = scores_of(base)
+        update["clip_points"] = clip_points
     if ruled is not None and ruled.median is not None:
-        update["base_scores"] = tuple(v if v is not None else 0.0 for v in column(base, "score"))
+        update["base_scores"] = scores_of(base)
         update["rules_median"] = ruled.median
         index_of = {wid: i for i, wid in enumerate(order["window_id"].to_list())}
         update["rule_adjustments"] = tuple(
@@ -1676,9 +1713,11 @@ def _try_app_model(
     windows: pl.DataFrame,
     chat_features: pl.DataFrame | None,
     audio_features: pl.DataFrame | None,
+    reactions: Callable[[], pl.DataFrame | None] | None = None,
 ) -> tuple[AppModel | None, pl.DataFrame | None, tuple[str, str] | None]:
     """The app model and its window scores, or why the default ranking runs instead.
 
+    `reactions` computes the reaction features; it is called only for a model that reads them.
     Never raises: a missing signal, a model that can't be had or can't score, and even a bug
     in it, all fall back (#47); the third value is ``(reason, detail)`` for the log line.
     """
@@ -1687,10 +1726,14 @@ def _try_app_model(
         return None, None, (missing, "the model needs both chat and audio")
     try:
         model = app_model()
-        mismatch = _feature_mismatch(model, chat=chat_features, audio=audio_features)
+        families = {"chat": chat_features, "audio": audio_features}
+        reacted = reactions() if reactions is not None and _reads_reactions(model.scorer) else None
+        if reacted is not None:
+            families["reactions"] = reacted
+        mismatch = _feature_mismatch(model, **families)
         if mismatch is not None:
             return None, None, ("feature_mismatch", mismatch)
-        features = _feature_frame(chat_features, audio_features)
+        features = _with_reactions(_feature_frame(chat_features, audio_features), reacted)
         assert features is not None
         scores = model.scorer.score(features)
         return model, _with_window_bounds(scores, windows), None
@@ -1701,6 +1744,25 @@ def _try_app_model(
     except Exception as exc:  # a bug in the model path must not fail the analysis
         log.exception("app model failed unexpectedly")
         return None, None, ("unexpected_error", repr(exc))
+
+
+def _reads_reactions(scorer: Scorer) -> bool:
+    """Whether `scorer` needs the reaction features on top of chat and audio."""
+    return any(feature.startswith("react_") for feature in scorer.required_features)
+
+
+def _with_reactions(
+    features: pl.DataFrame | None, reactions: pl.DataFrame | None
+) -> pl.DataFrame | None:
+    """The per-window `features` with the reaction columns, when there are any."""
+    if features is None or reactions is None:
+        return features
+    return features.join(
+        reactions.select("window_id", *REACTION_FEATURE_COLUMNS),
+        on="window_id",
+        how="left",
+        maintain_order="left",
+    )
 
 
 def _feature_mismatch(model: AppModel, **families: pl.DataFrame) -> str | None:
@@ -1751,7 +1813,7 @@ def _needed_steps(scorer: Scorer) -> tuple[str, ...]:
     return tuple(
         sorted(
             {
-                "chat" if feature.startswith("chat_") else "audio"
+                "chat" if feature.startswith(("chat_", "react_")) else "audio"
                 for feature in scorer.required_features
             }
         )
@@ -1766,11 +1828,13 @@ def _score_windows(
     baseline: str,
     model_dir: Path | None,
     allow_degrade: bool = True,
+    reactions: Callable[[], pl.DataFrame | None] | None = None,
 ) -> tuple[pl.DataFrame, Scorer, str | None] | None:
     """Score the windows with a scorer that can run, or None when no signal arrived.
 
     `allow_degrade` is True for the default ranking, whose ``chat_loudness`` degrades to the
-    families that arrived; a named scorer runs as named.
+    families that arrived; a named scorer runs as named. `reactions` computes the reaction
+    features, for a model that reads them.
 
     Raises:
         _ScorerUnavailable: A named scorer's required features are missing; the caller
@@ -1781,6 +1845,9 @@ def _score_windows(
     scoreable = features if features is not None else windows.select("window_id")
     if model_dir is not None:
         scorer = load_scorer(model_dir)
+        if reactions is not None and features is not None and _reads_reactions(scorer):
+            scoreable = _with_reactions(features, reactions())
+            assert scoreable is not None
         try:
             scores = scorer.score(scoreable)
         except ScorerError as exc:
