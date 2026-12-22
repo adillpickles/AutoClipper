@@ -584,6 +584,10 @@ html[data-scrollbars="own"] ::-webkit-scrollbar-track,
 html[data-scrollbars="own"] ::-webkit-scrollbar-corner {
   background: transparent;
 }
+/* For something that fills the window: its bar starts below the window's buttons. */
+html[data-scrollbars="own"] .below-window-buttons::-webkit-scrollbar-track {
+  margin-top: var(--window-top);
+}
 html[data-scrollbars="own"]::-webkit-scrollbar-thumb,
 html[data-scrollbars="own"] ::-webkit-scrollbar-thumb {
   min-width: 40px;

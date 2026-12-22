@@ -227,7 +227,7 @@ export function Onboarding({
         className="welcome-glow pointer-events-none motion-safe:animate-glow-in"
       />
       <div
-        className="relative min-h-0 flex-1 overflow-y-auto"
+        className="below-window-buttons relative min-h-0 flex-1 overflow-y-auto"
         data-testid="onboarding"
         data-step={current}
       >
