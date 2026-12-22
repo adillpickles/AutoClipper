@@ -166,9 +166,11 @@ Viewer clips at `people_2`, headline gain over the same ranking without clips:
   The written rule asked for a 90 % one-sided bound, and it passed by one point.
 - **Where the rules did better:** the three mid-size channels, and VODs with every chatter removed.
   The groups are too small to say more.
-- **Most of the clips' gain is in the first-hours tests.** There the app sees some of the very clips
-  it is later judged on, without their views, as it would in use. In the hidden-share tests it is
-  judged only on clips it never saw, and the gain is about 3 points or less.
+- **Most of the clips' gain is in the first-hours tests.** There the app sees most of the very clips
+  it is later judged on, without their views, as it would in use: on the development streamers 88 %
+  of the top clips were made within the first hour and 96 % within 24. In the hidden-share tests it
+  is judged only on clips it never saw. There the gain is 3 points or less, and each test's 95 %
+  interval includes zero.
 - **Clips are a stand-in** for good moments.
 
 ### Differences from the design

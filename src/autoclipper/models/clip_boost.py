@@ -8,8 +8,8 @@ any scorer's window scores, before candidates are made:
   quiet the VOD is, and ``share`` = ``log(1 + n) / log(1 + the VOD's highest n)``, so on a heavily
   clipped stream only its most clipped moments stand out.
 - **Boost.** ``weight x spread x signal``, where the spread is the distance from the VOD's
-  90th-percentile window score to its top one. It is measured on the scores themselves, so the
-  boost means the same for every scorer.
+  90th-percentile window score to its top one, so it follows the scorer's own scale. It moves the
+  rules' ranking more than the model's, whose scores are spread evenly between 0 and 1.
 
 The defaults are what exp-012 chose. Clip views can be mixed in the same way
 (`ClipBoost.views_share`); there they made the ranking worse than people alone, so they are off.

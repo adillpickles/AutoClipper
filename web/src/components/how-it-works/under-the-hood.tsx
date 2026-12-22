@@ -228,7 +228,7 @@ function ModelMath({
         <ClipsRow math={math} />
       </div>
       <p className="text-2xs text-ink-tertiary">
-        No rules on top: with them it found fewer of the biggest clips.
+        No rules on top: mixing them in found fewer of the biggest clips.
       </p>
     </div>
   );

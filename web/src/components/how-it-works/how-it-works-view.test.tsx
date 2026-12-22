@@ -331,6 +331,8 @@ describe("HowItWorksView", () => {
       "share of the stream’s pieces it beats, averaged over 5 models",
     );
     expect(math).toContain("clip 1 = 0.99");
+    // The test mixed the rules in; it never ran them on top of this model.
+    expect(math).toContain("mixing them in found fewer");
   });
 
   it("shows the first model's math on a stream it ranked", async () => {

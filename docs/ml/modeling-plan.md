@@ -135,7 +135,7 @@ score  = score + 2 × spread × signal
 - **On a heavily clipped stream only the standouts rise**, because each window is compared with the VOD's most clipped one.
 - **Nothing is lowered.** A window nobody clipped keeps its score, so new moments still rank, and a VOD without clips ranks exactly as before.
 - **Views don't count.** Mixing in how often the clips were watched made the ranking worse than counting people.
-- **The scale is the scorer's own.** `spread` is the distance from the VOD's 90th-percentile window score to its highest one, so the same strength works for the model and for `chat_loudness`.
+- **The scale is the scorer's own.** `spread` is the distance from the VOD's 90th-percentile window score to its highest one. The same strength moves `chat_loudness` more than the model: one viewer's clip can put an ordinary moment in the rules' top 10, while a moment the model rates low stays out of its top 10 however many people clipped it.
 
 It doesn't run for YouTube videos (they have no viewer clips), for a scorer named with `--scorer` or `--model`, or in the evaluation baselines. The result saves what each window got as `window_scores.clip_points`, and "How it works" shows it.
 

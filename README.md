@@ -60,8 +60,9 @@ How many of a stream's 5 most-watched clips the app's top 10 found, on 30 stream
 | **The model now (36 streamers)** | **34%** | **26%** |
 
 The model beat the fallback on 6 of the 10 streamers and lost on 3. Ten streamers is a small
-test: the 95% range of its lead is −4 to +22 points. Counting viewers' own clips added about 7
-points more (95% range +3 to +11).
+test: the 95% range of its lead is −4 to +22 points. These numbers leave viewers' own clips out.
+Counting them helped most when the app had already seen the early clips (+14 to +16 points). For
+clips it hadn't seen, the gain was 3 points or less.
 [The full test](experiments/exp-012-better-ranking/README.md)
 
 ## What it looks like
