@@ -155,11 +155,11 @@ from autoclipper.ingest.youtube import (
 from autoclipper.labels.moments import merge_clips_into_moments
 from autoclipper.labels.windows import make_windows
 from autoclipper.models.ai_helper import (
-    MAX_HELPED,
     AiHelperConfig,
     MomentText,
     chat_lines,
     clean_transcript,
+    helped_count,
     run_ai_helper,
 )
 from autoclipper.models.app_model import AppModel, AppModelError, within_vod_scale
@@ -1006,9 +1006,10 @@ def analyze_vod(
     ai_info: AiHelperInfo | None = None
     if ai_helper is not None and candidates:
         helper = ai_helper
+        helped = candidates[: helped_count(resolved_clip_count)]
         try:
             texts = _moment_texts(
-                candidates,
+                helped,
                 chat_messages,
                 data_dir=data_dir,
                 video_id=video_id,
@@ -1018,7 +1019,7 @@ def analyze_vod(
             )
         except Exception as exc:  # optional: the helper never fails the analysis
             log.warning("AI helper: no chat text for it (%s)", type(exc).__name__)
-            texts = [MomentText() for _ in candidates[:MAX_HELPED]]
+            texts = [MomentText() for _ in helped]
         ranked = candidates
         outcome = _timed(
             "ai_helper",
@@ -1160,13 +1161,12 @@ def _moment_texts(
     speech_model: str,
     names: Sequence[str] = (),
 ) -> list[MomentText]:
-    """The AI helper's text for the top candidates: chat lines and any cached transcript.
+    """The AI helper's text for `candidates`: chat lines and any cached transcript.
 
     Transcripts come only from the transcript cache (speech features or caption export may
     have filled it); nothing is transcribed for the helper. Any cache problem means no
     transcript, never a failed analysis.
     """
-    top = candidates[:MAX_HELPED]
     cache: TranscriptCache | None = None
     if audio_wav is not None:
         try:
@@ -1176,7 +1176,7 @@ def _moment_texts(
         except Exception as exc:  # the transcript is a bonus
             log.debug("AI helper: no transcript cache (%s)", type(exc).__name__)
     texts: list[MomentText] = []
-    for candidate in top:
+    for candidate in candidates:
         transcript: str | None = None
         if cache is not None:
             try:
