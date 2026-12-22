@@ -358,6 +358,35 @@ describe("SettingsView: loading", () => {
     expect(links[help].getAttribute("aria-current")).toBe("location");
   });
 
+  it("keeps the clicked group marked at the page's end until the user scrolls", async () => {
+    render(<SettingsView />);
+    await profileList();
+    await screen.findByTestId("twitch-keys-form");
+    const links = within(
+      screen.getByRole("navigation", { name: "On this page" }),
+    ).getAllByRole("link");
+    const marked = () =>
+      links.findIndex((l) => l.getAttribute("aria-current") === "location");
+    // The page's end is in view, where the last group is marked by position.
+    const page = document.documentElement;
+    Object.defineProperty(page, "scrollHeight", {
+      configurable: true,
+      value: window.innerHeight + 1,
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(page, "scrollHeight");
+    });
+    const beforeLast = links.length - 2;
+
+    fireEvent.click(links[beforeLast]);
+    fireEvent.scroll(window);
+    expect(marked()).toBe(beforeLast);
+
+    fireEvent.wheel(window);
+    fireEvent.scroll(window);
+    expect(marked()).toBe(links.length - 1);
+  });
+
   it("marks the group in view", () => {
     // Tops of Profiles, Output folder and Help, in px from the window's top.
     expect(groupInView([0, 900, 1400], false)).toBe(0);

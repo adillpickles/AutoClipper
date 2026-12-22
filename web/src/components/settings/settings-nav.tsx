@@ -5,7 +5,7 @@
 // reads as the page's menu rather than as part of the Profiles list. A link jumps to its section, and
 // the section in view is marked with the accent, so Help is one tap away however long the page is.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
 import { useEdgeFade } from "@/components/ui/edge-fade";
@@ -19,6 +19,9 @@ export interface SettingsGroup {
 
 /** How far below the window's top a group counts as reached (past the sticky top bar). */
 const REACHED_PX = 120;
+
+/** What a user scrolls with: the wheel, a finger, the scrollbar (a press) or the keys. */
+const USER_SCROLL = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
 
 /** The group in view: the last one whose top has passed `REACHED_PX`, or the last at the end. */
 export function groupInView(tops: readonly number[], atEnd: boolean): number {
@@ -45,9 +48,16 @@ export function SettingsNav({ groups }: { groups: readonly SettingsGroup[] }) {
   const headingId = useId();
   const [fadeRef, fadeStyle] = useEdgeFade<HTMLUListElement>();
   const [active, setActive] = useState(groups[0]?.id ?? "");
+  // A clicked section near the page's end can't reach the top, so by position the last one would
+  // be marked instead. The clicked one stays marked until the user scrolls themselves.
+  const clicked = useRef(false);
 
   useEffect(() => {
+    function release() {
+      clicked.current = false;
+    }
     function update() {
+      if (clicked.current) return;
       const tops = groups.map(
         (g) =>
           document.getElementById(g.id)?.getBoundingClientRect().top ??
@@ -60,11 +70,15 @@ export function SettingsNav({ groups }: { groups: readonly SettingsGroup[] }) {
       const i = groupInView(tops, atEnd);
       if (i >= 0) setActive(groups[i].id);
     }
+    for (const type of USER_SCROLL) {
+      window.addEventListener(type, release, { passive: true });
+    }
     window.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
     const frame = requestAnimationFrame(update);
     return () => {
       cancelAnimationFrame(frame);
+      for (const type of USER_SCROLL) window.removeEventListener(type, release);
       window.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
     };
@@ -97,6 +111,7 @@ export function SettingsNav({ groups }: { groups: readonly SettingsGroup[] }) {
                   const target = document.getElementById(g.id);
                   if (!target) return;
                   event.preventDefault();
+                  clicked.current = true;
                   setActive(g.id);
                   window.history.replaceState(null, "", `#${g.id}`);
                   target.scrollIntoView({

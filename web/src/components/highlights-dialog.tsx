@@ -1468,8 +1468,8 @@ function SequencePreview({
           Use the left and right arrow keys to change the order.
         </span>
       )}
-      {/* On a phone the lengths are left out, so the blocks are shorter and the ranks drop
-          their "#", which keeps ten of them ("10" included) inside the strip. More scroll. */}
+      {/* On a phone, and in a block too narrow for them (20 clips), the lengths and the "#" are
+          left out, so "10" is never cut off. More than fit scroll. */}
       <ol
         ref={listRef}
         aria-label="Play order"
@@ -1573,7 +1573,7 @@ function SequencePreview({
                   }
                 : undefined
             }
-            className={`flex min-w-7 basis-0 scroll-mx-10 flex-col justify-between overflow-hidden rounded-[0.4375rem] border border-accent/60 px-1.5 py-1 text-ink-primary max-sm:items-center max-sm:justify-center max-sm:px-0.5 ${
+            className={`@container min-w-7 basis-0 scroll-mx-10 overflow-hidden rounded-[0.4375rem] border border-accent/60 text-ink-primary ${
               index % 2 === 0 ? "bg-accent/30" : "bg-accent/20"
             } ${
               onMove
@@ -1581,13 +1581,15 @@ function SequencePreview({
                 : ""
             } ${heldIndex === index ? "border-ink-primary bg-accent/60" : ""}`}
           >
-            <span className="text-2xs leading-4 font-bold tabular-nums">
-              <span className="max-sm:hidden">#</span>
-              {item.rank}
-            </span>
-            <span className="truncate text-2xs leading-3 text-ink-secondary tabular-nums max-sm:hidden">
-              {formatTime(item.duration_s)}
-            </span>
+            <div className="flex h-full flex-col justify-between px-1.5 py-1 max-sm:items-center max-sm:justify-center max-sm:px-0.5 @max-[2.5rem]:items-center @max-[2.5rem]:justify-center @max-[2.5rem]:px-0.5">
+              <span className="text-2xs leading-4 font-bold tabular-nums">
+                <span className="max-sm:hidden @max-[2.5rem]:hidden">#</span>
+                {item.rank}
+              </span>
+              <span className="truncate text-2xs leading-3 text-ink-secondary tabular-nums max-sm:hidden @max-[2.5rem]:hidden">
+                {formatTime(item.duration_s)}
+              </span>
+            </div>
           </li>
         ))}
       </ol>
