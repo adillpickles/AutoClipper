@@ -87,6 +87,7 @@ from autoclipper.export.facecam_memory import (
     default_facecam_memory,
     same_place,
 )
+from autoclipper.export.reframe import CropMove
 from autoclipper.ffmpeg import (
     TIMELINE_OPTIONS,
     FFmpegError,
@@ -121,9 +122,10 @@ _PRUNE_EVERY: Final = 64
 # A temporary file this old was left by a writer that died; a newer one may still be written.
 _STALE_TEMPORARY_S: Final = 3600.0
 # The cache's own files, the only ones it ever deletes: an entry (`<key>.json`), the sighting
-# kept next to one (`<key>.pending.json`) and their temporary files while they're written.
-_CACHE_FILE = re.compile(r"[0-9a-f]{32}(\.pending)?\.json")
-_CACHE_TEMPORARY = re.compile(r"[0-9a-f]{32}(\.pending)?\.[0-9a-f]{32}\.tmp")
+# kept next to one (`<key>.pending.json`), a crop's moves (`<key>.follow.json`) and their
+# temporary files while they're written.
+_CACHE_FILE = re.compile(r"[0-9a-f]{32}(\.pending|\.follow)?\.json")
+_CACHE_TEMPORARY = re.compile(r"[0-9a-f]{32}(\.pending|\.follow)?\.[0-9a-f]{32}\.tmp")
 # The fewest and most frames sampled per clip, and the spacing between them in between.
 DEFAULT_SAMPLES: Final = 7
 MAX_SAMPLES: Final = 24
@@ -1585,6 +1587,7 @@ class FacecamCache:
         self.max_disk_entries = max_disk_entries
         self.prune_every = max(1, prune_every)
         self._memory: OrderedDict[str, FacecamDetection] = OrderedDict()
+        self._moves: OrderedDict[str, tuple[CropMove, ...] | None] = OrderedDict()
         self._lock = threading.Lock()
         # The folder last pruned and the writes to it since, so pruning runs now and then.
         self._pruned: Path | None = None
@@ -1644,6 +1647,44 @@ class FacecamCache:
         with self._lock:
             self._keep(key, detection)
         self._write(f"{key}.json", detection.to_json())
+
+    def moves(
+        self, key: str, find: Callable[[], tuple[CropMove, ...] | None]
+    ) -> tuple[CropMove, ...] | None:
+        """How a clip's crop follows the people in it (`autoclipper.export.speaker`), kept.
+
+        `find` works it out when it isn't known yet; its None (nothing to follow) is kept too,
+        what it raises isn't.
+        """
+        with self._lock:
+            if key in self._moves:
+                self._moves.move_to_end(key)
+                return self._moves[key]
+        name = f"{key}.follow.json"
+        found: tuple[CropMove, ...] | None = None
+        known = False
+        if self.directory is not None:
+            path = self.directory / name
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))["moves"]
+                found = None if raw is None else tuple(CropMove(*map(float, m)) for m in raw)
+                known = True
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                log.warning("ignoring an unreadable crop path %s: %s", path, exc)
+            else:
+                with contextlib.suppress(OSError):
+                    os.utime(path)  # used just now, as in `get`
+        if not known:
+            found = find()
+            listed = None if found is None else [[m.at_s, m.x, m.ease_s] for m in found]
+            self._write(name, {"moves": listed})
+        with self._lock:
+            self._moves[key] = found
+            while len(self._moves) > self.max_entries:
+                self._moves.popitem(last=False)
+        return found
 
     def keep_sighting(
         self, key: str, video_id: str | None, channel: str | None, observation: FacecamObservation
@@ -1772,6 +1813,11 @@ def _remove(path: Path) -> None:
 
 # Shared by every export in this process (the API server exports many clips of one VOD).
 _DEFAULT_CACHE = FacecamCache()
+
+
+def default_facecam_cache() -> FacecamCache:
+    """The process-wide cache."""
+    return _DEFAULT_CACHE
 
 
 def keep_detections_on_disk(directory: Path | None) -> None:

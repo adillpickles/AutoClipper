@@ -25,6 +25,8 @@ Layouts:
   `StackedLayout`): the facecam stacked over the gameplay while it's on screen, the streamer's
   camera when it fills the frame, the gameplay when there's no facecam. Each part is cut from
   the same decoded frames and the parts are joined in one encode (`TimedReframePlan`).
+- `FollowLayout`: one 9:16 crop that moves across the frame to keep the people of a talk video in
+  it (`autoclipper.export.speaker`), jumping on a camera cut and easing otherwise.
 - Focus (#301): `CenterCrop.focus` and `StackedLayout.gameplay_focus` move the 9:16 crop and the
   gameplay pane sideways to where the action (or the streamer) is, instead of the center.
 - `FitLayout` (``"fit"``, "Full frame" in the app, #260): the whole frame scaled to the 1080 px
@@ -374,7 +376,63 @@ class TimedLayout:
             expected = part.end_s
 
 
-type Layout = CenterCrop | FixedRegion | StackedLayout | FitLayout | ScreenShareLayout | TimedLayout
+@dataclass(frozen=True, slots=True)
+class CropMove:
+    """One move of a `FollowLayout`'s crop.
+
+    Attributes:
+        at_s: When the move starts, in seconds from the clip's start.
+        x: Where across the frame (0-1 of its width) the crop's middle goes.
+        ease_s: How long it takes to get there; 0 is at once, as on a camera cut.
+    """
+
+    at_s: float
+    x: float
+    ease_s: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class FollowLayout:
+    """The 9:16 crop of a talk video, following the people in it (`autoclipper.export.speaker`).
+
+    Attributes:
+        moves: Where the crop is, in time order: the first at 0 s, and each starting no earlier
+            than the one before ends. The crop stands still between them.
+        base: How the clip is framed without following (`autoclipper.export.framing`). It isn't
+            rendered: a finished clip is compared by it, so clips made before following existed
+            keep the framing they have.
+
+    Raises:
+        InvalidLayoutError: The moves aren't as above, or one leaves the frame.
+    """
+
+    name: ClassVar[str] = "follow"
+
+    moves: tuple[CropMove, ...]
+    base: CenterCrop | TimedLayout
+
+    def __post_init__(self) -> None:
+        free_s = 0.0
+        for index, move in enumerate(self.moves):
+            _check_focus(move.x, "a move's x")
+            if index == 0 and (move.at_s, move.ease_s) != (0.0, 0.0):
+                raise InvalidLayoutError(f"the first move must be at 0 s, at once, got {move!r}")
+            if not move.at_s >= free_s - 1e-3 or not 0 <= move.ease_s < math.inf:
+                raise InvalidLayoutError(f"moves must follow each other, got {self.moves!r}")
+            free_s = move.at_s + move.ease_s
+        if not self.moves:
+            raise InvalidLayoutError("a follow layout needs at least one move")
+
+
+type Layout = (
+    CenterCrop
+    | FixedRegion
+    | StackedLayout
+    | FitLayout
+    | ScreenShareLayout
+    | TimedLayout
+    | FollowLayout
+)
 
 
 def layout_fingerprint(layout: Layout) -> str:
@@ -758,7 +816,56 @@ class TimedReframePlan:
         return ";".join(graph)
 
 
-type AnyReframePlan = ReframePlan | StackedReframePlan | FitReframePlan | TimedReframePlan
+@dataclass(frozen=True, slots=True)
+class FollowReframePlan:
+    """Exact geometry of a crop that moves across the frame (`FollowLayout`).
+
+    Attributes:
+        crop: The crop at the clip's start, in source pixels; only its `x` changes.
+        moves: ``(at_s, x, ease_s)`` per move after that: when it starts, in seconds from the
+            clip's start, the crop's new left edge in source pixels, and how long it takes.
+    """
+
+    crop: PixelRect
+    moves: tuple[tuple[float, int, float], ...]
+    output_width: int = OUTPUT_WIDTH
+    output_height: int = OUTPUT_HEIGHT
+
+    def shifted(self, offset_s: float) -> "FollowReframePlan":
+        """The plan for a cut that starts `offset_s` seconds before the clip's start."""
+        if offset_s == 0:
+            return self
+        return replace(self, moves=tuple((at + offset_s, x, ease) for at, x, ease in self.moves))
+
+    def filters(self) -> tuple[str, ...]:
+        """The FFmpeg video filters for this plan, in order, ending with square pixels.
+
+        The left edge is a sum with one term per move, so a clip with many cuts doesn't nest the
+        expression past what FFmpeg reads. A move adds its distance times how far it has got:
+        0 before it, 1 after, and an ease in and out between.
+        """
+        c = self.crop
+        terms = [str(c.x)]
+        before = c.x
+        # A frame is shown from its own time on; half a millisecond absorbs the rounding of both.
+        for at_s, x, ease_s in self.moves:
+            if ease_s > 0:
+                got = f"clip((t-{at_s:.4f})/{ease_s:.4f},0,1)"
+                share = f"{got}*{got}*(3-2*{got})"
+            else:
+                share = f"gte(t,{at_s - 0.0005:.4f})"
+            terms.append(f"{x - before:+d}*{share}")
+            before = x
+        return (
+            f"crop=w={c.width}:h={c.height}:x='{''.join(terms)}':y={c.y}",
+            f"scale=w={self.output_width}:h={self.output_height}:flags=lanczos",
+            "setsar=1",
+        )
+
+
+type AnyReframePlan = (
+    ReframePlan | StackedReframePlan | FitReframePlan | TimedReframePlan | FollowReframePlan
+)
 
 
 @overload
@@ -784,6 +891,12 @@ def plan_reframe(
 
 
 @overload
+def plan_reframe(
+    layout: FollowLayout, source_width: int, source_height: int
+) -> FollowReframePlan: ...
+
+
+@overload
 def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyReframePlan: ...
 
 
@@ -797,8 +910,9 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
 
     Returns:
         `ReframePlan` for single-region layouts, `StackedReframePlan` for `StackedLayout` and
-        `ScreenShareLayout` (two panes stacked), `FitReframePlan` for `FitLayout`, or
-        `TimedReframePlan` for `TimedLayout` (one of the others per part).
+        `ScreenShareLayout` (two panes stacked), `FitReframePlan` for `FitLayout`,
+        `TimedReframePlan` for `TimedLayout` (one of the others per part), or
+        `FollowReframePlan` for `FollowLayout`.
 
     Raises:
         InvalidLayoutError: The source, or a crop it derives (including the center crop, the
@@ -816,6 +930,18 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
                 (part.start_s, part.end_s, _plan_part(part.layout, source_width, source_height))
                 for part in layout.parts
             )
+        )
+    if isinstance(layout, FollowLayout):
+        crops = [
+            plan_reframe(CenterCrop(focus=move.x), source_width, source_height).crop
+            for move in layout.moves
+        ]
+        return FollowReframePlan(
+            crops[0],
+            tuple(
+                (move.at_s, crop.x, move.ease_s)
+                for move, crop in zip(layout.moves[1:], crops[1:], strict=True)
+            ),
         )
     frame = PixelRect(0, 0, _even(source_width), _even(source_height))
     if isinstance(layout, FitLayout):

@@ -292,6 +292,9 @@ def test_yunet_boxes_are_rounded_clipped_and_small_boxes_dropped(
         ],
         dtype=np.float32,
     )
+    # A box, then the eyes, the nose and the mouth's corners, then how sure it is.
+    points = np.tile(np.array([0, 0, 0, 0, 0, 0, 15, 50, 35, 52], dtype=np.float32), (4, 1))
+    faces = np.hstack([faces[:, :4], points, faces[:, 4:]])
     created = _fake_yunet(monkeypatch, faces)
     model = tmp_path / YUNET_MODEL_FILENAME
     detector = YuNetFaceDetector(model)
@@ -299,9 +302,10 @@ def test_yunet_boxes_are_rounded_clipped_and_small_boxes_dropped(
     boxes = detector(np.full((360, 640), 90, dtype=np.uint8))
 
     assert boxes == [(10, 20, 30, 40), (0, 0, 15, 15)]
+    assert detector.marks(np.zeros((360, 640), dtype=np.uint8))[0].mouth == (25, 51)
     assert len(created) == 1
     # The thread's detector is reused, with its input size set for each frame.
-    assert created[0].sizes == [(320, 180), (640, 360)]
+    assert created[0].sizes == [(320, 180), (640, 360), (640, 360)]
     assert created[0].images[0].shape == (360, 640, 3)
 
     assert detector(np.full((360, 640, 3), 90, dtype=np.uint8)) == boxes

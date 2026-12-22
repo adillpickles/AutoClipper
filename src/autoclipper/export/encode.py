@@ -66,6 +66,7 @@ from autoclipper.export.reframe import (
     AnyReframePlan,
     CenterCrop,
     FitReframePlan,
+    FollowReframePlan,
     Layout,
     ReframePlan,
     StackedReframePlan,
@@ -351,7 +352,7 @@ def build_export_command(
             audio_map,
         )
     else:
-        assert isinstance(reframe, ReframePlan)
+        assert isinstance(reframe, ReframePlan | FollowReframePlan)
         filters = (*pre_filters, *reframe.filters(), *post_filters)
         video_args = (
             "-map",
@@ -552,8 +553,8 @@ def _export(
         request.interval, media_end_s, media_start_s=media_start_s, padding=request.padding
     )
     reframe = plan_reframe(request.layout, video.width, video.height)
-    if isinstance(reframe, TimedReframePlan):
-        # The parts are timed from the requested start; the filters run in the cut's time.
+    if isinstance(reframe, TimedReframePlan | FollowReframePlan):
+        # Parts and moves are timed from the requested start; the filters run in the cut's time.
         reframe = reframe.shifted(request.interval.start_s - cut.actual.start_s)
     extra_filters = (
         list(video_filters)
