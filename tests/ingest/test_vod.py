@@ -2387,3 +2387,104 @@ def test_a_curve_recheck_that_cannot_be_saved_keeps_the_saved_details(
     assert read_vod(data, YOUTUBE_ID) is not None
 
 
+# --- Asking YouTube again for a chat replay it didn't have ----------------------------------------
+
+LIVE_CHAT = (FIXTURES / "youtube_live_chat.jsonl").read_bytes()
+
+
+class LiveChat:
+    """YouTube's chat replay: `payload` once published, or no replay (None), or a failure."""
+
+    def __init__(self, payload: bytes | None = None, error: Exception | None = None) -> None:
+        self.payload = payload
+        self.error = error
+        self.calls = 0
+
+    def __call__(self, _video_id: str, raw_path: Path) -> bool:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        if self.payload is None:
+            return False
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_path.write_bytes(self.payload)
+        return True
+
+
+def youtube_chat_run(
+    data: Path,
+    live_chat: LiveChat,
+    *,
+    after: timedelta = timedelta(0),
+    live_status: str = "was_live",
+    salt: SecretStr | None = SALT,
+) -> StepResult:
+    """One ingest of the YouTube video `after` the first; its chat step."""
+    report = ingest_vod(
+        YOUTUBE_ID,
+        data_dir=data,
+        tools=IngestTools(
+            salt=salt,
+            clock=lambda: NOW + after,
+            downloader=FakeDownloader(None, RuntimeError("offline")),
+            youtube_info=lambda _: youtube_info(live_status=live_status),
+            youtube_live_chat=live_chat,
+        ),
+    )
+    return chat_step(report)
+
+
+def test_a_chat_youtube_publishes_later_is_found_after_an_hour(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    assert youtube_chat_run(data, LiveChat()).outcome == "unavailable"
+
+    published = LiveChat(LIVE_CHAT)
+    # The answer is still fresh: YouTube isn't asked again.
+    assert youtube_chat_run(data, published, after=timedelta(minutes=59)).outcome == "skipped"
+    assert published.calls == 0
+    assert youtube_chat_run(data, published, after=timedelta(hours=1)).outcome == "ok"
+    assert pl.read_parquet(chat_path(data, YOUTUBE_ID)).height == 5
+    # Found: it is never asked for again.
+    assert youtube_chat_run(data, published, after=timedelta(days=9)).outcome == "skipped"
+    assert published.calls == 1
+
+
+@pytest.mark.parametrize("salt", [SALT, None], ids=["with-salt", "without-salt"])
+def test_still_no_chat_is_believed_for_another_hour(tmp_path: Path, salt: SecretStr | None) -> None:
+    data = tmp_path / "data"
+    none = LiveChat()
+    youtube_chat_run(data, none, salt=salt)
+    youtube_chat_run(data, none, after=timedelta(hours=2), salt=salt)
+    assert none.calls == 2
+
+    step = youtube_chat_run(data, none, after=timedelta(hours=2, minutes=59), salt=salt)
+
+    assert step.outcome == "skipped"
+    assert none.calls == 2
+
+
+@pytest.mark.parametrize("salt", [SALT, None], ids=["with-salt", "without-salt"])
+def test_asking_again_without_an_answer_keeps_the_no_chat_answer(
+    tmp_path: Path, salt: SecretStr | None
+) -> None:
+    data = tmp_path / "data"
+    youtube_chat_run(data, LiveChat(), salt=salt)
+    before = read_catalog(data)[("chat", YOUTUBE_ID)]
+    offline = LiveChat(error=RuntimeError("network failed"))
+
+    step = youtube_chat_run(data, offline, after=timedelta(hours=2), salt=salt)
+
+    assert offline.calls == 1
+    assert step.outcome == "skipped"
+    assert read_catalog(data)[("chat", YOUTUBE_ID)] == before  # so the next run asks again
+
+
+def test_a_video_that_was_never_live_is_not_asked_about_again(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    none = LiveChat()
+    youtube_chat_run(data, none, live_status="not_live")
+
+    step = youtube_chat_run(data, none, after=timedelta(days=3), live_status="not_live")
+
+    assert step.outcome == "skipped"
+    assert none.calls == 1

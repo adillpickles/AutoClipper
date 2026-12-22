@@ -484,6 +484,15 @@ def read_youtube_heatmap(data_dir: Path, video_id: str) -> tuple[HeatmapPoint, .
     )
 
 
+def read_youtube_live_status(data_dir: Path, video_id: str) -> str | None:
+    """The saved ``live_status`` of a YouTube video, or None (not known, or unreadable)."""
+    try:
+        data: object = json.loads(youtube_meta_path(data_dir, video_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _text(data.get("live_status")) if isinstance(data, dict) else None
+
+
 def curve_recheck_due(data_dir: Path, video_id: str, now: datetime) -> bool:
     """Whether to ask YouTube again for a video saved without a "Most replayed" curve.
 
@@ -808,6 +817,7 @@ __all__ = [
     "heatmap_window_scores",
     "parse_heatmap",
     "read_youtube_heatmap",
+    "read_youtube_live_status",
     "replay_peak",
     "to_broadcaster",
     "to_vod",

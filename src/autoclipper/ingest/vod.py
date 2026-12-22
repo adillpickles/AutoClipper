@@ -108,6 +108,7 @@ from autoclipper.ingest.youtube import (
 )
 from autoclipper.ingest.youtube_chat import (
     LiveChatFetcher,
+    chat_recheck_due,
     download_youtube_live_chat,
     probe_youtube_live_chat,
     remove_youtube_live_chat_files,
@@ -465,6 +466,19 @@ def ingest_vod(
         if saved is not None and saved.partly_missing:
             _log_partly_missing(video_id, saved, "saved by an older stage; downloading it again")
             redo_from, chat_entry = saved, None
+    # YouTube had no chat replay for this video a while ago; it may have one by now. The saved
+    # answer stands unless YouTube gives a new one.
+    no_chat_before: CatalogEntry | None = None
+    if (
+        youtube
+        and chat_entry is not None
+        and chat_entry.status == "unavailable"
+        and not vod_gone
+        and chat_recheck_due(
+            data_dir, video_id, answered_at=chat_entry.created_at, now=tools.clock()
+        )
+    ):
+        no_chat_before, chat_entry = chat_entry, None
     tool = (
         _ytdlp_tool() if youtube else f"{chat_module.TOOL_NAME}@{chat_module.PINNED_TOOL_VERSION}"
     )
@@ -482,7 +496,11 @@ def ingest_vod(
                 video_id, raw_live_chat, fetcher=tools.youtube_live_chat
             )
         except Exception as exc:  # recorded, not fatal
-            finish("chat", "failed", tool, _describe(exc))
+            if no_chat_before is not None:
+                log.warning("youtube chat recheck failed video_id=%s error=%s", video_id, exc)
+                skip("chat", no_chat_before)
+            else:
+                finish("chat", "failed", tool, _describe(exc))
         else:
             if has_replay:
                 finish("chat", "failed", tool, tools.missing_salt)
@@ -520,6 +538,7 @@ def ingest_vod(
                 )
             return download_twitch()
 
+        replay: chat_module.ChatReplay | None = None
         try:
             replay = download()
             if replay is None:
@@ -563,7 +582,14 @@ def ingest_vod(
             # A precondition failure, not a missing input: fail the run before downloading.
             raise
         except Exception as exc:  # recorded, not fatal
-            if redo_from is None:
+            if (
+                no_chat_before is not None
+                and replay is None
+                and not isinstance(exc, chat_module.ChatDownloadError)  # a replay it can't read
+            ):
+                log.warning("youtube chat recheck failed video_id=%s error=%s", video_id, exc)
+                skip("chat", no_chat_before)
+            elif redo_from is None:
                 finish("chat", "failed", tool, _describe(exc))
             else:  # the saved replay is still the best chat there is; never redo it again
                 why = (
