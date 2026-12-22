@@ -116,7 +116,12 @@ def server() -> Iterator[Server]:
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Httpd(ThreadingHTTPServer):
+        # All segments are asked for at once. Python's 5 waiting connections are too few on macOS,
+        # which resets the rest, where Linux tries them again by itself.
+        request_queue_size = 64
+
+    httpd = Httpd(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     state.url = f"http://127.0.0.1:{httpd.server_port}/master.m3u8"
