@@ -25,6 +25,7 @@ client secret, the Client ID or the token, nor the values of fields that failed 
 import logging
 import math
 import re
+import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -406,7 +407,8 @@ class HelixClient:
     """A Twitch Helix client using an app access token.
 
     Create one per run and close it (or use it as a context manager). Credentials come from
-    ``get_settings().require_twitch_credentials()`` in the entry point.
+    ``get_settings().require_twitch_credentials()`` in the entry point. Several threads can use
+    one client at once.
 
     Args:
         credentials: The app's Client ID and secret.
@@ -435,6 +437,7 @@ class HelixClient:
         self._sleep = sleep
         self._policy = RetryPolicy() if retry_policy is None else retry_policy
         self._token: _AppToken | None = None
+        self._token_lock = threading.Lock()  # so threads share one token request
         self.rate_limit: RateLimit | None = None
         """The ``Ratelimit-*`` headers of the latest Helix response, if it had them."""
 
@@ -669,9 +672,11 @@ class HelixClient:
         token_refetched = False
         while True:
             headers: dict[str, str] = {}
+            token: _AppToken | None = None
             if authorized:
                 self._wait_if_bucket_empty(endpoint)
-                headers = self._auth_headers()
+                token = self._app_token()
+                headers = self._auth_headers(token)
             try:
                 response = self._http.request(
                     method, url, params=params, data=data, headers=headers
@@ -704,7 +709,9 @@ class HelixClient:
                         status_code=status,
                     )
                 token_refetched = True
-                self._token = None
+                with self._token_lock:
+                    if self._token is token:  # else another thread already replaced it
+                        self._token = None
                 log.info("twitch token rejected endpoint=%s status=401 action=refetch", endpoint)
                 continue
             if status == 429:
@@ -782,13 +789,16 @@ class HelixClient:
             self._sleep(wait_s)
         self.rate_limit = None
 
-    def _auth_headers(self) -> dict[str, str]:
-        now = self._now()
-        if self._token is None or now >= self._token.refresh_at:
-            self._token = self._fetch_token()
+    def _app_token(self) -> _AppToken:
+        with self._token_lock:
+            if self._token is None or self._now() >= self._token.refresh_at:
+                self._token = self._fetch_token()
+            return self._token
+
+    def _auth_headers(self, token: _AppToken) -> dict[str, str]:
         return {
             "Client-Id": self._credentials.client_id.get_secret_value(),
-            "Authorization": f"Bearer {self._token.value.get_secret_value()}",
+            "Authorization": f"Bearer {token.value.get_secret_value()}",
         }
 
     def _fetch_token(self) -> _AppToken:
@@ -838,8 +848,9 @@ class HelixClient:
         if not isinstance(message, str) or not message:
             return "no error message"
         secrets = [self._credentials.client_id, self._credentials.client_secret]
-        if self._token is not None:
-            secrets.append(self._token.value)
+        token = self._token  # read once: another thread may clear it
+        if token is not None:
+            secrets.append(token.value)
         for secret in secrets:
             if value := secret.get_secret_value():
                 message = message.replace(value, "[redacted]")

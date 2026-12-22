@@ -146,13 +146,25 @@ namespace AutoClipper.Launcher
         public readonly string Stage;
         public readonly string LogPath;
         public readonly bool PortConflict;
+        public readonly bool TimedOut;
 
-        public ServerStartException(string stage, string message, string logPath, bool portConflict)
+        public ServerStartException(
+            string stage, string message, string logPath, bool portConflict, bool timedOut = false)
             : base(message)
         {
             Stage = stage;
             LogPath = logPath;
             PortConflict = portConflict;
+            TimedOut = timedOut;
+        }
+
+        /// <summary>
+        /// Whether the backend stopped (or couldn't be run) in a way a broken Python environment
+        /// explains, so the components are worth checking. A slow PC or a taken port isn't one.
+        /// </summary>
+        public bool MayBeBrokenComponents
+        {
+            get { return Stage == "backend" && !PortConflict && !TimedOut; }
         }
     }
 
@@ -435,12 +447,12 @@ namespace AutoClipper.Launcher
             }
         }
 
-        public static bool IsPortAvailable(int port)
+        /// <summary>
+        /// Whether a program listens on <paramref name="port"/>, from Windows' own list, so nothing
+        /// connects. Null when that list can't be read.
+        /// </summary>
+        public static bool? IsPortListening(int port)
         {
-            if (port < 1 || port > 65535)
-            {
-                return false;
-            }
             try
             {
                 IPEndPoint[] active = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
@@ -448,13 +460,27 @@ namespace AutoClipper.Launcher
                 {
                     if (active[i].Port == port)
                     {
-                        return false;
+                        return true;
                     }
                 }
+                return false;
             }
             catch
             {
-                // Fall back to direct bind probe if IPGlobalProperties is restricted.
+                return null;
+            }
+        }
+
+        public static bool IsPortAvailable(int port)
+        {
+            if (port < 1 || port > 65535)
+            {
+                return false;
+            }
+            // When the list can't be read, the direct bind probe below decides alone.
+            if (IsPortListening(port) == true)
+            {
+                return false;
             }
 
             TcpListener listener = null;

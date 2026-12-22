@@ -21,13 +21,17 @@ rows to disk is the ingest command's job (#34).
 import itertools
 import logging
 import math
+import threading
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Final
 
 from pydantic import SecretStr
 
+from autoclipper.background import in_background, wait_for_all
 from autoclipper.ingest.twitch_api import HelixClient, ResponseRecord, Vod
 from autoclipper.privacy import pseudonymize
 
@@ -48,6 +52,10 @@ SATURATION_RESULTS: Final = 900
 DEFAULT_RANGE: Final = timedelta(hours=6)
 MIN_RANGE: Final = timedelta(minutes=1)
 SPLIT_PARTS: Final = 4
+
+# How many ranges are listed at once. A stream from a month ago takes over a hundred ranges, and
+# Twitch answers each in a few tenths of a second.
+RANGES_AT_ONCE: Final = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,45 +276,63 @@ def fetch_channel_clips(
     found: dict[str, dict[str, Clip]] = {video_id: {} for video_id in wanted}
     duplicates = dict.fromkeys(wanted, 0)
     listed: set[str] = set()  # every distinct clip ID of the channel seen
-    while pending:
-        current = pending.pop()
-        queried.append(current)
-        records = _list_clips(client, broadcaster_id, current)
-        if len(records) >= SATURATION_RESULTS:
-            parts = min(SPLIT_PARTS, int(current.length / min_range))
-            if parts >= 2:
-                # The clips already listed are kept (they are real); the shorter ranges then
-                # find the ones past the limit, and their repeats are dropped as duplicates.
-                pending.extend(reversed(current.split(parts)))
-                split.append(current)
-                how = "splitting"
-            else:
-                saturated.append(current)
-                how = "still saturated at the minimum length"
-            log.info(
-                "clip range at the result limit, %s broadcaster_id=%s started_at=%s ended_at=%s "
-                "n=%d",
-                how,
-                broadcaster_id,
-                _rfc3339(current.started_at),
-                _rfc3339(current.ended_at),
-                len(records),
-            )
-        for record, fetched_at in records:
-            owner = record.raw.get("broadcaster_id")
-            if isinstance(owner, str) and owner != broadcaster_id:
-                raise record.invalid("broadcaster_id", "is not the broadcaster queried")
-            video_id = record.require_str("video_id")
-            if video_id not in wanted:
-                # Another VOD's clip: only counted, so its fields can't fail the fetch.
-                listed.add(str(record.raw.get("id")))
-                continue
-            clip_id = record.require_str("id", allow_empty=False)
-            listed.add(clip_id)
-            if clip_id in found[video_id]:
-                duplicates[video_id] += 1
-            else:
-                found[video_id][clip_id] = _parse_clip(record, fetched_at, salt)
+    asked: dict[TimeRange, Future[list[tuple[ResponseRecord, datetime]]]] = {}
+    slots = threading.BoundedSemaphore(RANGES_AT_ONCE)
+    over = threading.Event()
+
+    def ask(span: TimeRange) -> list[tuple[ResponseRecord, datetime]]:
+        with slots:
+            return [] if over.is_set() else _list_clips(client, broadcaster_id, span)
+
+    try:
+        while pending:
+            # The next few ranges are asked for at once, but read in order, so the result is the
+            # same as asking one by one.
+            for span in reversed(pending[-RANGES_AT_ONCE:]):
+                if span not in asked:
+                    asked[span] = in_background(partial(ask, span), name="viewer-clips")
+            current = pending.pop()
+            queried.append(current)
+            answer = asked.pop(current)
+            wait_for_all(answer)
+            records = answer.result()
+            if len(records) >= SATURATION_RESULTS:
+                parts = min(SPLIT_PARTS, int(current.length / min_range))
+                if parts >= 2:
+                    # The clips already listed are kept (they are real); the shorter ranges then
+                    # find the ones past the limit, and their repeats are dropped as duplicates.
+                    pending.extend(reversed(current.split(parts)))
+                    split.append(current)
+                    how = "splitting"
+                else:
+                    saturated.append(current)
+                    how = "still saturated at the minimum length"
+                log.info(
+                    "clip range at the result limit, %s broadcaster_id=%s started_at=%s "
+                    "ended_at=%s n=%d",
+                    how,
+                    broadcaster_id,
+                    _rfc3339(current.started_at),
+                    _rfc3339(current.ended_at),
+                    len(records),
+                )
+            for record, fetched_at in records:
+                owner = record.raw.get("broadcaster_id")
+                if isinstance(owner, str) and owner != broadcaster_id:
+                    raise record.invalid("broadcaster_id", "is not the broadcaster queried")
+                video_id = record.require_str("video_id")
+                if video_id not in wanted:
+                    # Another VOD's clip: only counted, so its fields can't fail the fetch.
+                    listed.add(str(record.raw.get("id")))
+                    continue
+                clip_id = record.require_str("id", allow_empty=False)
+                listed.add(clip_id)
+                if clip_id in found[video_id]:
+                    duplicates[video_id] += 1
+                else:
+                    found[video_id][clip_id] = _parse_clip(record, fetched_at, salt)
+    finally:
+        over.set()
 
     result: dict[str, VodClips] = {}
     for vod in vods:

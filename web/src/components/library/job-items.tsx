@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import { JobCover } from "@/components/library/job-cover";
 import { Avatar } from "@/components/ui/avatar";
@@ -48,7 +48,7 @@ export interface JobActions {
 /** Select mode's checkbox for one job: on for jobs that can be deleted, dimmed for the rest. */
 export interface JobSelection {
   checked: boolean;
-  onChange: (checked: boolean) => void;
+  onChange: (job: JobSummary, checked: boolean) => void;
 }
 
 /** The DOM id of a job's tile or row, for `?highlight=` scrolling. */
@@ -255,7 +255,7 @@ function SelectLayer({
           type="checkbox"
           aria-label={`Select ${title}`}
           checked={selection.checked}
-          onChange={(event) => selection.onChange(event.target.checked)}
+          onChange={(event) => selection.onChange(job, event.target.checked)}
           className="size-4 cursor-pointer accent-[var(--accent)] focus-visible:outline-none"
         />
       </span>
@@ -335,8 +335,10 @@ function DoneMark() {
  * (a link to its page) with the date, or a failed job's reason. The whole tile opens the job's
  * page: its results, or its progress while it runs. In select mode the whole tile toggles its
  * checkbox instead.
+ *
+ * Memoized, like `JobRow`: a progress poll redraws only the jobs it changed, not a whole library.
  */
-export function JobTile({
+export const JobTile = memo(function JobTile({
   job,
   actions,
   highlighted,
@@ -438,7 +440,7 @@ export function JobTile({
       )}
     </li>
   );
-}
+});
 
 /** A row's status: a dot and a short label ("56% · ~4 min left", "Queued · 2nd"). */
 function rowStatus(job: JobSummary): { status: Status; label: string } {
@@ -486,7 +488,7 @@ function outputLabel(job: JobSummary): string | null {
  * job's reason), then date, length, status and clips in columns that come in as the screen
  * widens. The whole row opens the job's page; in select mode it toggles its checkbox.
  */
-export function JobRow({
+export const JobRow = memo(function JobRow({
   job,
   actions,
   highlighted,
@@ -595,4 +597,4 @@ export function JobRow({
       )}
     </li>
   );
-}
+});

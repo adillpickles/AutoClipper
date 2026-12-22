@@ -187,6 +187,7 @@ namespace AutoClipper.Launcher
         private static NativeMethods.ChildProcessJob _activeServerJob = null;
         private static BrowserSession _browser = null;
         private static WindowHost _windowHost = null;
+        private static string _windowFolderProblem = null;
         private static Form _appWindow = null;
         private static SetupForm _setupForm = null;
         private static FallbackControlForm _fallbackForm = null;
@@ -513,33 +514,9 @@ namespace AutoClipper.Launcher
                             LauncherLogic.EnsureUserEnvFile(envFile, LauncherLogic.DesktopEnvTemplate);
 
                             string setupLogPath = Path.Combine(logsDir, "setup.log");
-                            if (!needsSetup)
+                            if (!needsSetup && stamp != null && stamp.Extras == LauncherLogic.ExtrasNone)
                             {
-                                _step = "checking the components";
-                                setProgress(20, "Checking AutoClipper...", null);
-                                bool works;
-                                using (StreamWriter setupLog = OpenLogWriter(setupLogPath, true))
-                                {
-                                    works = CheckPython(installDir, appDir, setupJob, setupLog, SetupLogic.QuickCheckImports) == null;
-                                }
-                                if (!works)
-                                {
-                                    ThrowIfCancelled();
-                                    // The same rule as a planned setup: repairing deletes folders.
-                                    string folderDetail;
-                                    string folderProblem = LauncherLogic.CheckInstallFolder(installDir, out folderDetail);
-                                    if (folderProblem != null)
-                                    {
-                                        throw new SetupException("Repair refused: " + folderDetail + ". Nothing was changed.", folderProblem);
-                                    }
-                                    Log("The Python environment failed its check; repairing it.");
-                                    needsSetup = true;
-                                    setProgress(8, "Repairing AutoClipper's components...", "Repairing AutoClipper...");
-                                }
-                                else if (stamp != null && stamp.Extras == LauncherLogic.ExtrasNone)
-                                {
-                                    Log("Captions aren't installed (setup finished without them). Use Modify in Windows' Installed apps to try again.");
-                                }
+                                Log("Captions aren't installed (setup finished without them). Use Modify in Windows' Installed apps to try again.");
                             }
 
                             if (needsSetup)
@@ -553,18 +530,73 @@ namespace AutoClipper.Launcher
                             activeStage = "ports";
                             _step = "starting AutoClipper";
                             relevantLog = _launcherLogPath;
-                            StartServers(
-                                installDir,
-                                appDir,
-                                dataDir,
-                                logsDir,
-                                LauncherLogic.DesktopHandoffPath(defaultLocalAppData, instanceKey),
-                                options,
-                                setProgress,
-                                needsSetup,
-                                out serverJob,
-                                out backend,
-                                out web);
+                            ManualResetEvent windowChosen = null;
+                            if (!options.NoBrowser)
+                            {
+                                windowChosen = PrepareAppWindow(installDir, dataDir, profileDir);
+                            }
+                            Action startServers = delegate
+                            {
+                                StartServers(
+                                    installDir,
+                                    appDir,
+                                    dataDir,
+                                    logsDir,
+                                    LauncherLogic.DesktopHandoffPath(defaultLocalAppData, instanceKey),
+                                    options,
+                                    setProgress,
+                                    needsSetup,
+                                    out serverJob,
+                                    out backend,
+                                    out web);
+                            };
+                            try
+                            {
+                                startServers();
+                            }
+                            catch (ServerStartException ex)
+                            {
+                                if (needsSetup || !ex.MayBeBrokenComponents)
+                                {
+                                    throw;
+                                }
+                                ThrowIfCancelled();
+                                // Checking the components takes as long as a good part of the start, and
+                                // a backend that starts has already loaded them: only one that stops
+                                // gets them checked, and repaired when they are broken.
+                                Log("The backend didn't start (" + SetupLogic.DescribeError(ex) + "); checking the components.");
+                                activeStage = "startup";
+                                _step = "checking the components";
+                                setProgress(20, "Checking AutoClipper...", null);
+                                bool works;
+                                using (StreamWriter setupLog = OpenLogWriter(setupLogPath, true))
+                                {
+                                    works = CheckPython(installDir, appDir, setupJob, setupLog, SetupLogic.QuickCheckImports) == null;
+                                }
+                                ThrowIfCancelled();
+                                if (!works)
+                                {
+                                    // The same rule as a planned setup: repairing deletes folders.
+                                    string folderDetail;
+                                    string folderProblem = LauncherLogic.CheckInstallFolder(installDir, out folderDetail);
+                                    if (folderProblem != null)
+                                    {
+                                        throw new SetupException("Repair refused: " + folderDetail + ". Nothing was changed.", folderProblem);
+                                    }
+                                    Log("The Python environment failed its check; repairing it.");
+                                    needsSetup = true;
+                                    setProgress(8, "Repairing AutoClipper's components...", "Repairing AutoClipper...");
+                                    activeStage = "setup";
+                                    relevantLog = setupLogPath;
+                                    RunSetup(installDir, appDir, setupLogPath, setupJob, setProgress, askYesNo);
+                                    ThrowIfCancelled();
+                                }
+                                // Repaired, or a file something else held for a moment: start once more.
+                                activeStage = "ports";
+                                _step = "starting AutoClipper";
+                                relevantLog = _launcherLogPath;
+                                startServers();
+                            }
                             ThrowIfCancelled();
 
                             activeStage = "browser";
@@ -572,7 +604,7 @@ namespace AutoClipper.Launcher
                             setProgress(99, "Opening AutoClipper...", null);
                             if (!options.NoBrowser)
                             {
-                                _windowHost = ChooseAppWindow(installDir);
+                                windowChosen.WaitOne();
                                 if (_windowHost == null)
                                 {
                                     OpenBrowserWindow(options, profileDir, browserStatePath);
@@ -694,6 +726,11 @@ namespace AutoClipper.Launcher
 
                 if (!startupSucceeded || userCancelled)
                 {
+                    if (_windowHost != null)
+                    {
+                        _windowHost.StopEarly();
+                        _windowHost = null;
+                    }
                     ShutdownAll(setupJob, serverJob, backend, web, profileDir, browserStatePath);
                     return userCancelled ? 0 : 1;
                 }
@@ -716,7 +753,7 @@ namespace AutoClipper.Launcher
                         if (_windowHost != null)
                         {
                             string failure;
-                            exitCode = RunAppWindow(_windowHost, dataDir, profileDir, backend, web, appIcon, out failure);
+                            exitCode = RunAppWindow(_windowHost, dataDir, backend, web, appIcon, out failure);
                             _windowHost = null;
                             shown = failure == null;
                             if (!shown)
@@ -821,19 +858,61 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Show AutoClipper's own window until it is closed. Returns the exit code; when WebView2
-        /// couldn't show the app, <paramref name="failure"/> says why and nothing else happened.
+        /// Get the app window ready while the servers start: choose it, prepare its profile folder
+        /// and start WebView2, on a thread of its own. The returned event is set once
+        /// <see cref="_windowHost"/> and <see cref="_windowFolderProblem"/> are known.
         /// </summary>
-        private static int RunAppWindow(
-            WindowHost host,
-            string dataDir,
-            string browserProfileDir,
-            ServerHandle backend,
-            ServerHandle web,
-            Icon appIcon,
-            out string failure)
+        private static ManualResetEvent PrepareAppWindow(string installDir, string dataDir, string browserProfileDir)
         {
-            string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
+            ManualResetEvent chosen = new ManualResetEvent(false);
+            _windowHost = null;
+            _windowFolderProblem = null;
+            Thread thread = new Thread(delegate()
+            {
+                WindowHost host = null;
+                string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
+                try
+                {
+                    host = ChooseAppWindow(installDir);
+                    if (host != null)
+                    {
+                        _windowFolderProblem = PrepareWindowFolder(windowDir, browserProfileDir);
+                    }
+                    _windowHost = host;
+                }
+                catch (Exception ex)
+                {
+                    Log("Couldn't prepare AutoClipper's window: " + ex);
+                }
+                finally
+                {
+                    chosen.Set();
+                }
+                if (_windowHost == null || _windowFolderProblem != null)
+                {
+                    return;
+                }
+                // The window is per-monitor DPI aware, and WebView2 only shares its browser process
+                // between views with the same awareness.
+                NativeMethods.TryEnterPerMonitorV2();
+                try
+                {
+                    host.RunEarly(windowDir, Log);
+                }
+                catch (Exception ex)
+                {
+                    Log("WebView2 didn't start early: " + ex.GetType().Name + ": " + ex.Message);
+                }
+            });
+            thread.IsBackground = true;
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            return chosen;
+        }
+
+        /// <summary>The window's profile folder, private and filled in; what went wrong, or null.</summary>
+        private static string PrepareWindowFolder(string windowDir, string browserProfileDir)
+        {
             try
             {
                 // Its WebView2 profile holds the session cookie: current user only, like edge-profile.
@@ -841,8 +920,7 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
-                failure = "its profile folder couldn't be made private: " + ex.GetType().Name + ": " + ex.Message;
-                return 0;
+                return "its profile folder couldn't be made private: " + ex.GetType().Name + ": " + ex.Message;
             }
             try
             {
@@ -854,6 +932,27 @@ namespace AutoClipper.Launcher
             catch (Exception ex)
             {
                 Log("Couldn't copy the browser window's saved page data: " + ex.Message);
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Show AutoClipper's own window until it is closed. Returns the exit code; when WebView2
+        /// couldn't show the app, <paramref name="failure"/> says why and nothing else happened.
+        /// </summary>
+        private static int RunAppWindow(
+            WindowHost host,
+            string dataDir,
+            ServerHandle backend,
+            ServerHandle web,
+            Icon appIcon,
+            out string failure)
+        {
+            string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
+            if (_windowFolderProblem != null)
+            {
+                failure = _windowFolderProblem;
+                return 0;
             }
             string initFailure = null;
             Form window = null;
@@ -880,6 +979,7 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
+                host.StopEarly();
                 NativeMethods.RestoreThreadDpiAwareness(previousDpi);
                 failure = "the window didn't open: " + ex.GetType().Name + ": " + ex.Message;
                 return 0;
@@ -1661,6 +1761,8 @@ namespace AutoClipper.Launcher
             DateTime deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
             bool apiReady = false;
             bool webReady = false;
+            int apiPort = new Uri(apiOrigin).Port;
+            int webPort = new Uri(webUrl).Port;
 
             while (DateTime.UtcNow < deadline)
             {
@@ -1668,7 +1770,9 @@ namespace AutoClipper.Launcher
                 CheckServerRunning(backend, "The backend server");
                 CheckServerRunning(web, "The web server");
 
-                if (!apiReady)
+                // Ask a server only once it listens: Windows takes 2 seconds to refuse a connection
+                // to a closed port, and the app would wait those out after the server was up.
+                if (!apiReady && LauncherLogic.IsPortListening(apiPort) != false)
                 {
                     ProbeResult api = ProbeBackend(apiOrigin + "/api/v1/health", instanceId, session);
                     if (api == ProbeResult.SomeoneElse)
@@ -1681,23 +1785,27 @@ namespace AutoClipper.Launcher
                         setProgress(Math.Max(basePercent + 2, 96), "Almost ready...", null);
                     }
                 }
-                if (!webReady)
+                if (!webReady && LauncherLogic.IsPortListening(webPort) != false)
                 {
                     ProbeResult page = ProbeWeb(webUrl + "/runtime-config.js", instanceId);
                     if (page == ProbeResult.SomeoneElse)
                     {
                         throw new ServerStartException("web", "Another program answered on the web server's port.", web.LogPath, true);
                     }
-                    webReady = page == ProbeResult.Ours;
+                    if (page == ProbeResult.Ours)
+                    {
+                        webReady = true;
+                        // Load the first page once so the window opens on a warm server. The web
+                        // server is up first, so this happens while the backend still starts.
+                        int ignored;
+                        ProbeBody(webUrl + "/", 15000, out ignored);
+                    }
                 }
                 if (apiReady && webReady)
                 {
-                    // Load the first page once so the window opens on a warm server.
-                    int ignored;
-                    ProbeBody(webUrl + "/", 15000, out ignored);
                     return;
                 }
-                Thread.Sleep(250);
+                Thread.Sleep(25);
             }
             ServerHandle late = apiReady ? web : backend;
             throw new ServerStartException(
@@ -1705,7 +1813,8 @@ namespace AutoClipper.Launcher
                 (late == backend ? "The backend server" : "The web server") + " did not respond within "
                     + timeoutSeconds + " seconds.\n" + late.TailText(),
                 late.LogPath,
-                false);
+                false,
+                true);
         }
 
         private static void CheckServerRunning(ServerHandle server, string label)

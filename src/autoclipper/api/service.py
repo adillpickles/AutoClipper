@@ -162,7 +162,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
-from autoclipper.fsutil import replace_with_retry
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.catalog import read_catalog
 from autoclipper.ingest.chat import (
     PINNED_TOOL_VERSION as TWITCHDOWNLOADER_VERSION,
@@ -298,15 +298,23 @@ _RENDER_STOP: Final = (-1, -1, None)
 """Put on the render queue by `close()`, once per worker; sorts before any work."""
 # How long `close()` waits, in all, for the workers to finish the work in hand.
 _CLOSE_TIMEOUT_S: Final = 5.0
+# The background read of saved results starts once the app's first page has had its answers, and
+# pauses between two files, so requests come first.
+_READ_AHEAD_DELAY_S: Final = 3.0
+_READ_AHEAD_PAUSE_S: Final = 0.01
+# Fetching footage ahead looks this often for a clip to fetch, so renders that just started have
+# begun their own downloads by then.
+_FETCH_AHEAD_PAUSE_S: Final = 0.25
 
 
 def default_render_workers(cpu_count: int | None = None) -> int:
     """How many renders to run at once on a machine with `cpu_count` logical CPUs (#243).
 
     A captioned render is a faster-whisper transcription and then an x264 encode. Two workers
-    overlap one clip's transcription with another's encode. A third adds nothing measurable:
-    the encodes already use every core, and the shared faster-whisper model runs one
-    transcription at a time. 1 below 4 CPUs, else 2.
+    overlap one clip's transcription with another's encode (one encode runs at a time,
+    `autoclipper.export.encode.ENCODE_SLOTS`). A third adds nothing measurable: the encode
+    already uses every core, and the shared faster-whisper model runs one transcription at a
+    time. 1 below 4 CPUs, else 2.
 
     Args:
         cpu_count: Logical CPUs; defaults to `os.cpu_count()` (1 when unknown).
@@ -1132,6 +1140,8 @@ class MockService:
     )
     _render_seq: "itertools.count[int]" = field(default_factory=itertools.count, init=False)
     _fetch_queue: "queue.Queue[_FetchWork | None]" = field(default_factory=queue.Queue, init=False)
+    # Jobs whose waiting automatic clips get their footage early (`_fetch_ahead`).
+    _ahead_queue: "queue.Queue[str | None]" = field(default_factory=queue.Queue, init=False)
     _copy_queue: "queue.Queue[tuple[str, Path] | None]" = field(
         default_factory=queue.Queue, init=False
     )
@@ -1147,6 +1157,8 @@ class MockService:
     _active_fetches: int = field(default=0, init=False)
     _active_copies: int = field(default=0, init=False)
     _threads: list[threading.Thread] = field(default_factory=list, init=False)
+    # Set first by close(): the background read of saved results stops at the next file.
+    _closing: threading.Event = field(default_factory=threading.Event, init=False)
 
     def __post_init__(self) -> None:
         if not 1 <= self.render_workers <= MAX_RENDER_WORKERS:
@@ -1210,8 +1222,11 @@ class MockService:
             *analyses,
             *renders,
             ("fetch", self._run_fetches),
+            # Its own worker, so a preview the user asks for never waits for these downloads.
+            ("fetch-ahead", self._run_fetches_ahead),
             # Copies get their own worker so a long copy never holds up the next render.
             ("copy", self._run_copies),
+            ("read-ahead", functools.partial(self._read_results_ahead, _READ_AHEAD_DELAY_S)),
         )
         for name, target in workers:
             thread = threading.Thread(target=target, name=f"autoclipper-{name}", daemon=True)
@@ -1357,10 +1372,8 @@ class MockService:
                 record.error = _JOB_INTERRUPTED
                 record.times.updated_at = record.times.finished_at = now
                 self._store.upsert_job(record.to_stored())
-            elif record.state == "done" and record.result_path is not None:
-                loaded = read_result_json(record.result_path)
-                if loaded is not None:
-                    self._attach_result_locked(record, loaded)
+            # A done job's result file is read when it's first needed (`_result_available`) or by
+            # `_read_results_ahead`: reading a big library's here would hold up the start.
             self._jobs[record.job_id] = record
             if record.upload_id is not None:
                 self._resolve_upload_path(record.upload_id)  # warm the cache before workers start
@@ -1427,6 +1440,38 @@ class MockService:
 
         self._next_seq = max_seq
 
+    def _read_results_ahead(self, delay_s: float = 0.0) -> None:
+        """Read the saved results nothing has needed yet, newest first, in the background.
+
+        Each file is read without the service lock, so requests never wait for this. A result
+        that was loaded, replaced or deleted meanwhile is left alone.
+        """
+        if self._closing.wait(delay_s):
+            return
+        with self._lock:
+            done = [rec for rec in self._jobs.values() if rec.state == "done"]
+        for record in sorted(done, key=_job_sort_key, reverse=True):
+            if self._closing.wait(_READ_AHEAD_PAUSE_S):  # requests go first
+                return
+            path = record.result_path
+            if path is None or record.result is not None:
+                continue
+            loaded = read_result_json(path)
+            if loaded is None:
+                continue
+            with self._lock:
+                if (
+                    not self._closing.is_set()
+                    and self._jobs.get(record.job_id) is record
+                    and record.result is None
+                    and record.result_path == path
+                    and path.is_file()
+                ):
+                    try:
+                        self._attach_result_locked(record, loaded)
+                    except (sqlite3.Error, OSError):
+                        log.exception("couldn't save the warnings of job id=%s", record.job_id)
+
     def _persist_job(self, record: _JobRecord) -> None:
         """Persist `record` to the SQLite index (call with `self._lock` held)."""
         self._store.upsert_job(record.to_stored())
@@ -1487,6 +1532,7 @@ class MockService:
 
     def close(self) -> None:
         """Stop the workers: queued work is dropped, the work in hand finishes."""
+        self._closing.set()
         self._copy_stop.set()
         self.download_stop.set()  # no download starts another try after this
         if not self.synchronous:
@@ -1494,7 +1540,7 @@ class MockService:
                 self._analysis_pending.clear()
                 self._analysis_stopped = True
                 self._analysis_ready.notify_all()
-            queues = (self._fetch_queue, self._copy_queue)
+            queues = (self._fetch_queue, self._ahead_queue, self._copy_queue)
             for work in (*queues, self._render_queue):
                 while True:  # queued work is dropped; on next startup it becomes interrupted
                     try:
@@ -2329,6 +2375,8 @@ class MockService:
 
     def _job_model(self, record: _JobRecord) -> Job:
         """The job as the API shows it, with its queue position (call with the lock held)."""
+        if record.state == "done" and record.result is None:
+            self._result_available(record)  # its warnings are the result's (§ 4.5)
         self._current_progress_locked(record)
         return record.model(
             queue_position=self._queue_position(record),
@@ -2462,8 +2510,9 @@ class MockService:
             if len(members) == 1:
                 rows.append(members[0])
                 continue
-            usable = [rec for rec in members if self._usable_job(rec)]
-            rows.append(max(usable or members, key=_running_job_first))
+            # Best first, so only the results that decide the row are checked (and read).
+            members.sort(key=_running_job_first, reverse=True)
+            rows.append(next((rec for rec in members if self._usable_job(rec)), members[0]))
         return rows
 
     def get_job(self, job_id: str) -> Job:
@@ -2698,8 +2747,14 @@ class MockService:
             if result is not None
             else None
         )
-        order = {r.render_id: index for index, r in enumerate(self._renders.values())}
         auto_highlights = [r for r in current if r.kind == "highlights" and r.automatic]
+        # Only a tie between two needs the renders' order: counting every one for each job of a
+        # page made a big library's list slow.
+        order = (
+            {render_id: index for index, render_id in enumerate(self._renders)}
+            if len(auto_highlights) > 1
+            else {}
+        )
         newest_highlight = max(
             auto_highlights,
             key=lambda r: (r.times.created_at, order.get(r.render_id, -1)),
@@ -2803,7 +2858,8 @@ class MockService:
             results = [path for path in result_paths if _is_within(path, analysis_root)]
             for result_path in results if not failed_paths else ():
                 try:
-                    result_path.unlink()
+                    # `_read_results_ahead` can have it open for a moment.
+                    retry_windows_lock(result_path.unlink)
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
@@ -3902,6 +3958,8 @@ class MockService:
         # waits for the shared-tables lock (and Windows retries): read it before the service lock.
         with self._lock:
             known = self._jobs.get(request.job_id)
+            if known is not None:
+                self._result_available(known)  # the login is looked up from the result's channel
         # A job finishing between the two lock sections builds the key with login=None (harmless).
         login = (
             self._channel_login(known)
@@ -5704,6 +5762,8 @@ class MockService:
                             "auto highlights skipped job_id=%s code=%s", job_id, exc.error.code
                         )
             self._drop_waiting_auto_renders(job_id)
+            if not self.synchronous:
+                self._ahead_queue.put(job_id)
         except Exception:  # a bug here must not fail the finished job
             log.exception("auto outputs failed job_id=%s", job_id)
 
@@ -5979,6 +6039,65 @@ class MockService:
     def _run_fetches(self) -> None:
         while (item := self._fetch_queue.get()) is not None:
             self._run_fetch_item_safely(item)
+
+    def _run_fetches_ahead(self) -> None:
+        while (job_id := self._ahead_queue.get()) is not None:
+            try:
+                self._fetch_ahead(job_id)
+            except Exception:  # a bug: the renders download what they need themselves
+                log.exception("fetching footage ahead failed job_id=%s", job_id)
+
+    def _fetch_ahead(self, job_id: str) -> None:
+        """Download the footage of a job's waiting automatic clips while earlier ones render.
+
+        A render without it downloads its own first, with the CPU idle meanwhile. One clip at a
+        time, in render order, and only while its render still waits, so a dropped clip or a
+        deleted job downloads nothing more. The segment is the one the render would fetch and is
+        recorded as if the clip's preview had asked for it (`_run_fetch`); a render that comes to
+        a clip being fetched waits for it (`_fetch_coordinated`), and one whose fetch failed
+        tries again itself. That failure is forgotten: nobody asked for the preview yet, so the
+        page that opens it fetches it instead of saying it failed.
+
+        It waits while the renders themselves download as many segments as there are render
+        workers: on a slow connection, one more at once would push them all past their time limit.
+        """
+        tried: set[str] = set()
+        while not self.download_stop.wait(_FETCH_AHEAD_PAUSE_S):
+            with self._lock:
+                record = self._jobs.get(job_id)
+                if (
+                    record is None
+                    or job_id in self._deleting
+                    or self.segment_fetcher is None
+                    or not self._needs_segment(record)
+                ):
+                    return
+                renders = [r for r in self._renders.values() if r.auto and r.kind == "export"]
+                running = sum(r.state == "running" for r in self._renders.values())
+                waiting = [r for r in renders if r.state == "queued"]
+                # Free render workers are about to take the first ones and fetch those.
+                free = max(self.render_workers - running, 0)
+                ahead = [
+                    r.request.candidate_id
+                    for r in waiting[free:]
+                    if r.job_id == job_id and r.request is not None
+                ]
+                missing = next(
+                    (c for c in ahead if c not in tried and (job_id, c) not in self._segments), None
+                )
+                if missing is None:
+                    return
+                if free + len(self._fetching) >= self.render_workers:
+                    continue
+                work = self._start_media_work_locked(record, self._candidate(record, missing))
+            if work is None:
+                return
+            self._run_fetch_item_safely(work)
+            tried.add(missing)
+            with self._lock:
+                state = self._segments.get((job_id, missing))
+                if state is not None and (state.status, state.reason) == ("failed", "fetch_failed"):
+                    del self._segments[(job_id, missing)]
 
     def _run_fetch_item_safely(self, item: _FetchWork) -> None:
         with self._lock:

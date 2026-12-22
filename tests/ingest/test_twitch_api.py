@@ -3,7 +3,9 @@
 import copy
 import json
 import logging
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -446,6 +448,33 @@ def test_401_fetches_a_new_token_once_and_retries(make_client: MakeClient) -> No
     assert fake.tokens_issued == 2
     auth = [r.headers["Authorization"] for r in fake.helix_requests]
     assert auth == ["Bearer fake-app-token-1", "Bearer fake-app-token-2"]
+
+
+def test_threads_share_one_token_and_replace_a_rejected_one_once(clock: FakeClock) -> None:
+    n = 4
+    issued: list[str] = []
+    all_rejected = threading.Barrier(n, timeout=30)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "id.twitch.tv":
+            issued.append(f"token-{len(issued) + 1}")
+            return ok({"access_token": issued[-1], "expires_in": TOKEN_LIFETIME_S})
+        if request.headers["Authorization"] == "Bearer token-1":
+            all_rejected.wait()  # every thread sent the first token before any was refused
+            return error(401)
+        return ok(load("helix_users.json"))
+
+    client = HelixClient(
+        TwitchCredentials(SecretStr(CLIENT_ID), SecretStr(CLIENT_SECRET)),
+        http_client=httpx.Client(transport=httpx.MockTransport(answer)),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    with ThreadPoolExecutor(n) as pool:
+        pages = list(pool.map(lambda _: client.get("/users", []), range(n)))
+
+    assert len(pages) == n
+    assert issued == ["token-1", "token-2"]
 
 
 def test_second_401_raises_auth_error_without_looping(make_client: MakeClient) -> None:

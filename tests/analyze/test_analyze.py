@@ -2406,11 +2406,17 @@ def test_the_audio_downloads_fraction_is_the_audio_stages_measured_share(
         on_stage_fraction=lambda stage, fraction: events.append((stage, fraction)),
     )
 
+    # What the download reports while the chat still downloads is held back, so the stage can
+    # begin at any of its fractions.
     reported = [event for event in events if event[1] is not None]
-    assert reported == [
-        ("downloading_audio", round(fraction * AUDIO_DOWNLOAD_SHARE, 4))
-        for fraction in (0.25, 0.5, 1.0)
-    ]
+    assert reported
+    assert (
+        reported
+        == [
+            ("downloading_audio", round(fraction * AUDIO_DOWNLOAD_SHARE, 4))
+            for fraction in (0.25, 0.5, 1.0)
+        ][-len(reported) :]
+    )
     # Reported inside the audio stage: after it begins and before the features.
     begins = [stage for stage, fraction in events if fraction is None]
     first = events.index(reported[0])

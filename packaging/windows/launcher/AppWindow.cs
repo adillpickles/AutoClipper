@@ -48,6 +48,106 @@ namespace AutoClipper.Launcher
         {
             return new AppWindow(url, userDataDir, placementPath, icon, serverStopped, log, initFailed);
         }
+
+        /// <summary>
+        /// Start WebView2's browser process ahead of the window, which then opens on it. Runs on
+        /// the calling (STA) thread until <see cref="StopEarly"/> or the window has its own view;
+        /// nothing is shown, and a failure only means the window starts WebView2 itself.
+        /// </summary>
+        public static void RunEarly(string userDataDir, Action<string> log)
+        {
+            EarlyWebView.Run(userDataDir, log);
+        }
+
+        /// <summary>End <see cref="RunEarly"/>. Safe to call more than once, or without it.</summary>
+        public static void StopEarly()
+        {
+            EarlyWebView.Stop();
+        }
+    }
+
+    /// <summary>A WebView2 on no window, kept only until the app window has one of its own.</summary>
+    internal static class EarlyWebView
+    {
+        private static readonly IntPtr MessageOnlyWindow = new IntPtr(-3); // HWND_MESSAGE
+        private static readonly object Gate = new object();
+        private static WindowsFormsSynchronizationContext _loop;
+        private static bool _stopped;
+        private static bool _starting; // This and _controller: only on the thread in Run.
+        private static CoreWebView2Controller _controller;
+
+        public static void Run(string userDataDir, Action<string> log)
+        {
+            WindowsFormsSynchronizationContext loop = new WindowsFormsSynchronizationContext();
+            System.Threading.SynchronizationContext.SetSynchronizationContext(loop);
+            lock (Gate)
+            {
+                if (_stopped)
+                {
+                    return;
+                }
+                _loop = loop;
+            }
+            _starting = true;
+            loop.Post(delegate { Start(userDataDir, log); }, null);
+            Application.Run();
+        }
+
+        public static void Stop()
+        {
+            lock (Gate)
+            {
+                _stopped = true;
+                if (_loop != null)
+                {
+                    _loop.Post(delegate { End(); }, null);
+                    _loop = null;
+                }
+            }
+        }
+
+        private static async void Start(string userDataDir, Action<string> log)
+        {
+            try
+            {
+                Directory.CreateDirectory(userDataDir);
+                // The same options as the window's: WebView2 shares a browser process only then.
+                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, userDataDir, null);
+                _controller = await env.CreateCoreWebView2ControllerAsync(MessageOnlyWindow);
+            }
+            catch (Exception ex)
+            {
+                log("WebView2 didn't start early: " + ex.GetType().Name + ": " + ex.Message);
+            }
+            _starting = false;
+            bool stopped;
+            lock (Gate)
+            {
+                stopped = _stopped;
+            }
+            if (stopped)
+            {
+                End();
+            }
+        }
+
+        private static void End()
+        {
+            if (_starting)
+            {
+                return; // Start ends it, once there is a view to close.
+            }
+            try
+            {
+                if (_controller != null)
+                {
+                    _controller.Close();
+                }
+            }
+            catch { }
+            _controller = null;
+            Application.ExitThread();
+        }
     }
 
     internal sealed class AppWindow : Form
@@ -187,6 +287,7 @@ namespace AutoClipper.Launcher
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             _closing = true;
+            AppWindowHost.StopEarly();
             SavePlacement();
             base.OnFormClosing(e);
         }
@@ -208,6 +309,7 @@ namespace AutoClipper.Launcher
                 Directory.CreateDirectory(_userDataDir);
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, _userDataDir, null);
                 await _webView.EnsureCoreWebView2Async(env);
+                AppWindowHost.StopEarly();
                 core = _webView.CoreWebView2;
                 _log("WebView2 " + env.BrowserVersionString + " started; user data in " + _userDataDir);
             }

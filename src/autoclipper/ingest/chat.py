@@ -449,6 +449,12 @@ def chat_download_timeout_s(vod_duration_s: float | None) -> float:
     return CHAT_TIMEOUT_BASE_S + CHAT_TIMEOUT_PER_VOD_HOUR_S * vod_duration_s / 3600.0
 
 
+def chat_download_estimate_bytes(vod_duration_s: float | None) -> int:
+    """Estimated room one chat download needs; None assumes one VOD-hour, the least it assumes."""
+    hours = max(1.0, (vod_duration_s or 0.0) / 3600.0)
+    return math.ceil(hours * CHAT_BYTES_PER_VOD_HOUR)
+
+
 def find_twitchdownloader(binary: str | Path | None = None) -> Path:
     """Return the path of the TwitchDownloaderCLI executable.
 
@@ -586,10 +592,9 @@ def download_chat(
     command = build_chatdownload_command(
         find_twitchdownloader(binary), video_id, raw_path, embed_images=embed_images
     )
-    hours = max(1.0, (duration_s or 0.0) / 3600.0)
     check_free_space(
         raw_path.parent,
-        math.ceil(hours * CHAT_BYTES_PER_VOD_HOUR),
+        chat_download_estimate_bytes(duration_s),
         what="download the chat replay",
     )
     raw_path.parent.mkdir(parents=True, exist_ok=True)

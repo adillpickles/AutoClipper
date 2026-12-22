@@ -186,6 +186,7 @@ namespace AutoClipper.Launcher
             {
                 int busyPort = ((IPEndPoint)blocker.LocalEndpoint).Port;
                 Assert(!LauncherLogic.IsPortAvailable(busyPort), "busy port reported unavailable");
+                Assert(LauncherLogic.IsPortListening(busyPort) == true, "listening port reported listening");
                 HashSet<int> avoid = new HashSet<int>();
                 int fallback = LauncherLogic.PickAvailablePort(busyPort, avoid, false);
                 Assert(fallback != busyPort && fallback > 0, "picked free fallback port");
@@ -203,6 +204,7 @@ namespace AutoClipper.Launcher
             {
                 blocker.Stop();
             }
+            Assert(LauncherLogic.IsPortListening(((IPEndPoint)blocker.LocalEndpoint).Port) == false, "closed port reported not listening");
         }
 
         private static void TestIsBindConflict()

@@ -50,6 +50,7 @@ from autoclipper.export.captions import (
 )
 from autoclipper.export.cut import Interval, IntervalTooShortError, plan_cut
 from autoclipper.export.encode import (
+    ENCODE_SLOTS,
     OUTPUT_AUDIO_CODEC,
     OUTPUT_VIDEO_CODEC,
     EncodeSettings,
@@ -744,7 +745,8 @@ def _render_segment(
             video_filters=video_filters,
             audio_filters=audio_filters,
         )
-        run_command(command, timeout_s=encode_timeout_s(cut.actual.duration_s), runner=runner)
+        with ENCODE_SLOTS:
+            run_command(command, timeout_s=encode_timeout_s(cut.actual.duration_s), runner=runner)
         _check_piece(probe(piece, runner=runner), cut.actual, settings)
     return piece, cut.actual.duration_s
 
