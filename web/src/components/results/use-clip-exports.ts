@@ -31,6 +31,7 @@ import type {
   Export,
   ExportAvailability,
   JobOptions,
+  JobRenderSummary,
   Layout,
 } from "@/lib/api/types";
 import {
@@ -208,6 +209,30 @@ export function useClipExports(
         });
     });
 
+    // The job's renders, asked for once and only when a clip can't be rendered any more.
+    let jobRenders: Promise<JobRenderSummary[]> | null = null;
+    /** The finished clip the server still has of a moment, its automatic one first. */
+    async function finishedExport(candidateId: string): Promise<Export | null> {
+      jobRenders ??= client
+        .getJobStatuses([jobId])
+        .then((jobs) => jobs[0]?.exports ?? []);
+      let renders: JobRenderSummary[];
+      try {
+        renders = await jobRenders;
+      } catch (error) {
+        jobRenders = null; // ask again on the next try
+        throw error;
+      }
+      const finished = renders.filter(
+        (r) =>
+          r.candidate_id === candidateId &&
+          r.state === "done" &&
+          r.file_available,
+      );
+      const clip = finished.find((r) => r.automatic) ?? finished[0];
+      return clip ? client.getExport(clip.render_id) : null;
+    }
+
     async function start(
       candidate: Candidate,
       fresh: boolean,
@@ -260,6 +285,13 @@ export function useClipExports(
         [candidate.candidate_id]: availability,
       }));
       if (availability.status !== "available") {
+        // The stream's video is gone (deleted in Settings, say), but clips made from it stay.
+        const finished = await finishedExport(candidate.candidate_id);
+        if (cancelled) return null;
+        if (finished) {
+          rememberExport(jobId, candidate.candidate_id, finished.export_id);
+          return finished;
+        }
         set(candidate.candidate_id, {
           kind: "unavailable",
           message: availability.message ?? "This clip can't be exported.",
