@@ -317,11 +317,10 @@ namespace AutoClipper.Launcher
                     return 0;
                 }
 
-                // Also hold an install-wide marker mutex so Inno Setup knows an installed copy is running.
-                bool unused;
-                using (Mutex appRunningMutex = new Mutex(false, @"Local\AutoClipper-Running", out unused))
+                // Also hold an install-wide marker mutex so Inno Setup knows an installed copy is
+                // running. An automated test isn't one, and would block a real install.
+                using (LauncherLogic.Quiet ? null : new Mutex(false, LauncherLogic.AppRunningMutexName))
                 {
-                    GC.KeepAlive(appRunningMutex);
                     exitCode = RunPrimaryInstance(installDir, dataDir, logsDir, defaultLocalAppData, instanceKey, options, pipeName);
                 }
                 try { instanceMutex.ReleaseMutex(); } catch { }

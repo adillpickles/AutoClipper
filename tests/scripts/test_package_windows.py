@@ -947,6 +947,18 @@ def _win_pid_alive(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
+def _app_is_open() -> bool:
+    """Whether the flag the installer looks for (``AppMutex``) is set in this session."""
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    kernel32.OpenMutexW.restype = ctypes.c_void_p
+    synchronize = 0x00100000
+    handle = kernel32.OpenMutexW(synchronize, False, "Local\\AutoClipper-Running")
+    if not handle:
+        return False
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return True
+
+
 def _prepare_stub_install(tmp_path: Path) -> tuple[Path, Path, Path]:
     repo = Path(__file__).resolve().parents[2]
     csc = find_csc()
@@ -2457,6 +2469,8 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         "--data-dir",
         str(data_dir),
     ]
+    # Someone may have the real AutoClipper open on this PC; then its flag says nothing about ours.
+    really_open = _app_is_open()
     # An existing folder with inherited permissions gets locked down too.
     (data_dir / "app-window").mkdir(parents=True)
     assert not _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
@@ -2493,6 +2507,9 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         assert _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
             data_dir / "app-window"
         )
+        # A test launch never stops a real installer from running.
+        if not really_open:
+            assert not _app_is_open()
         # --browser only picks the fallback: the browser never opened.
         assert "App-mode browsers to try" not in log_text
         assert not state_file.exists()

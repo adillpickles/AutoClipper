@@ -1198,9 +1198,12 @@ namespace AutoClipper.Launcher
 
         /// <summary>
         /// For automated tests only: windows open off-screen, without a taskbar button and
-        /// without taking focus.
+        /// without taking focus, and <see cref="AppRunningMutexName"/> isn't held.
         /// </summary>
         public const string QuietVariable = "AUTOCLIPPER_LAUNCHER_QUIET";
+
+        /// <summary>Held while AutoClipper is open; AutoClipper.iss names it as <c>AppMutex</c>.</summary>
+        public const string AppRunningMutexName = @"Local\AutoClipper-Running";
 
         /// <summary>Whether <paramref name="value"/> is <c>1</c> or <c>true</c> (trimmed, case-insensitive).</summary>
         public static bool QuietUi(string value)
