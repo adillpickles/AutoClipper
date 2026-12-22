@@ -26,6 +26,11 @@ AppSupportURL=https://github.com/adillpickles/AutoClipper/issues
 AppUpdatesURL=https://github.com/adillpickles/AutoClipper/releases
 AppMutex=Local\AutoClipper-Running
 PrivilegesRequired=lowest
+; Setup's RedirectionGuard (on by default since Inno Setup 6.7) carries over to the app that the
+; finish page opens. Windows then blocks that app from the folder link uv makes for Python, so the
+; first launch fails with "untrusted mount point (os error 448)". The guard protects setups that
+; ask for admin rights; this one doesn't.
+RedirectionGuard=no
 DefaultDirName={localappdata}\Programs\AutoClipper
 ; Pages: welcome, shortcut, installing, finish. AutoClipper always goes to its own per-user
 ; folder; a /DIR= that already holds someone else's files is refused (see PrepareToInstall).
