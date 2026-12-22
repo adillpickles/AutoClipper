@@ -1291,7 +1291,7 @@ function insertJob(store: Store, source: JobSource, at: number): Job {
 }
 
 /** At most this many automatic renders wait at a time (§ 6.1a); the oldest are dropped. */
-export const MAX_QUEUED_AUTO_RENDERS = 20;
+export const MAX_QUEUED_AUTO_RENDERS = 63;
 
 /** A new export record, as `createExport` stores it. */
 function storedExport(

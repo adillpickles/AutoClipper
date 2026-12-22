@@ -6,6 +6,7 @@ run in the mock runner (`autoclipper serve --jobs mock`); the pipeline runner qu
 outputs through the same code when its analysis finishes.
 """
 
+import dataclasses
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -23,6 +24,7 @@ from autoclipper.export.highlights import HighlightsRequest, HighlightsResult
 
 API = "/api/v1"
 VOD = "9000000001"
+SCENARIO_FOR = mock.scenario_for
 # The scenario's candidates (§ 4.7), by rank, with their own bounds.
 TOP = [("c001", 118.0, 148.0), ("c002", 251.5, 276.5), ("c003", 40.0, 62.0)]
 STREAM_ORDER = [
@@ -553,6 +555,80 @@ def test_a_waiting_automatic_highlights_video_counts_toward_the_cap(
     # The dropped video renders when the highlights dialog asks for it.
     again = client.post(f"{API}/highlights", json=default_highlights_request(client, first, top=1))
     assert again.status_code == 201
+
+
+def test_two_long_streams_in_a_row_both_keep_all_their_clips(
+    make: Callable[..., tuple[TestClient, Renders]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def long_stream(video_id: str) -> mock.Scenario:
+        scenario = SCENARIO_FOR(video_id)
+        assert scenario.result is not None
+        first = scenario.result.candidates[0]
+        candidates = tuple(
+            first.model_copy(
+                update={
+                    "candidate_id": f"c{rank:03d}",
+                    "rank": rank,
+                    "start_s": 10.0 * rank,
+                    "end_s": 10.0 * rank + 8.0,
+                }
+            )
+            for rank in range(1, 21)
+        )
+        result = scenario.result.model_copy(update={"candidates": candidates})
+        return dataclasses.replace(scenario, result=result)
+
+    monkeypatch.setattr(mock, "scenario_for", long_stream)
+    renders = Renders(gate=True)
+    client, _ = make(renders, synchronous=False, step_s=0.01)
+    asked = {"clip_count": 20, "outputs": {"clips": True, "highlights": True}}
+
+    jobs = [finished_job(client, vod=vod, **asked) for vod in (VOD, "9000000003")]
+    for job_id in jobs:
+        wait_until(lambda job_id=job_id: len(summary(client, job_id)["highlights"]) == 1)
+
+    # The renderer is still on the very first clip: the rest wait, and none was dropped.
+    assert [len(summary(client, job_id)["exports"]) for job_id in jobs] == [20, 20]
+    renders.release.set()
+
+
+def test_lowering_the_clip_count_drops_the_extra_clips_still_waiting(
+    make: Callable[..., tuple[TestClient, Renders]],
+) -> None:
+    renders = Renders(gate=True)
+    client, _ = make(renders, synchronous=False, step_s=0.01)
+    busy = finished_job(client, vod="9000000003", clip_count=1)
+    assert renders.started.wait(timeout=10)
+    job_id = finished_job(client, clip_count=3)
+    wait_until(lambda: len(summary(client, job_id)["exports"]) == 3)
+
+    post_job(client, clip_count=1)
+    renders.release.set()
+    wait_until(lambda: summary(client, job_id)["automatic_renders"]["done"] == 1)
+
+    assert summary(client, busy)["export_count"] == 1
+    assert len(renders.clips) == 2  # the busy job's clip and this job's one
+    # Raising the count again makes the two it had dropped.
+    post_job(client, clip_count=3)
+    wait_until(lambda: summary(client, job_id)["automatic_renders"]["done"] == 3)
+    assert len(renders.clips) == 4
+
+
+def test_a_clip_asked_for_beyond_the_clip_count_is_listed(
+    make: Callable[..., tuple[TestClient, Renders]],
+) -> None:
+    client, renders = make()
+    job_id = finished_job(client, clip_count=3)
+    third = default_export_requests(client, job_id)[2]
+    post_job(client, clip_count=1)
+    assert [r["candidate_id"] for r in summary(client, job_id)["exports"]] == ["c001"]
+
+    asked = client.post(f"{API}/exports", json=third)
+
+    assert asked.status_code == 200  # the clip it had already made
+    assert len(renders.clips) == 3
+    listed = {r["candidate_id"] for r in summary(client, job_id)["exports"]}
+    assert listed == {"c001", "c003"}
 
 
 def test_deleting_a_job_cancels_its_waiting_highlights_video(

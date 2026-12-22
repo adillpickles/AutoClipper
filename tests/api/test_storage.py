@@ -11,12 +11,14 @@ from fastapi.testclient import TestClient
 
 from autoclipper.analysis import AnalysisResult
 from autoclipper.api import mock
+from autoclipper.api import service as service_mod
 from autoclipper.api.app import create_app
 from autoclipper.api.service import MockService, SampleMedia, _SegmentState
 from autoclipper.export.clip import ClipSpec
 from autoclipper.export.cut import Interval
 from autoclipper.export.highlights import HighlightsRequest, HighlightsResult
 from autoclipper.features.chat import load_lexicon
+from autoclipper.ffmpeg import FFmpegError
 from autoclipper.ingest.media import VideoSegment, video_path_key
 from autoclipper.ingest.vod import IngestTools
 
@@ -406,9 +408,8 @@ def test_cleanup_renders_keeps_output_folder_analysis_uploads_and_allows_reexpor
     again = client.get(f"{API}/exports/{reexport.json()['export_id']}").json()
     assert again["state"] == "done"
     assert (env["artifacts"] / "exports" / f"{again['export_id']}.mp4").is_file()
-    # A second copy into the output folder gets its own name; the first copy stays.
-    assert copy.exists()
-    assert len(list(output.iterdir())) == 2
+    # Its copy goes over the first one, so the folder never fills up with twins.
+    assert list(output.iterdir()) == [copy]
 
 
 def test_cleanup_renders_excludes_output_folder_inside_artifacts(
@@ -655,6 +656,102 @@ def test_source_cleanup_keeps_cached_preview_and_export_refetches_segment(
     done_highlights = client.get(f"{API}/highlights/{highlights.json()['highlights_id']}").json()
     assert done_highlights["state"] == "done", done_highlights
     assert len(fetcher.calls) == 2
+
+
+def test_source_cleanup_fetches_a_segment_that_was_its_own_preview_again(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def plays_as_it_is(
+        source: Path, _target: Path, *, origin_s: float, max_end_s: float | None = None
+    ) -> tuple[Path, Interval]:
+        del max_end_s
+        return source, Interval(origin_s, origin_s + 360.0)
+
+    # Twitch segments are H.264/AAC MP4s, so the preview is the downloaded file itself.
+    monkeypatch.setattr(service_mod, "_prepare_preview", plays_as_it_is)
+    fetcher = FakeFetcher(env["data"] / "raw" / "video")
+    client, _ = make_pipeline(make_client, env, fetcher=fetcher)
+    job_id = done_job(client, "9000000100")["job_id"]
+    media_url = f"{API}/jobs/{job_id}/candidates/c001/media"
+
+    def preview_file() -> int:
+        preview = client.get(media_url).json()["preview"]
+        assert preview["status"] == "available", preview
+        return client.get(preview["url"]).status_code
+
+    assert preview_file() == 200
+    fetched = len(fetcher.calls)
+
+    cleaned = client.post(f"{API}/storage/cleanup", json={"target": "source_media"})
+
+    assert cleaned.json()["deleted_files"] == 1
+    assert preview_file() == 200
+    assert len(fetcher.calls) == fetched + 1
+
+
+def test_clips_made_again_after_a_cleanup_replace_their_copies(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    client, _ = make_client()
+    output = env["output"]
+    client.put(f"{API}/settings", json={"output_folder": str(output)})
+    job_id = done_job(client)["job_id"]
+    clip = client.get(f"{API}/jobs/{job_id}/result").json()["candidates"][0]
+    bounds = {key: clip[key] for key in ("candidate_id", "start_s", "end_s")}
+    export_body = {"job_id": job_id, **bounds, "layout": "center_crop", "captions": False}
+    reel_body = {"job_id": job_id, "segments": [bounds], "captions": False}
+    old_export = client.post(f"{API}/exports", json=export_body).json()["export_id"]
+    client.post(f"{API}/highlights", json=reel_body)
+    copies = sorted(p.name for p in output.iterdir())
+    assert len(copies) == 2
+
+    client.post(f"{API}/storage/cleanup", json={"target": "renders"})
+    # What the results page and the highlights window send when they're opened.
+    again = client.post(f"{API}/exports", json=export_body)
+    assert again.status_code == 201
+    assert client.post(f"{API}/highlights", json=reel_body).status_code == 201
+
+    assert sorted(p.name for p in output.iterdir()) == copies
+    new_export = again.json()["export_id"]
+    assert client.get(f"{API}/exports/{old_export}").json()["export_id"] == new_export
+    row = client.get(f"{API}/jobs").json()["items"][0]
+    assert (row["export_count"], row["missing_export_count"]) == (1, 0)
+    assert (row["highlights_count"], row["missing_highlights_count"]) == (1, 0)
+
+
+def test_a_clip_that_fails_to_be_made_again_says_why(
+    env: dict[str, Path],
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = make_client()
+    job_id = done_job(client)["job_id"]
+    clip = client.get(f"{API}/jobs/{job_id}/result").json()["candidates"][0]
+    body = {
+        "job_id": job_id,
+        **{key: clip[key] for key in ("candidate_id", "start_s", "end_s")},
+        "layout": "center_crop",
+        "captions": False,
+    }
+    client.post(f"{API}/exports", json=body)
+    client.post(f"{API}/storage/cleanup", json={"target": "renders"})
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise FFmpegError("broken")
+
+    monkeypatch.setattr(WriteRenderer, "__call__", broken)
+    failed = client.post(f"{API}/exports", json=body).json()["export_id"]
+
+    shown = client.get(f"{API}/exports/{failed}").json()
+    assert (shown["export_id"], shown["state"]) == (failed, "failed")
+    assert shown["error"]["code"] == "render_failed"
+
+    # The same after a restart, which settles replacements again.
+    restarted, _ = make_client()
+    assert restarted.get(f"{API}/exports/{failed}").json()["state"] == "failed"
 
 
 def test_source_cleanup_marks_youtube_video_local_file_missing(

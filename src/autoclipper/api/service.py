@@ -65,7 +65,7 @@ from autoclipper.api.store import (
 )
 from autoclipper.api.timeline_media import FilmstripCache, TimelineFilmstrips
 from autoclipper.api.uploads import UPLOAD_ID_PATTERN, validate_video_file
-from autoclipper.clip_count import resolve_clip_count
+from autoclipper.clip_count import MAX_CLIP_COUNT, resolve_clip_count
 from autoclipper.config import MAX_ANALYSIS_WORKERS, MAX_RENDER_WORKERS
 from autoclipper.config import get_settings as app_settings
 from autoclipper.disk_space import InsufficientDiskSpaceError
@@ -284,9 +284,10 @@ SEGMENT_MARGIN_S: Final = 30.0
 # count (5-20 automatic by analyzed length, or the job's chosen 1-20).
 DEFAULT_CLIP_COUNT: Final = 10
 AUTO_EXPORT_TOP: Final = DEFAULT_CLIP_COUNT
-# At most this many automatic exports wait on the render workers (#187). When more jobs finish,
-# the oldest waiting ones are dropped; their results page renders them when it's opened.
-MAX_QUEUED_AUTO_EXPORTS: Final = 20
+# At most this many automatic renders wait on the render workers (#187): three jobs with the most
+# clips and a highlights video each. When more jobs finish, the oldest waiting ones are dropped;
+# their results page renders them when it's opened.
+MAX_QUEUED_AUTO_EXPORTS: Final = 3 * (MAX_CLIP_COUNT + 1)
 # Render queue priorities: what a user asked for always goes before automatic exports.
 _USER_PRIORITY: Final = 0
 _AUTO_PRIORITY: Final = 1
@@ -709,10 +710,11 @@ class _RenderRecord:
     # How a finished export was framed (#313): the fingerprint of the layout it encoded (for
     # reuse), what its layout note is about, its parts and whether its facecam was remembered.
     framing: RenderFraming | None = None
-    # A re-render of a clip whose framing changed (#313): the render it replaces. Once it's
-    # done, the replaced render's `superseded_by` names it (its file is removed and its ID
-    # answers with this one); if it fails, its own `superseded_by` names the replaced one,
-    # which stands. A superseded render is in no summary, count, ZIP or reuse.
+    # A re-render of a clip whose framing changed (#313) or whose file was deleted: the render
+    # it replaces. Once it's done, the replaced render's `superseded_by` names it (its file is
+    # removed and its ID answers with this one); if it fails, its own `superseded_by` names the
+    # replaced one, which stands while its file is there. A superseded render is in no summary,
+    # count, ZIP or reuse.
     supersedes: str | None = None
     superseded_by: str | None = None
     # Its copy into the output folder waits for its job's settle pass (#313): set when one of
@@ -790,8 +792,12 @@ class _RenderRecord:
             caption_options=self.caption_options,
         )
 
+    def file_available(self) -> bool:
+        """Whether it finished and its file is still on disk."""
+        return self.state == "done" and self.file is not None and self.file.is_file()
+
     def summary_model(self) -> JobRenderSummary:
-        file_available = self.state == "done" and self.file is not None and self.file.is_file()
+        file_available = self.file_available()
         if self.kind == "export":
             url = f"/api/v1/exports/{self.render_id}/file" if file_available else None
             candidate_id = self.request.candidate_id if self.request is not None else None
@@ -1403,8 +1409,9 @@ class MockService:
             if replaced is None or render.superseded_by is not None:
                 continue
             if render.state == "failed":
-                render.superseded_by = replaced.render_id
-                self._store.upsert_render(render.to_stored())
+                if replaced.file_available() or replaced.superseded_by is not None:
+                    render.superseded_by = replaced.render_id
+                    self._store.upsert_render(render.to_stored())
             elif render.state == "done" and replaced.superseded_by is None:
                 self._supersede_locked(replaced, render)
         self._remove_replaced_files_locked()
@@ -1713,7 +1720,11 @@ class MockService:
         )
 
     def _after_source_cleanup_locked(self, video_id: str | None) -> None:
-        """Forget source files that were removed, keeping cached previews serving (lock held)."""
+        """Forget source files that were removed (lock held).
+
+        A preview with a playable copy of its own keeps serving. One that was the downloaded
+        segment itself (`_playable_copy`) went with it, so its moment is fetched again.
+        """
         affected = {
             job.job_id
             for job in self._jobs.values()
@@ -1725,7 +1736,11 @@ class MockService:
                 and state.status == "ready"
                 and (state.path is None or not state.path.is_file())
             ):
-                self._segments[key] = replace(state, path=None)
+                preview = self._media.get(state.media_id) if state.media_id else None
+                if preview is not None and preview.is_file():
+                    self._segments[key] = replace(state, path=None)
+                else:
+                    del self._segments[key]
         for key, state in list(self._framings.items()):
             if key[0] in affected and not state.source.is_file():
                 self._framings.pop(key, None)
@@ -2665,6 +2680,10 @@ class MockService:
                 continue
             visible.append(render)
         return visible
+
+    def _hidden_automatic_locked(self, job: _JobRecord, render: _RenderRecord) -> bool:
+        """Whether `render` is an automatic one the job's clip count hides (lock held)."""
+        return render.automatic and all(r is not render for r in self._visible_renders_locked(job))
 
     def delete_job(self, job_id: str, *, delete_exports: bool = False) -> DeleteJobResponse:
         """Delete a finished job's Library row and optionally remove its rendered files (§ 3.8).
@@ -3821,9 +3840,13 @@ class MockService:
                         # One of the job's own outputs now, so its `automatic_renders` count it.
                         existing.automatic = True
                         self._persist_render(existing)
+                    elif not auto and self._hidden_automatic_locked(job, existing):
+                        existing.automatic = False  # asked for by hand, so it's listed again
+                        self._persist_render(existing)
                     reused = existing.export_model(filename=filename)
                 elif not isinstance(found, _CheckFraming):
-                    # A finished render whose framing moved is replaced by this one (#313).
+                    # A finished render whose framing moved (#313) or whose file was deleted is
+                    # replaced by this one.
                     replaced = found.render if isinstance(found, _Replace) else None
                     now = self.clock()
                     record = _RenderRecord(
@@ -3838,7 +3861,12 @@ class MockService:
                         effective_layout=request.layout if layout_note is not None else None,
                         layout_note=layout_note,
                         auto=auto,
-                        automatic=auto or (replaced is not None and replaced.automatic),
+                        automatic=auto
+                        or (
+                            replaced is not None
+                            and replaced.automatic
+                            and not self._hidden_automatic_locked(job, replaced)
+                        ),
                         supersedes=None if replaced is None else replaced.render_id,
                     )
                     self._persist_render(record)
@@ -3925,14 +3953,15 @@ class MockService:
         """The render an identical export request gets back; else what to make instead.
 
         Identical requests reuse the queued, running or finished render (#186), so a page that
-        asks for its top clips again doesn't render them twice. A failed render, or a finished
-        one whose file was removed, is retried with a new export (None), and so is one whose
-        layout region (#191) or caption rendering (#313, `_render_key`) changed, or one made
-        with the ``bottom`` placement dropped in #353 (`LEGACY_PLACEMENT_MARK` ends its layout
-        key, so `_same_layout` never matches it). A queued or running one is always reused: it
-        renders with what the memory knows when it starts. A
-        finished one whose framing reads the facecam memory (`_reads_framing`) is reused only
-        while the layout the request would get now is close to its own (`check`,
+        asks for its top clips again doesn't render them twice. A finished render whose file was
+        removed (Settings > Storage) is replaced by the new one (`_Replace`), which also saves
+        its copy over the old one in the output folder. A failed render is retried with a new
+        export (None), and so is one whose layout region (#191) or caption rendering (#313,
+        `_render_key`) changed, or one made with the ``bottom`` placement dropped in #353
+        (`LEGACY_PLACEMENT_MARK` ends its layout key, so `_same_layout` never matches it). A
+        queued or running one is always reused: it renders with what the memory knows when it
+        starts. A finished one whose framing reads the facecam memory (`_reads_framing`) is
+        reused only while the layout the request would get now is close to its own (`check`,
         `_framing_matches`, #313); without a check yet, the answer is `_CHECK_FRAMING`, and when
         the framing has moved, `_Replace`: a new render that replaces the newest finished one.
         When the check can't tell, the newest such render stands. A render a re-render replaced
@@ -3940,6 +3969,7 @@ class MockService:
         """
         framed = self._reads_framing(request)
         finished: list[_RenderRecord] = []
+        deleted: _RenderRecord | None = None
         for existing in self._renders.values():
             if not (
                 existing.kind == "export"
@@ -3951,13 +3981,16 @@ class MockService:
                 continue
             if existing.state in ("queued", "running"):
                 return existing
-            if existing.state != "done" or existing.file is None or not existing.file.is_file():
+            if existing.state != "done":
+                continue
+            if not existing.file_available():
+                deleted = existing
                 continue
             if not framed:
                 return existing
             finished.append(existing)
         if not finished:
-            return None
+            return None if deleted is None else _Replace(deleted)
         if check is None:
             return _CHECK_FRAMING
         if check.fingerprint is None:
@@ -4390,10 +4423,14 @@ class MockService:
             resolved = tuple(ordered)
             # Like exports (§ 6.1, #186), an identical request reuses the queued, running or
             # finished render, so pressing "Make highlights video" again renders nothing new
-            # (#230). A failed render, or a finished one whose file was removed, renders again.
+            # (#230). A failed render renders again, and so does a finished one whose file was
+            # removed: the new one replaces it, so its copy is saved over the old one.
+            deleted: _RenderRecord | None = None
             for existing in self._renders.values():
                 if (
                     existing.kind == "highlights"
+                    and existing.superseded_by is None
+                    and existing.state != "failed"
                     and existing.job_id == job.job_id
                     and existing.segments == resolved
                     and existing.order == request.order
@@ -4423,16 +4460,11 @@ class MockService:
                             and existing.caption_options == request.caption_options
                         )
                     )
-                    and (
-                        existing.state in ("queued", "running")
-                        or (
-                            existing.state == "done"
-                            and existing.file is not None
-                            and existing.file.is_file()
-                        )
-                    )
                 ):
                     done = existing.state == "done"
+                    if done and not existing.file_available():
+                        deleted = existing
+                        continue
                     filename = self._render_filename(existing) if done else None
                     if existing.auto and not auto and existing.state == "queued":
                         existing.auto = False  # someone is waiting for it now
@@ -4460,7 +4492,8 @@ class MockService:
                     caption_options=request.caption_options,
                     layout_key=HIGHLIGHTS_CAPTION_POSITION_KEY,
                     auto=auto,
-                    automatic=auto,
+                    automatic=auto or (deleted is not None and deleted.automatic),
+                    supersedes=None if deleted is None else deleted.render_id,
                 )
                 self._persist_render(record)
                 self._renders[record.render_id] = record
@@ -5599,25 +5632,34 @@ class MockService:
                         log.info(
                             "auto highlights skipped job_id=%s code=%s", job_id, exc.error.code
                         )
-            self._drop_old_auto_exports()
+            self._drop_waiting_auto_renders(job_id)
         except Exception:  # a bug here must not fail the finished job
             log.exception("auto outputs failed job_id=%s", job_id)
 
-    def _drop_old_auto_exports(self) -> None:
-        """Keep at most `max_queued_auto_exports` automatic renders waiting (#187, #268).
+    def _drop_waiting_auto_renders(self, job_id: str) -> None:
+        """Drop the waiting automatic renders nobody needs (#187, #268).
 
-        Exports and highlights videos count alike. The oldest waiting ones go first, so a bulk
-        channel queue renders the jobs that finished last instead of scheduling hundreds of
-        clips. A dropped render never started: its record is removed, and the results page
-        renders it again when it's opened (the highlights dialog when it's asked for).
+        Those are the ones `job_id`'s clip count hides now (it was lowered while they waited)
+        and the oldest beyond `max_queued_auto_exports`, so a bulk channel queue renders the
+        jobs that finished last instead of scheduling hundreds of clips. Exports and highlights
+        videos count alike. A dropped render never started: its record is removed, and the
+        results page renders it again when it's opened (the highlights dialog when it's asked
+        for).
         """
         with self._lock:
             waiting = [r for r in self._renders.values() if r.auto and r.state == "queued"]
-            excess = len(waiting) - max(self.max_queued_auto_exports, 0)
-            if excess <= 0:
+            job = self._jobs.get(job_id)
+            shown = (
+                {r.render_id for r in self._visible_renders_locked(job)} if job is not None else ()
+            )
+            hidden = [r for r in waiting if r.job_id == job_id and r.render_id not in shown]
+            kept = [r for r in waiting if r not in hidden]  # creation order
+            excess = max(len(kept) - max(self.max_queued_auto_exports, 0), 0)
+            removed = [*hidden, *kept[:excess]]
+            if not removed:
                 return
-            dropped = [record.render_id for record in waiting[:excess]]  # creation order
-            jobs = sorted({record.job_id for record in waiting[:excess]})
+            dropped = [record.render_id for record in removed]
+            jobs = sorted({record.job_id for record in removed})
             for render_id in dropped:
                 self._renders.pop(render_id, None)
             self._store.delete_renders(dropped)
@@ -6891,7 +6933,7 @@ class MockService:
             if replaced is not None:
                 if error is None:
                     self._supersede_locked(replaced, record)
-                else:  # the render it was replacing stands
+                elif replaced.file_available():  # the render it was replacing stands
                     record.superseded_by = replaced.render_id
                     try:
                         self._persist_render(record)
@@ -7597,7 +7639,7 @@ class _FramingCheck(NamedTuple):
 
 
 class _Replace(NamedTuple):
-    """A finished render's framing moved: make a new render that replaces `render` (#313).
+    """A finished render's framing moved (#313) or its file is gone: a new render replaces it.
 
     `MockService._reusable_export_locked`'s answer then.
     """
