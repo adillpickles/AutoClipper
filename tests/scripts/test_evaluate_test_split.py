@@ -13,7 +13,7 @@ import yaml
 from autoclipper.analysis import Candidate
 from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.labels.dataset import build_dataset
-from autoclipper.models.app_model import APP_MODEL_ID, AppModel
+from autoclipper.models.app_model import AppModel
 from autoclipper.models.base import make_scorer
 from autoclipper.models.baselines import BASELINES, RANDOM_SEEDS
 from autoclipper.models.candidates import CandidateParams, generate_candidates
@@ -51,7 +51,7 @@ def _write_archive(path: Path, manifest_sha256: str, *, used_test: bool = False)
         "seeds": [0, 1, 2, 3, 4],
     }
     with ZipFile(path, "w") as bundle:
-        bundle.writestr(f"{APP_MODEL_ID}/build.json", json.dumps(build))
+        bundle.writestr(f"{final_eval.MODEL_ID}/build.json", json.dumps(build))
 
 
 def test_config_matches_validation_and_the_apps_fallback() -> None:
@@ -76,7 +76,7 @@ def test_final_report_scores_only_test_vods_with_ground_truth_hidden(
     config.write_text(yaml.safe_dump(config_input), encoding="utf-8")
     archive = tmp_path / "lightgbm-v1.zip"
     _write_archive(archive, config_input["dataset_manifest_sha256"])
-    monkeypatch.setattr(final_eval, "APP_MODEL_SHA256", file_sha256(archive))
+    monkeypatch.setattr(final_eval, "MODEL_SHA256", file_sha256(archive))
     monkeypatch.setattr(final_eval, "current_git_sha", lambda _cwd: "test-commit")
 
     completed: list[str] = []
@@ -84,9 +84,11 @@ def test_final_report_scores_only_test_vods_with_ground_truth_hidden(
     expected_generations = len(test_vods) * (len(RANDOM_SEEDS) + 5)
 
     def fake_load(directory: Path) -> AppModel:
-        assert directory.name == APP_MODEL_ID
+        assert directory.name == final_eval.MODEL_ID
         assert (directory / "build.json").is_file()
-        return AppModel(make_scorer("chat_spike"), final_eval.MODEL_NAME, APP_MODEL_ID, False, None)
+        return AppModel(
+            make_scorer("chat_spike"), final_eval.MODEL_NAME, final_eval.MODEL_ID, False, None
+        )
 
     def spy_read(path: Path, video_ids: Sequence[str]) -> pl.DataFrame:
         assert set(video_ids) == test_vods
@@ -160,6 +162,6 @@ def test_rejects_model_provenance_that_mentions_test_training(
     config = final_eval.TestSplitConfig.model_validate(config_input)
     archive = tmp_path / "model.zip"
     _write_archive(archive, config.dataset_manifest_sha256, used_test=True)
-    monkeypatch.setattr(final_eval, "APP_MODEL_SHA256", file_sha256(archive))
+    monkeypatch.setattr(final_eval, "MODEL_SHA256", file_sha256(archive))
     with pytest.raises(ValueError, match="training provenance"):
         final_eval.run_experiment(config, dataset, archive)
