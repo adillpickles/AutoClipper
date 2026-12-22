@@ -17,11 +17,19 @@ AutoClipper isn't registered with Apple yet, so macOS stops it the first time. I
 
 You only do this once. If **Open Anyway** isn't there, open AutoClipper again and look right after that.
 
-If macOS says AutoClipper **is damaged**, there is no Open Anyway button. Open **Terminal**, paste this line and press Return, then open AutoClipper again:
+If macOS says AutoClipper **is damaged**, there is no Open Anyway button. Start with a fresh copy, because Terminal may not change an app you already tried to open:
 
-```bash
-xattr -dr com.apple.quarantine /Applications/AutoClipper.app
-```
+1. Drag AutoClipper from Applications to the Trash.
+2. Open `AutoClipper.dmg` and drag AutoClipper onto Applications again. Don't open it yet.
+3. Open **Terminal**, paste this line and press Return:
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/AutoClipper.app
+   ```
+
+4. Open AutoClipper.
+
+If Terminal says **Operation not permitted**, the copy was already opened. Start again at step 1.
 
 ## First launch
 
