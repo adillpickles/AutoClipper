@@ -404,7 +404,25 @@ export function SetupView() {
       const key = `${id}|${profileParam ?? ""}`;
       if (draftFor.current !== key) {
         const profile = pickProfile(settings, profileParam);
-        setDraft(draftFromProfile(profile, capabilities, info.duration_s));
+        const started = draftFromProfile(
+          profile,
+          capabilities,
+          info.duration_s,
+        );
+        // Find moments keeps an earlier analysis's clip count (§ 3.1), so the page starts from
+        // it: the number shown is the number of clips that comes back.
+        const earlierCount = info.existing_job_id
+          ? await getApiClient()
+              .getJob(info.existing_job_id)
+              .then((job) => job.options?.clip_count ?? null)
+              .catch(() => null)
+          : null;
+        if (cancelled) return;
+        setDraft(
+          earlierCount === null
+            ? started
+            : { ...started, clipCount: earlierCount },
+        );
         draftFor.current = key;
       }
       setLoad({ kind: "ready", videoId: id, info, settings, capabilities });
