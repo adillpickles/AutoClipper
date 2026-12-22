@@ -246,7 +246,7 @@ export function Onboarding({
             {greeting ? "Skip intro" : "Skip setup"}
           </Button>
         )}
-        <div className="grid min-h-full grid-cols-[minmax(0,1fr)] place-items-center px-5 pt-20 pb-28 sm:px-8 short:pt-10 short:pb-20">
+        <div className="grid min-h-full grid-cols-[minmax(0,1fr)] place-items-center px-5 pt-[clamp(2.5rem,9.4vh,5rem)] pb-[clamp(5rem,13.1vh,7rem)] sm:px-8 short:pt-10 short:pb-20">
           <div
             // Keyed, so each step starts fresh and comes in by itself.
             key={current}
