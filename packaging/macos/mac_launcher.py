@@ -313,6 +313,11 @@ def replace_folder(source: Path, target: Path) -> None:
     fresh = target.with_name(target.name + ".new")
     remove_folder(fresh)
     shutil.copytree(source, fresh, symlinks=True)
+    # The app may be read-only. The copy mustn't be, or it couldn't be replaced next time.
+    for root, _, names in os.walk(fresh):
+        for path in (Path(root), *(Path(root) / name for name in names)):
+            if not path.is_symlink():
+                path.chmod(path.stat().st_mode | (0o700 if path.is_dir() else 0o200))
     remove_folder(target)
     fresh.replace(target)
 

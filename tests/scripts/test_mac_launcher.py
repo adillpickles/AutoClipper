@@ -443,6 +443,21 @@ def test_the_settings_file_gets_a_salt_and_keeps_the_users_lines(
         assert path.stat().st_mode & 0o777 == 0o600
 
 
+def test_a_copy_of_a_read_only_app_can_be_replaced(tmp_path: Path) -> None:
+    source, target = tmp_path / "app", tmp_path / "copy"
+    (source / "folder").mkdir(parents=True)
+    (source / "folder" / "file").write_text("x")
+    (source / "folder" / "file").chmod(0o444)
+    (source / "folder").chmod(0o555)
+    try:
+        mac_launcher.replace_folder(source, target)
+        mac_launcher.replace_folder(source, target)
+        assert (target / "folder" / "file").read_text() == "x"
+    finally:
+        (source / "folder").chmod(0o755)
+        (source / "folder" / "file").chmod(0o644)
+
+
 def test_the_users_own_python_and_uv_settings_are_left_out(tmp_path: Path) -> None:
     paths = Paths(tmp_path / "r", tmp_path / "d", tmp_path / "l")
     theirs = {"PYTHONPATH": "x", "UV_INDEX_URL": "x", "VIRTUAL_ENV": "x", "DYLD_LIBRARY_PATH": "x"}
