@@ -6,17 +6,19 @@ its clip is one 9:16 crop. `follow_people` works out where that crop should be o
 1. **Read** (`_read`). One FFmpeg decode gives two pictures: every output frame at 64x36, to
    find the camera's cuts to the frame, and `SAMPLES_PER_S` frames a second at 640 px wide, to
    find the faces.
-2. **Shots** (`find_cuts`). A cut changes the whole picture at once. Each shot is planned on its
-   own, so the crop jumps exactly on the cut and never slides across it.
-3. **Faces** (`_link`, `_weights`). Faces are followed from sample to sample within a shot. When
-   several people are in it, each counts by the size of their face and by how much their mouth
-   has moved around that time (`mouth_motion`): the person talking moves theirs more.
+2. **Shots** (`find_cuts`, `_shots`). A cut changes the whole picture at once. Each shot is planned
+   on its own, so the crop jumps exactly on the cut and never slides across it. A flash or a page
+   that scrolls looks like several cuts in a moment: the crop holds until the last of them.
+3. **Faces** (`_link`, `_weights`). Faces are followed from sample to sample within a shot, and
+   one that never moves is a photo and is left out. When several people are in it, each counts by
+   the size of their face and by how much their mouth has moved around that time
+   (`mouth_motion`): the person talking moves theirs more.
 4. **Plan** (`plan_moves`). For every sample each place the crop could be gets a score: the
-   people wholly inside it, less any face its edge cuts through. The path with the best total is
-   kept, where every move costs `MOVE_COST`. So the crop stands still until moving is worth it:
-   it doesn't follow a glance or a short answer, can't drift, and goes back to the middle only
-   when nobody has been seen for a few seconds. A short move is eased; a jump to someone
-   elsewhere in the picture is a cut.
+   people wholly inside it, less any face its edge cuts through, or as much when it shows nobody
+   though somebody is there. The path with the best total is kept, where every move costs
+   `MOVE_COST`. So the crop stands still until moving is worth it: it doesn't follow a glance or
+   a short answer, can't drift, and goes back to the middle only when nobody has been seen for a
+   few seconds. A short move is eased; a jump to someone elsewhere in the picture is a cut.
 
 It applies only to a clip that shows people for much of its length, close up or several at once
 (`shows_people`); any other clip keeps the framing it has. It needs YuNet's landmarks, so without
@@ -64,6 +66,9 @@ _READ_TIMEOUT_S: Final = 120.0
 CUT_CHANGE: Final = 18.0
 CUT_RATIO: Final = 3.0
 
+# A shot shorter than this keeps the crop of the shot before it, unless it's the clip's last.
+_MIN_SHOT_S: Final = 0.5
+
 # People: a face this wide (share of the frame) is close up; several of at least the smaller
 # width make a group. The clip is followed when that much of it shows either.
 CLOSE_FACE: Final = 0.08
@@ -73,6 +78,11 @@ MIN_PEOPLE_SHARE: Final = 0.4
 _SMALL_FACE: Final = 0.45
 # A face seen in less than this share of its shot is a wrong detection.
 _MIN_SEEN: Final = 0.25
+
+# A face whose mouth moves less than this on average, over at least `_PHOTO_S`, is a photo: on
+# recorded streams photos measure 0.01-0.05 and a person who only listens 0.09 or more.
+_PHOTO: Final = 0.055
+_PHOTO_S: Final = 2.0
 
 # Mouth movement counts over this long around a sample.
 _TALK_S: Final = 3.0
@@ -121,6 +131,21 @@ def find_cuts(small: npt.NDArray[np.uint8]) -> list[int]:
         if value >= CUT_CHANGE and value >= CUT_RATIO * usual:
             cuts.append(i + 1)
     return cuts
+
+
+def _shots(cuts: Sequence[int], end: int) -> list[tuple[int, int, int]]:
+    """The shots of `end` frames as their first frame, the end of their own picture and their end.
+
+    The last two differ when moments too short to frame (`_MIN_SHOT_S`) follow a shot: it keeps
+    the crop through them. The last one is a shot the clip's end cuts short, so it stands alone.
+    """
+    shots: list[tuple[int, int, int]] = []
+    for first, stop in pairwise([0, *cuts, end]):
+        if shots and stop < end and stop - first < _MIN_SHOT_S * FRAMES_PER_S:
+            shots[-1] = (*shots[-1][:2], stop)
+        else:
+            shots.append((first, stop, stop))
+    return shots
 
 
 def _patch(gray: Frame, centre: tuple[float, float], width: float, height: float) -> npt.NDArray:
@@ -183,12 +208,14 @@ def _link(grays: Sequence[Frame], faces: Sequence[Sequence[FaceMarks]]) -> list[
             frame_width = grays[k].shape[1]
             people.append(Person(cx / frame_width, w / frame_width, track, motion))
         out.append(people)
-    counts: dict[int, int] = {}
-    for people in out:
-        for person in people:
-            counts[person.track] = counts.get(person.track, 0) + 1
-    enough = _MIN_SEEN * len(out)
-    return [[p for p in people if counts[p.track] >= enough] for people in out]
+    kept: set[int] = set()
+    for track in range(len(last)):
+        mine = [person for people in out for person in people if person.track == track]
+        moved = [person.motion for person in mine if person.motion is not None]
+        photo = len(moved) >= _PHOTO_S * SAMPLES_PER_S and float(np.mean(moved)) < _PHOTO
+        if len(mine) >= _MIN_SEEN * len(out) and not photo:
+            kept.add(track)
+    return [[person for person in people if person.track in kept] for people in out]
 
 
 def shows_people(samples: Sequence[Sequence[Person]]) -> bool:
@@ -233,14 +260,20 @@ def _scores(shot: Sequence[Sequence[Person]], places: npt.NDArray, half: float) 
         if not people:
             scores[k] = _NOBODY_CENTRE * (np.abs(places - 0.5) < 0.02)
             continue
+        empty = np.ones(len(places), dtype=bool)
         for person, weight in zip(people, weights, strict=True):
+            width = min(person.width, 1.8 * half)  # a face can be wider than the crop
             off = np.abs(places - person.x)
             # The room between the face and the crop's edge, in faces: whole with half a face
-            # to spare counts in full, cut through counts against it whoever it is.
-            room = (half - off - person.width / 2) / person.width
-            whole = np.clip(room / 0.5, 0.0, 1.0) - _OFF_CENTRE * (off / half) ** 2
+            # to spare, or all a large face can have, counts in full. Cut through counts
+            # against it whoever it is.
+            room = (half - off - width / 2) / width
+            enough = min(0.5, (half - width / 2) / width)
+            whole = np.clip(room / enough, 0.0, 1.0) - _OFF_CENTRE * (off / half) ** 2
             scores[k] += np.where(room >= 0, weight * whole, 0.0)
             scores[k] -= np.where((room < 0) & (room > -1), _CUT_FACE * max(weight, 0.25), 0.0)
+            empty &= room <= -1
+        scores[k] -= np.where(empty, _CUT_FACE, 0.0)  # no better than half a face
     return scores
 
 
@@ -392,11 +425,12 @@ def follow_people(
             small.append(frames)
             seen.extend(pool.map(look, sampled))
     frames = np.concatenate(small)
-    edges = [0, *find_cuts(frames), len(frames)]
     shots: list[tuple[float, float, list[list[Person]]]] = []
-    for first, end in pairwise(edges):
-        mine = seen[math.ceil(first / _SAMPLE_EVERY) : math.ceil(end / _SAMPLE_EVERY)]
+    for first, stop, end in _shots(find_cuts(frames), len(frames)):
+        k, k_stop, k_end = (math.ceil(frame / _SAMPLE_EVERY) for frame in (first, stop, end))
+        mine = seen[k:k_stop]
         people = _link([gray for gray, _ in mine], [faces for _, faces in mine])
+        people += [[] for _ in range(k_stop, min(k_end, len(seen)))]
         shots.append((first / FRAMES_PER_S, end / FRAMES_PER_S, people))
     followed = shows_people([people for _, _, shot in shots for people in shot])
     moves = plan_moves(shots, window) if followed else None

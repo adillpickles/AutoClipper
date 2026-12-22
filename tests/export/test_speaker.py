@@ -32,6 +32,8 @@ from autoclipper.export.reframe import (
 from autoclipper.export.speaker import (
     SAMPLES_PER_S,
     Person,
+    _link,  # pyright: ignore[reportPrivateUsage]
+    _shots,  # pyright: ignore[reportPrivateUsage]
     find_cuts,
     follow_people,
     mouth_motion,
@@ -90,6 +92,22 @@ def test_a_glance_away_moves_nothing_and_a_new_seat_is_followed_with_one_eased_m
     assert moved[1].ease_s > 0
     assert moved[1].at_s == pytest.approx(10, abs=0.6)
     assert holds(moved[1], seat)
+
+
+def test_a_large_face_that_leans_out_of_the_crop_is_followed_there_and_back() -> None:
+    middle, side = Person(0.48, 0.2, 0, 0.2), Person(0.76, 0.2, 0, 0.2)
+
+    moves = plan([*seconds(11, middle), *seconds(5, side), *seconds(12, middle)])
+
+    assert len(moves) == 3
+    assert all(map(holds, moves, (middle, side, middle)))
+    assert [m.at_s for m in moves[1:]] == pytest.approx([11, 16], abs=0.3)
+
+
+def test_a_face_wider_than_the_crop_stays_in_the_middle_of_it() -> None:
+    (move,) = plan(seconds(5, Person(0.6, 0.4, 0, 0.2)))
+
+    assert move.x == pytest.approx(0.6, abs=0.02)
 
 
 def test_a_camera_cut_jumps_exactly_on_the_cut() -> None:
@@ -213,6 +231,32 @@ def test_cuts_are_found_and_motion_flashes_and_noise_arent() -> None:
     assert find_cuts(noisy[:1]) == []
 
 
+def test_moments_too_short_to_frame_belong_to_the_shot_before() -> None:
+    # A flash between two scenes, then a page that scrolls, then a cut just before the clip ends.
+    assert _shots([100, 102, 300, 305, 311, 316, 890], 900) == [
+        (0, 100, 102),
+        (102, 300, 316),
+        (316, 890, 890),
+        (890, 900, 900),
+    ]
+    assert _shots([5], 900) == [(0, 5, 5), (5, 900, 900)]  # the first has none before it
+
+
+def test_photos_of_people_are_not_people() -> None:
+    rng = np.random.default_rng(8)
+    page = np.clip(rng.normal(120, 40, (180, 320)), 0, 255)
+    photos = [FaceMarks((x, 60, 30, 30), (x + 15.0, 82.0)) for x in range(10, 290, 40)]
+    noisy = [
+        np.clip(page + rng.normal(0, 1, page.shape), 0, 255).astype(np.uint8) for _ in range(20)
+    ]
+    alive = [
+        np.clip(page + rng.normal(0, 40, page.shape), 0, 255).astype(np.uint8) for _ in range(20)
+    ]
+
+    assert not shows_people(_link(noisy, [photos] * 20))
+    assert shows_people(_link(alive, [photos] * 20))
+
+
 def test_a_mouth_that_opens_moves_more_than_one_that_doesnt() -> None:
     def head(mouth: int, at: int = 60) -> np.ndarray:
         rng = np.random.default_rng(2)
@@ -298,6 +342,17 @@ def test_the_clip_shows_the_person_in_every_frame_across_cuts(tmp_path: Path) ->
         assert square[1] - square[0] >= 33  # whole: 40 px of a 101 px wide crop
         assert square[0] > 0
         assert square[1] < 90
+
+
+@pytest.mark.ffmpeg
+def test_a_flash_between_two_scenes_is_one_jump(tmp_path: Path) -> None:
+    video = tmp_path / "flash.mp4"
+    draw_video(video, [(2, 60, 20), (0.1, 250, None), (2, 110, 250)])
+
+    moves = follow_people(video, Interval(0, 4.1), SIZE, find_square)
+
+    assert moves is not None
+    assert [(m.at_s, m.ease_s) for m in moves] == [(0, 0), (2.1, 0)]
 
 
 @pytest.mark.ffmpeg
