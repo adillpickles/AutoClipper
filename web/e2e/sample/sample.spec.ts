@@ -415,11 +415,11 @@ test("List and Timeline views, Back from Why, and reload suspension on Library w
   await row.getByRole("button", { name: /^open clip 2$/i }).click();
   await expect(sample.tourStep("why")).toBeVisible();
   // The tour opened the clip in place (no history entry); closing it takes the tour back to its
-  // first step. By keyboard: on a phone the tour card sits over the pop-up's Close button.
+  // first step. On a phone too, the tour card leaves the pop-up's Close button in reach.
   await results.clipDialog
     .first()
     .getByRole("button", { name: /^close$/i })
-    .press("Enter");
+    .click();
   await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
   await expect(sample.tourStep("open-first")).toBeVisible();
 
