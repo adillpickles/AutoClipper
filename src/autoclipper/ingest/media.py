@@ -187,6 +187,10 @@ NORMALIZE_TIMEOUT_S: Final = 3600.0
 # yt-dlp's file name (without extension) while a download is incomplete.
 _STAGING_SUFFIX: Final = ".download"
 
+# The key in a ``.ytdl`` checkpoint's ``extra_state`` that says how many bytes of the ``.part``
+# file it covers (`autoclipper.ingest.hls`).
+PART_BYTES: Final = "part_bytes"
+
 # A download's progress is passed on at most this often, or when it has moved this much (#287);
 # yt-dlp calls its hooks for every chunk of every fragment.
 PROGRESS_INTERVAL_S: Final = 1.0
@@ -988,29 +992,44 @@ def _discard_unresumable_partials(directory: Path, stem: str) -> None:
     (``_prepare_frag_download`` in yt_dlp/downloader/fragment.py). Deleting the partial files
     makes it start clean. A plain HTTP download (which has no ``.ytdl``) then restarts instead
     of resuming; Twitch VODs are HLS.
+
+    A ``.part`` file longer than its checkpoint covers (`PART_BYTES`: the app closed before
+    writing the next one) is cut back to it, and a shorter one starts again.
     """
     if not directory.is_dir():
         return
     part_name = re.compile(rf"{re.escape(stem)}\.{_EXTENSION.pattern}\.part")
     for part in directory.iterdir():
-        if not part_name.fullmatch(part.name) or part.stat().st_size == 0:
+        size = part.stat().st_size
+        if not part_name.fullmatch(part.name) or size == 0:
             continue
-        if not _readable_checkpoint(part.with_suffix(".ytdl")):
+        covered = _checkpoint_bytes(part.with_suffix(".ytdl"), size)
+        if covered is None or covered > size:
             log.warning("restarting download: partial file has no usable .ytdl path=%s", part)
             _delete_staging_files(directory, stem)
             return
+        if covered < size:
+            os.truncate(part, covered)
 
 
-def _readable_checkpoint(path: Path) -> bool:
+def _checkpoint_bytes(path: Path, part_size: int) -> int | None:
+    """How much of a ``.part`` file of `part_size` its checkpoint covers; None if unreadable.
+
+    All of it when the checkpoint doesn't say (yt-dlp's own, from an earlier version).
+    """
     try:
         data: object = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return None
     # The shape yt-dlp writes: {"downloader": {"current_fragment": {"index": <int>}, ...}}.
     downloader = data.get("downloader") if isinstance(data, dict) else None
     fragment = downloader.get("current_fragment") if isinstance(downloader, dict) else None
     index = fragment.get("index") if isinstance(fragment, dict) else None
-    return isinstance(index, int) and not isinstance(index, bool) and index >= 0
+    if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+        return None
+    state = downloader.get("extra_state") if isinstance(downloader, dict) else None
+    covered = state.get(PART_BYTES) if isinstance(state, dict) else None
+    return covered if isinstance(covered, int) else part_size
 
 
 def _delete_staging_files(directory: Path, stem: str) -> None:

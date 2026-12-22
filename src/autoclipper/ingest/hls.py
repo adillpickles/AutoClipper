@@ -8,6 +8,10 @@ one at a time, so `ParallelHlsFD` closes them:
 - **The checkpoint.** The ``.ytdl`` file must say how many fragments the ``.part`` file holds,
   but the threads write their own count of finished fragments into the same field, so it could
   name one that isn't appended yet. A resumed download would then skip audio without an error.
+  Finished fragments are also appended in bursts, so closing the app is more likely to land
+  between an append and its checkpoint, or halfway through writing one. The checkpoint
+  therefore also says how many bytes of the ``.part`` file it covers (`PART_BYTES`), for the
+  next run to cut off the rest, and replaces the last one in one step.
 - **A fragment that fails for good.** Its thread closes the ``.part`` file, which may still be
   getting earlier fragments. Their checkpoint was written anyway, and the error reported was the
   closed file, not the failed request.
@@ -19,17 +23,22 @@ Importing this module imports yt-dlp, which takes about a second: import it wher
 """
 
 import contextlib
+import json
 import queue
 import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Executor, Future, wait
+from pathlib import Path
 from typing import Any, Final
 
 from yt_dlp import YoutubeDL
 from yt_dlp.downloader import get_suitable_downloader
 from yt_dlp.downloader.hls import HlsFD
 from yt_dlp.utils import DownloadCancelled
+
+from autoclipper.fsutil import replace_with_retry
+from autoclipper.ingest.media import PART_BYTES
 
 # How often a wait for a fragment looks up: on Windows, Ctrl+C can't interrupt an endless wait.
 _WAIT_S: Final = 0.2
@@ -147,6 +156,7 @@ class ParallelHlsFD(HlsFD):
         path: str = ctx["fragment_filename_sanitized"]
         index = int(path.rpartition("-Frag")[2])
         try:
+            size = ctx["dest_stream"].tell() + len(frag_content)
             ctx["dest_stream"].write(frag_content)
         except ValueError:
             # A later fragment failed for good and closed the file. This one stays on disk for
@@ -154,8 +164,19 @@ class ParallelHlsFD(HlsFD):
             return
         with contextlib.suppress(ValueError):  # closed since the write, which flushed it
             ctx["dest_stream"].flush()
-        self._write_ytdl_file({**ctx, "fragment_index": index})  # pyright: ignore[reportAttributeAccessIssue]
+        self._write_ytdl_file({**ctx, "fragment_index": index, "extra_state": {PART_BYTES: size}})
         self.try_remove(path)
+
+    def _write_ytdl_file(self, ctx: dict[str, Any]) -> None:
+        # yt-dlp's format, but never half written: `extra_state` is its field for the like.
+        path = Path(self.ytdl_filename(ctx["filename"]))
+        checkpoint = {
+            "current_fragment": {"index": ctx["fragment_index"]},
+            "extra_state": ctx.get("extra_state") or {PART_BYTES: 0},  # nothing appended yet
+        }
+        new = path.with_name(f"{path.name}.new")
+        new.write_text(json.dumps({"downloader": checkpoint}), encoding="utf-8")
+        replace_with_retry(new, path)
 
 
 class HlsYoutubeDL(YoutubeDL):

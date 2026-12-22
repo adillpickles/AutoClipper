@@ -16,6 +16,7 @@ import pytest
 from yt_dlp.downloader.hls import HlsFD
 from yt_dlp.utils import DownloadError
 
+from autoclipper.ingest import hls
 from autoclipper.ingest.media import (
     TWITCH_CONCURRENT_FRAGMENTS,
     DownloadNetworkError,
@@ -182,6 +183,44 @@ def test_a_failed_fragment_loses_none_of_the_earlier_ones(
             download(server, tmp_path)
     # The failed request is what's reported, not the closed file.
     assert isinstance(classify_download_error(failed.value, "9000000001"), DownloadNetworkError)
+    server.status.clear()
+
+    assert download(server, tmp_path) == AUDIO
+
+
+@pytest.mark.parametrize("joined", [1, 3])
+def test_closing_between_a_join_and_its_checkpoint_neither_repeats_nor_restarts(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, joined: int
+) -> None:
+    checkpoints: list[Path] = []
+
+    def replace(new: Path, path: Path) -> None:
+        checkpoints.append(new)
+        if len(checkpoints) == joined + 1:  # the first is written before any segment
+            raise KeyboardInterrupt
+        new.replace(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(hls, "replace_with_retry", replace)
+        with pytest.raises(KeyboardInterrupt):
+            download(server, tmp_path)
+    part = tmp_path / f"{STEM}.mp4.part"
+    assert part.read_bytes() == b"".join(SEGMENTS[:joined])  # one more than the checkpoint says
+    server.requested.clear()
+
+    assert download(server, tmp_path) == AUDIO
+
+    assert not set(range(joined - 1)) & set(server.requested)
+
+
+def test_a_partial_file_shorter_than_its_checkpoint_starts_again(
+    server: Server, tmp_path: Path
+) -> None:
+    server.status[2] = 404
+    with pytest.raises(DownloadError):
+        download(server, tmp_path)
+    part = tmp_path / f"{STEM}.mp4.part"
+    part.write_bytes(part.read_bytes()[:-1])
     server.status.clear()
 
     assert download(server, tmp_path) == AUDIO
