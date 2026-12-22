@@ -48,7 +48,7 @@ import type {
   ProfileSettings,
   VodInfo,
 } from "@/lib/api/types";
-import { parseVod } from "@/lib/api/vod";
+import { isYouTubeVideoId, parseVod } from "@/lib/api/vod";
 import { channelPageHref } from "@/lib/library";
 import { formatBroadcastDate, localFileName } from "@/lib/format";
 import {
@@ -615,6 +615,7 @@ export function SetupView() {
                 draft={current}
                 activity={activity}
                 disabled={!rangeEditable(info.duration_s)}
+                youtube={isYouTubeVideoId(info.video_id)}
                 onStart={(s) =>
                   setDraft((d) =>
                     d ? withRangeStart(d, s, info.duration_s) : d,

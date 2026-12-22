@@ -359,9 +359,10 @@ export function isWholeRange(draft: RangeOf, durationS: number): boolean {
 export function rangeReadout(
   draft: RangeOf,
   durationS: number,
+  youtube = false,
 ): { span: string; length: string | null } {
   if (isWholeRange(draft, durationS))
-    return { span: "Whole stream", length: null };
+    return { span: youtube ? "Whole video" : "Whole stream", length: null };
   return {
     span: `${formatClock(draft.rangeStartS)} – ${formatClock(draft.rangeEndS)}`,
     length: formatSpan(draft.rangeEndS - draft.rangeStartS),

@@ -1,7 +1,8 @@
 "use client";
 
 // Where a clip's 0 to 100 number comes from. A trained model's number is the clip's place on the
-// stream's own scale; the fallback's is its letter grades, each counting a set amount.
+// stream's own scale, and YouTube's Most replayed number is how replayed it was; the fallback's
+// is its letter grades, each counting a set amount.
 
 import { SCORE_TEXT, scoreTone } from "@/lib/score";
 import {
@@ -26,10 +27,13 @@ function StreamScale({
   picks,
   pick,
   shown,
+  ends,
 }: {
   picks: readonly ClipPick[];
   pick: ClipPick;
   shown: number;
+  /** What 0 and 100 mean. */
+  ends: readonly [string, string];
 }) {
   return (
     <span className="flex flex-col gap-1.5" data-testid="stream-scale">
@@ -59,8 +63,8 @@ function StreamScale({
         </span>
       </span>
       <span className="flex justify-between gap-4 text-2xs text-ink-secondary">
-        <span>0: beats 9 in 10 pieces</span>
-        <span className="text-right">100: the best piece</span>
+        <span>{ends[0]}</span>
+        <span className="text-right">{ends[1]}</span>
       </span>
     </span>
   );
@@ -68,9 +72,18 @@ function StreamScale({
 
 export function GradePicture({ e, pick }: { e: Explanation; pick: ClipPick }) {
   if (pick.displayScore === null) return null;
-  if (e.modelRating)
+  if (e.modelRating || e.scoredFrom === "most_replayed")
     return (
-      <StreamScale picks={e.picks} pick={pick} shown={pick.displayScore} />
+      <StreamScale
+        picks={e.picks}
+        pick={pick}
+        shown={pick.displayScore}
+        ends={
+          e.modelRating
+            ? ["0: beats 9 in 10 pieces", "100: the best piece"]
+            : ["0: not replayed", "100: the most replayed part"]
+        }
+      />
     );
   return (
     <span className="flex flex-col gap-1.5">

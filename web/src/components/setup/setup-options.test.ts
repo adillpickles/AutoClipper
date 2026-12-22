@@ -419,6 +419,7 @@ describe("rangeReadout", () => {
       span: "Whole stream",
       length: null,
     });
+    expect(rangeReadout(draft, 4 * HOUR + 0.4, true).span).toBe("Whole video");
   });
 
   it("gives a part's ends and length", () => {
