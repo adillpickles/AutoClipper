@@ -6,6 +6,7 @@ values or local filesystem paths.
 """
 
 import importlib
+import sys
 from typing import Final, Literal
 
 from autoclipper.config import MissingSettingError, Settings
@@ -50,6 +51,9 @@ _DESKTOP_FIXES: Final[dict[str, str]] = {
         "choose AutoClipper > Modify."
     ),
     "twitch_credentials": "Add your Twitch keys in Settings > Twitch keys.",
+}
+_MAC_FIXES: Final[dict[str, str]] = _DESKTOP_FIXES | {
+    "captions": "In the menu at the top of the screen, choose AutoClipper > Repair AutoClipper.",
 }
 _DESKTOP_MESSAGES: Final[dict[str, str]] = {
     "ffmpeg": "AutoClipper's video tools aren't ready, so it can't cut clips yet.",
@@ -392,15 +396,16 @@ def _worst_status(checks: tuple[PreflightCheck, ...]) -> PreflightStatus:
 
 
 def _for_desktop(check: PreflightCheck) -> PreflightCheck:
-    """Swap developer instructions for what a Windows app user can do (#70)."""
+    """Swap developer instructions for what a user of the installed app can do (#70)."""
     if check.status == "ok":
         return check
     if check.source == "config":
         # Someone set this tool's path by hand; their own setting is the thing to fix.
         return check
     update: dict[str, str] = {}
-    if check.name in _DESKTOP_FIXES:
-        update["fix"] = _DESKTOP_FIXES[check.name]
+    fixes = _MAC_FIXES if sys.platform == "darwin" else _DESKTOP_FIXES
+    if check.name in fixes:
+        update["fix"] = fixes[check.name]
     if check.name in _DESKTOP_MESSAGES:
         update["message"] = _DESKTOP_MESSAGES[check.name]
     return check.model_copy(update=update) if update else check
@@ -411,8 +416,8 @@ def run_preflight(
 ) -> PreflightReport:
     """Run all local readiness checks and summarize their worst status.
 
-    `desktop` (the Windows app, ``autoclipper serve --desktop``) replaces the developer fixes
-    (uv commands, ``.env.example``, mock mode) with steps an installed app's user can take.
+    `desktop` (the Windows and Mac apps, ``autoclipper serve --desktop``) replaces the developer
+    fixes (uv commands, ``.env.example``, mock mode) with steps an installed app's user can take.
     """
     checks = (
         check_ffmpeg(settings),
