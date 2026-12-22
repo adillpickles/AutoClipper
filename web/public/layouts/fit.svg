@@ -1,10 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" overflow="hidden">
-  <!-- The default view is the 16:9 source. The layout URLs select one 9:16 view. -->
-  <view id="center_crop" viewBox="0 180 180 320"/>
-  <view id="stacked" viewBox="180 180 180 320"/>
-  <view id="fit" viewBox="360 180 180 320"/>
-  <view id="screenshare" viewBox="540 180 180 320"/>
-
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 320" overflow="hidden">
   <defs>
     <!-- Static image documents cannot inherit the page's CSS variables. The palette uses
          AutoClipper's canvas, control, ink, violet and pink, with tints for the scene. -->
@@ -16,9 +10,6 @@
       <stop stop-color="#735a76"/>
       <stop offset="1" stop-color="#312639"/>
     </linearGradient>
-    <filter id="blur" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="10"/>
-    </filter>
 
     <!-- Facecam region, 80 × 60, placed at (6, 114) in the source. -->
     <g id="facecam">
@@ -79,6 +70,9 @@
         <rect x=".75" y=".75" width="78.5" height="58.5" fill="none" stroke="#c4b5fd" stroke-width="1.5"/>
       </g>
     </g>
+    <filter id="blur" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
 
     <g id="center">
       <svg width="180" height="320" viewBox="109.375 0 101.25 180" overflow="hidden">
@@ -87,38 +81,11 @@
     </g>
   </defs>
 
-  <use href="#source"/>
-
-  <!-- Fill: a centered 9:16 crop of the 16:9 frame. -->
-  <use href="#center" y="180"/>
-
-  <!-- Split facecam: a 35% top pane, then gameplay shifted clear of the inset. -->
-  <svg x="180" y="180" width="180" height="320" overflow="hidden">
-    <svg width="180" height="112" viewBox="0 0 80 60" preserveAspectRatio="xMidYMid slice" overflow="hidden">
-      <use href="#facecam"/>
-    </svg>
-    <svg y="112" width="180" height="208" viewBox="88 0 155.76923 180" overflow="hidden">
-      <use href="#source"/>
-    </svg>
-    <path d="M0 112h180" stroke="#0e0e10" stroke-width="2"/>
-  </svg>
-
   <!-- Full frame: the 16:9 source fits at full width, centered over its blurred center crop.
        The backdrop is dimmed and the frame outlined, so it never reads as Fill when small. -->
-  <svg x="360" y="180" width="180" height="320" overflow="hidden">
-    <rect width="180" height="320" fill="#232327"/>
-    <use href="#center" filter="url(#blur)" opacity=".45"/>
-    <rect width="180" height="320" fill="#0e0e10" opacity=".5"/>
-    <use href="#source" transform="translate(0 109.375) scale(.5625)"/>
-    <rect x=".75" y="110.125" width="178.5" height="99.75" fill="none" stroke="#ddd6fe" stroke-width="1.5" opacity=".7"/>
-  </svg>
-
-  <!-- Screen share: the full 16:9 source across the top, with a facecam crop below. -->
-  <svg x="540" y="180" width="180" height="320" overflow="hidden">
-    <use href="#source" transform="scale(.5625)"/>
-    <svg y="101.25" width="180" height="218.75" viewBox="0 0 80 60" preserveAspectRatio="xMidYMid slice" overflow="hidden">
-      <use href="#facecam"/>
-    </svg>
-    <path d="M0 101.25h180" stroke="#0e0e10" stroke-width="2"/>
-  </svg>
+  <rect width="180" height="320" fill="#232327"/>
+  <use href="#center" filter="url(#blur)" opacity=".45"/>
+  <rect width="180" height="320" fill="#0e0e10" opacity=".5"/>
+  <use href="#source" transform="translate(0 109.375) scale(.5625)"/>
+  <rect x=".75" y="110.125" width="178.5" height="99.75" fill="none" stroke="#ddd6fe" stroke-width="1.5" opacity=".7"/>
 </svg>

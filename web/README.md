@@ -44,7 +44,7 @@ Clip downloads include the channel, UTC VOD date, moment title or rank, and star
 | `npm run mock-media`      | Generate the sample videos mock mode plays (needs FFmpeg)               |
 | `npm run sample:test-set` | Write the synthetic sample set the sample e2e tests use (needs FFmpeg)  |
 
-The layout pictures are hand-drawn in `public/layouts/previews.svg`. The default view shows the 16:9 source frame, and the four named 9:16 views reuse its gameplay and facecam artwork with the renderer's framing (`plan_reframe` in `src/autoclipper/export/reframe.py`). Edit the SVG to update the artwork.
+The layout pictures are hand-drawn in `public/layouts/`. `source.svg` is the 16:9 source frame, and the four 9:16 layouts each have their own file, which repeats its gameplay and facecam artwork with the renderer's framing (`plan_reframe` in `src/autoclipper/export/reframe.py`). Change the artwork in all five files; a test checks that they match.
 
 Before you push, run what CI runs ([`.github/workflows/web.yml`](../.github/workflows/web.yml)):
 
