@@ -9,7 +9,7 @@ import { CaptionSampleText } from "./style-samples";
 
 /**
  * A 9:16 composition of the same source frame, following the renderer's framing. Each layout has
- * its own file: Safari and the Mac app don't draw one named view of a shared SVG.
+ * its own file: Safari doesn't draw one named view of a shared SVG.
  */
 export function layoutPreviewSrc(layout: SetupLayout): string {
   return `/layouts/${layout}.svg`;
