@@ -1,0 +1,43 @@
+# AutoClipper for Mac
+
+AutoClipper finds the best moments in a long Twitch stream and turns them into vertical clips or one highlights video. It runs on macOS 14 (Sonoma) or newer, on Apple silicon and Intel Macs.
+
+## Install
+
+1. Open **`AutoClipper.dmg`** and drag **AutoClipper** onto **Applications**.
+2. Open AutoClipper from Applications.
+
+## If macOS won't open it
+
+AutoClipper isn't registered with Apple yet, so macOS stops it the first time. It may say Apple can't check it for malicious software, or couldn't verify that it's free of malware. Only do this if you got AutoClipper from [its GitHub page](https://github.com/adillpickles/AutoClipper/releases) or built it yourself:
+
+1. Click **Done**, not **Move to Trash**.
+2. Open **System Settings > Privacy & Security** and scroll down. Next to the line about AutoClipper, click **Open Anyway**.
+3. Click **Open** and enter your password if macOS asks.
+
+You only do this once. If **Open Anyway** isn't there, open AutoClipper again and look right after that.
+
+If macOS says AutoClipper **is damaged**, there is no Open Anyway button. Open **Terminal**, paste this line and press Return, then open AutoClipper again:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/AutoClipper.app
+```
+
+## First launch
+
+The first time, AutoClipper downloads its components (about 230 MB, once). This takes a few minutes. If you close it or lose your connection, open it again and it carries on. After that, it opens in a few seconds.
+
+A short welcome screen then sets up the tools and your Twitch keys. The steps are the same as in the Windows app: [add your Twitch keys](windows-app.md#add-your-twitch-keys).
+
+Clips you download go to your **Downloads** folder. Closing the window quits AutoClipper.
+
+## Something isn't working
+
+- **An error when it opens:** do what the message says. If it fails again, choose **Copy details** and paste them into a [report](https://github.com/adillpickles/AutoClipper/issues). Your user name, keys and tokens are left out.
+- **The download fails but websites open:** some school and work networks block it. Try another network, such as a phone hotspot, for this one download.
+- **Something is broken or captions are missing:** in the menu at the top of the screen, choose **AutoClipper > Repair AutoClipper**. Your clips and settings stay.
+- **Logs:** choose **AutoClipper > Open Logs**.
+
+## Uninstall
+
+Quit AutoClipper and drag it from Applications to the Trash. To delete your clips, settings and its components too, also delete the folder `~/Library/Application Support/AutoClipper` (in Finder, choose **Go > Go to Folder** and paste it).
