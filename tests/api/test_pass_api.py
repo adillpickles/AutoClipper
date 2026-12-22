@@ -737,6 +737,26 @@ def test_a_pipeline_job_without_a_lookup_gets_its_thumbnail_from_twitch(
     assert summary["duration_s"] is not None
 
 
+def test_a_reanalysis_after_a_restart_keeps_what_the_earlier_job_knew(
+    make: Make, tmp_path: Path
+) -> None:
+    client, service = _pipeline(make, tmp_path, helix_factory=_lookup_helix)
+    client.get(f"{API}/vods/lookup", params={"vod": "9100000001"})
+    first = _summary(client, _job(client, "9100000001")["job_id"])
+    assert first["thumbnail_url"] is not None
+
+    # A restarted server remembers its jobs, not its lookups. No Twitch here either, as for a
+    # YouTube video.
+    service._vod_infos.clear()  # pyright: ignore[reportPrivateUsage]
+    again = client.post(f"{API}/jobs/{first['job_id']}/reanalyze")
+
+    assert again.status_code == 201
+    second = _summary(client, again.json()["job_id"])
+    assert second["job_id"] != first["job_id"]
+    for name in ("title", "duration_s", "thumbnail_url", "profile_image_url", "broadcaster_login"):
+        assert second[name] == first[name]
+
+
 def test_a_failed_twitch_call_leaves_the_job_to_its_analysis(make: Make, tmp_path: Path) -> None:
     def tools() -> IngestTools:
         return IngestTools(helix=_fake_helix(httpx.Response(500, json={})))
