@@ -742,7 +742,7 @@ export interface UpdateSettingsRequest {
 
 /** Storage groups and cleanup (contract § 9.13). */
 export type StorageGroupId =
-  "source_media" | "renders" | "working" | "kept" | "output_folder";
+  "source_media" | "uploads" | "renders" | "working" | "kept" | "output_folder";
 
 export interface StorageGroup {
   id: StorageGroupId;
@@ -765,7 +765,7 @@ export interface StorageUsage {
   busy: boolean;
 }
 
-export type StorageTarget = "source_media" | "renders" | "working";
+export type StorageTarget = "source_media" | "uploads" | "renders" | "working";
 
 export interface StorageCleanupRequest {
   target: StorageTarget;

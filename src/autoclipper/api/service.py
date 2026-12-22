@@ -1520,7 +1520,10 @@ class MockService:
         """Whether any job, render, copy or background fetch is in flight (lock held)."""
         if self._active_fetches or self._active_copies or self._deleting:
             return True
-        if self._settles_queued or any(r.copy_held for r in self._renders.values()):
+        # A waiting copy counts from the moment its render is done, before it's on the queue.
+        if self._settles_queued or any(
+            r.copy_held or r.copy_pending for r in self._renders.values()
+        ):
             return True
         if not self._fetch_queue.empty() or not self._copy_queue.empty():
             return True
@@ -1629,7 +1632,7 @@ class MockService:
             StorageGroup(
                 id=group_id,
                 bytes=scan.groups[group_id],
-                deletable=group_id in storage.DELETABLE,
+                deletable=group_id in storage.DELETABLE and self.job_runner == "pipeline",
             )
             for group_id in storage.GROUP_ORDER
         )
@@ -1647,6 +1650,8 @@ class MockService:
     def cleanup_storage(self, request: StorageCleanupRequest) -> StorageCleanupResult:
         """Remove one safe group of app-owned files, or one VOD's source media (§ 9.13).
 
+        The mock server refuses with `409 storage_read_only`: it shares its folders with the
+        real one, so the downloads, clips and uploads in them aren't its own.
         Refuses with `409 storage_in_use` while any job, render, copy or fetch is active
         (global actions) or while that VOD is being analyzed/rendered/previewed (per-VOD).
         Deletion and the in-memory cleanup run under the service lock, so no work can start
@@ -1671,6 +1676,13 @@ class MockService:
                     "The request is invalid: video_id has an invalid value.",
                     {"fields": ["video_id"]},
                 ) from None
+        if self.job_runner == "mock":
+            raise ApiException(
+                409,
+                "storage_read_only",
+                "This is the demo server, so it can't delete files. Start AutoClipper normally "
+                "to free up space.",
+            )
         with self._lock:
             if video_id is None:
                 if self._storage_busy_locked():
@@ -1697,6 +1709,11 @@ class MockService:
                     own_videos=self._own_videos_locked(),
                 )
                 self._after_source_cleanup_locked(video_id)
+            elif request.target == "uploads":
+                count = storage.cleanup_uploads(
+                    artifacts_dir, output_folder, own_videos=self._own_videos_locked()
+                )
+                self._after_source_cleanup_locked(None)
             elif request.target == "renders":
                 count = storage.cleanup_renders(artifacts_dir, output_folder)
             else:
@@ -2141,19 +2158,22 @@ class MockService:
                 "That video file can't be opened. Check the path and that it's a complete video "
                 "file.",
             )
+        upload_path: Path | None = None
+        missing_upload = ApiException(
+            422,
+            "invalid_video_upload",
+            "The uploaded video file is missing or can't be opened. Upload the video again.",
+        )
         if request.upload_id is not None:
             upload_path = self._resolve_upload_path(request.upload_id)
             if (
                 upload_path is None
                 or not validate_video_file(upload_path, probe_video=self.probe_video)[0]
             ):
-                raise ApiException(
-                    422,
-                    "invalid_video_upload",
-                    "The uploaded video file is missing or can't be opened. Upload the video "
-                    "again.",
-                )
+                raise missing_upload
         with self._lock:
+            if upload_path is not None and not upload_path.is_file():
+                raise missing_upload  # freed in Settings → Storage since the check above (§ 9.13)
             key = _key_for(video_id, request.video_path, request.upload_id, job_options)
             reusable = self._active_job(key) if request.reanalyze else self._reusable_job(key)
             added: JobOutputs | None = None
@@ -2165,6 +2185,12 @@ class MockService:
                 if self._prefill_vod_locked(reusable, only_missing=True):
                     reusable.times.updated_at = self.clock()
                     self._persist_job(reusable)
+                asked = job_options
+                if options is None and "clip_count" not in request.model_fields_set:
+                    # Not chosen this time, so the job keeps the count it has (§ 3.1).
+                    asked = job_options.model_copy(
+                        update={"clip_count": reusable.options.clip_count}
+                    )
                 model, added, count_changed, result_update = self._merge_reuse_locked(
                     reusable, asked
                 )
@@ -2185,12 +2211,6 @@ class MockService:
                     upload_id=request.upload_id,
                     options=job_options,
                 )
-                asked = job_options
-                if options is None and "clip_count" not in request.model_fields_set:
-                    # Not chosen this time, so the job keeps the count it has (§ 3.1).
-                    asked = job_options.model_copy(
-                        update={"clip_count": reusable.options.clip_count}
-                    )
                 self._prefill_vod_locked(record)
                 self._persist_job(record)
                 self._next_seq = next_seq

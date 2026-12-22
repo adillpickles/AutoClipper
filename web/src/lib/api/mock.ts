@@ -1873,6 +1873,7 @@ export function createMockClient(
       return {
         groups: [
           { id: "source_media", bytes: 0, deletable: true },
+          { id: "uploads", bytes: 0, deletable: true },
           { id: "renders", bytes: 0, deletable: true },
           { id: "working", bytes: 0, deletable: true },
           { id: "kept", bytes: 0, deletable: false },

@@ -17,6 +17,7 @@ import { formatBytes } from "@/lib/format";
 
 const LABELS: Record<StorageGroup["id"], string> = {
   source_media: "Downloaded videos and audio",
+  uploads: "Videos you added",
   renders: "Rendered clips and highlights",
   working: "Working files and caches",
   kept: "Analysis results and app data",
@@ -76,6 +77,10 @@ function ConfirmDialog({
     title = "Delete downloaded videos and audio?";
     body = `Frees ${size}. Results and finished clips stay. New exports download a stream again, which only works while it’s still on Twitch. YouTube videos need a re-analyze first.`;
     confirm = "Delete videos and audio";
+  } else if (target === "uploads") {
+    title = "Delete the videos you added?";
+    body = `Frees ${size}. Your original files, results and finished clips stay. To preview or export from one of these videos again, you’ll need to add it again.`;
+    confirm = "Delete videos";
   } else if (target === "renders") {
     title = "Delete rendered clips and highlights?";
     const copies = usage.groups.find((g) => g.id === "output_folder");
@@ -158,7 +163,7 @@ function ConfirmDialog({
 /**
  * Settings → Storage (contract § 9.13): disk use by group, per-VOD downloaded source
  * sizes, free space and cleanup actions with one confirmation dialog each. The output
- * folder, analysis results, uploads, settings and tools are never offered for deletion.
+ * folder, analysis results, settings and tools are never offered for deletion.
  */
 export function StorageSection({
   initial,
@@ -322,7 +327,7 @@ export function StorageSection({
           </div>
         ))}
       </div>
-      {sourceGroup !== undefined && usage.vods.length > 0 && (
+      {sourceGroup?.deletable && usage.vods.length > 0 && (
         <details className="rounded-card border border-border-subtle px-4 py-3">
           <summary className="cursor-pointer text-sm font-medium text-ink-primary">
             Delete one video’s downloads

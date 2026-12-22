@@ -1,10 +1,11 @@
 """Disk-use accounting and safe cleanup for the API (docs/architecture/api-contract.md § 9.13).
 
 Only files inside AutoClipper's own ``data/`` and ``artifacts/`` folders are counted or
-removed. The output folder, analysis results, uploads, the library database, model runs and
-the rest of the kept set are never touched. Symlinks and junctions are never followed, and
-only regular files are deleted; directories that end up empty under a cleaned root are
-removed afterwards (the roots themselves stay).
+removed. The output folder, analysis results, the library database, the facecam memory, model
+runs and the rest of the kept set are never touched. Symlinks and junctions are never followed,
+and only regular files are deleted; directories that end up empty under a cleaned root are
+removed afterwards (the roots themselves stay). Each group's size and its cleanup go through the
+same file listing, so a size shown is what a cleanup removes.
 """
 
 import contextlib
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
+from autoclipper.api.uploads import ALLOWED_VIDEO_EXTENSIONS, UPLOAD_ID_PATTERN
 from autoclipper.ingest.media import (
     InvalidVideoIdError,
     video_id_from_path_key,
@@ -25,16 +27,21 @@ from autoclipper.ingest.media import (
 
 log = logging.getLogger(__name__)
 
-type GroupId = Literal["source_media", "renders", "working", "kept", "output_folder"]
+type GroupId = Literal["source_media", "uploads", "renders", "working", "kept", "output_folder"]
 
 GROUP_ORDER: Final[tuple[GroupId, ...]] = (
     "source_media",
+    "uploads",
     "renders",
     "working",
     "kept",
     "output_folder",
 )
-DELETABLE: Final[frozenset[GroupId]] = frozenset({"source_media", "renders", "working"})
+DELETABLE: Final[frozenset[GroupId]] = frozenset({"source_media", "uploads", "renders", "working"})
+
+_RENDER_DIRS: Final = ("exports", "highlights")
+_WORKING_ARTIFACT_DIRS: Final = ("media", "cache", "mock-media")
+_WORKING_DATA_DIRS: Final = ("interim/transcripts", "raw/chat")
 
 # File names beside the library database that belong to it (WAL mode sidecars).
 _LIBRARY_FILES: Final = (
@@ -48,7 +55,8 @@ _LIBRARY_FILES: Final = (
     "library-mock.db-journal",
     "ai-helper.json",
 )
-_KEPT_ARTIFACT_DIRS: Final = ("analysis", "uploads", "models", "reports", "features")
+# `facecam` is the learned webcam positions: tiny, and slow to learn again.
+_KEPT_ARTIFACT_DIRS: Final = ("analysis", "facecam", "models", "reports", "features")
 _KEPT_DATA_DIRS: Final = ("processed", "splits")
 _KEPT_DATA_FILES: Final = ("catalog.parquet",)
 
@@ -170,6 +178,8 @@ def _iter_files(root: Path, output_folder: Path | None = None) -> Iterator[tuple
     if _is_link(root) or not root.is_dir():
         return
     excluded = _exclude_checker(output_folder)
+    if excluded(root):  # the whole folder is inside the output folder
+        return
     check = _root_has_excluded(root, output_folder)
     stack = [root]
     while stack:
@@ -198,6 +208,18 @@ def _iter_files(root: Path, output_folder: Path | None = None) -> Iterator[tuple
 
 def _dir_bytes(root: Path, output_folder: Path | None = None) -> int:
     return sum(size for _path, size in _iter_files(root, output_folder))
+
+
+def _open_roots(base: Path, names: Iterable[str]) -> Iterator[Path]:
+    """The folders `names` of `base`, without any that is reached through a link."""
+    for name in names:
+        root = base / name
+        if not _blocked_by_link(root, base):
+            yield root
+
+
+def _roots_bytes(base: Path, names: Iterable[str], output_folder: Path | None) -> int:
+    return sum(_dir_bytes(root, output_folder) for root in _open_roots(base, names))
 
 
 def _file_size(path: Path) -> int | None:
@@ -322,6 +344,41 @@ def _audio_roots(data_dir: Path) -> tuple[Path, Path]:
     return data_dir / "raw" / "audio", data_dir / "interim" / "audio"
 
 
+@dataclass(frozen=True, slots=True)
+class _Upload:
+    """One video dropped into the app: its files with their sizes, and its details file."""
+
+    videos: dict[Path, int]
+    details: Path
+    details_size: int
+
+
+def _uploads(
+    artifacts_dir: Path, output_folder: Path | None, own_keys: frozenset[str]
+) -> list[_Upload]:
+    """The finished uploads in ``uploads/``.
+
+    Only a file directly in that folder named after an upload whose details were saved counts:
+    a video still being uploaded has none yet. An upload some job was also given by its path
+    (`own_keys`) stays.
+    """
+    videos: dict[str, dict[Path, int]] = {}
+    details: dict[str, tuple[Path, int]] = {}
+    for root in _open_roots(artifacts_dir, ("uploads",)):
+        for path, size in _iter_files(root, output_folder):
+            if path.parent != root or not UPLOAD_ID_PATTERN.fullmatch(path.stem):
+                continue
+            if path.suffix == ".json":
+                details[path.stem] = (path, size)
+            elif path.suffix in ALLOWED_VIDEO_EXTENSIONS:
+                videos.setdefault(path.stem, {})[path] = size
+    uploads = [
+        _Upload(videos.get(upload_id, {}), path, size)
+        for upload_id, (path, size) in details.items()
+    ]
+    return [u for u in uploads if not any(_is_own(video, own_keys) for video in u.videos)]
+
+
 def scan_storage(
     data_dir: Path | None,
     artifacts_dir: Path,
@@ -329,23 +386,25 @@ def scan_storage(
     copied_paths: Sequence[Path] = (),
     own_videos: Collection[Path] = (),
 ) -> StorageScan:
-    """Scan the app's folders into the five contract groups and per-VOD source sizes."""
+    """Scan the app's folders into the six contract groups and per-VOD source sizes."""
     artifacts_dir = _absolute(artifacts_dir)
     data_dir = None if data_dir is None else _absolute(data_dir)
-    source_bytes, vods = _scan_sources(data_dir, output_folder, _path_keys(own_videos))
-    renders = _dir_bytes(artifacts_dir / "exports", output_folder) + _dir_bytes(
-        artifacts_dir / "highlights", output_folder
+    own_keys = _path_keys(own_videos)
+    source_bytes, vods = _scan_sources(data_dir, output_folder, own_keys)
+    uploads = sum(
+        sum(upload.videos.values()) + upload.details_size
+        for upload in _uploads(artifacts_dir, output_folder, own_keys)
     )
-    working = 0
+    renders = _roots_bytes(artifacts_dir, _RENDER_DIRS, output_folder)
+    working = _roots_bytes(artifacts_dir, _WORKING_ARTIFACT_DIRS, output_folder)
     if data_dir is not None:
-        working += _dir_bytes(data_dir / "interim" / "transcripts", output_folder)
-        working += _dir_bytes(data_dir / "raw" / "chat", output_folder)
-    for name in ("media", "cache", "facecam", "mock-media"):
-        working += _dir_bytes(artifacts_dir / name, output_folder)
+        working += _roots_bytes(data_dir, _WORKING_DATA_DIRS, output_folder)
 
     kept = 0
     for name in _KEPT_ARTIFACT_DIRS:
         kept += _dir_bytes(artifacts_dir / name, output_folder)
+    # What a cleanup leaves in there: a video still being uploaded, or a stray file.
+    kept += max(0, _dir_bytes(artifacts_dir / "uploads", output_folder) - uploads)
     for name in _LIBRARY_FILES:
         size = _file_size(artifacts_dir / name)
         if size is not None:
@@ -360,6 +419,7 @@ def scan_storage(
 
     groups: dict[GroupId, int] = {
         "source_media": source_bytes,
+        "uploads": uploads,
         "renders": renders,
         "working": working,
         "kept": kept,
@@ -491,14 +551,33 @@ def cleanup_source_media(
     return remover.count
 
 
+def cleanup_uploads(
+    artifacts_dir: Path,
+    output_folder: Path | None = None,
+    *,
+    own_videos: Collection[Path] = (),
+) -> CleanupCount:
+    """Delete the videos dropped into the app, each with its details file (`_uploads`).
+
+    A video that can't be removed (open in another program) keeps its details file, so its jobs
+    still find it.
+    """
+    remover = _Remover(output_folder)
+    own_keys = _path_keys(own_videos)
+    for upload in _uploads(_absolute(artifacts_dir), output_folder, own_keys):
+        for video in upload.videos:
+            remover.remove_file(video)
+        if not any(os.path.lexists(video) for video in upload.videos):
+            remover.remove_file(upload.details)
+    return remover.count
+
+
 def cleanup_renders(artifacts_dir: Path, output_folder: Path | None = None) -> CleanupCount:
     """Delete regular files under ``exports/`` and ``highlights/`` (never the output folder)."""
     artifacts_dir = _absolute(artifacts_dir)
     remover = _Remover(output_folder)
-    for name in ("exports", "highlights"):
-        root = artifacts_dir / name
-        if not _blocked_by_link(root, artifacts_dir):
-            remover.remove_tree(root)
+    for root in _open_roots(artifacts_dir, _RENDER_DIRS):
+        remover.remove_tree(root)
     return remover.count
 
 
@@ -507,16 +586,12 @@ def cleanup_working(
     artifacts_dir: Path,
     output_folder: Path | None = None,
 ) -> CleanupCount:
-    """Delete previews, caches, facecam memory, mock media and transcript/chat leftovers."""
+    """Delete previews, caches, mock media and transcript/chat leftovers."""
     artifacts_dir = _absolute(artifacts_dir)
     remover = _Remover(output_folder)
-    for name in ("media", "cache", "facecam", "mock-media"):
-        root = artifacts_dir / name
-        if not _blocked_by_link(root, artifacts_dir):
-            remover.remove_tree(root)
+    for root in _open_roots(artifacts_dir, _WORKING_ARTIFACT_DIRS):
+        remover.remove_tree(root)
     if data_dir is not None:
-        data_dir = _absolute(data_dir)
-        for root in (data_dir / "interim" / "transcripts", data_dir / "raw" / "chat"):
-            if not _blocked_by_link(root, data_dir):
-                remover.remove_tree(root)
+        for root in _open_roots(_absolute(data_dir), _WORKING_DATA_DIRS):
+            remover.remove_tree(root)
     return remover.count
