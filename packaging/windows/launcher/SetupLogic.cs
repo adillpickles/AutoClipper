@@ -50,10 +50,18 @@ namespace AutoClipper.Launcher
         public const string CaptionsCheckImports = "autoclipper, faster_whisper";
 
         /// <summary>
-        /// Wait before running uv once more after the connection dropped or a file was held. uv
-        /// itself already retries for about half a minute, so more would only delay the error.
+        /// Wait before running uv or a components check once more, after the connection dropped or a
+        /// file was held. uv itself already retries for half a minute or more, so a longer wait
+        /// would only delay the error.
         /// </summary>
         public const int StepRetryDelayMs = 5000;
+        /// <summary>
+        /// uv needs about a minute and a half to give up on a network that never answers. After
+        /// this long without a single byte, a second run would only double the wait.
+        /// </summary>
+        public const int SilentNetworkMs = 60000;
+        /// <summary>How much of a long error <b>Copy details</b> keeps: the end says what failed.</summary>
+        public const int MaxErrorLength = 4000;
 
         private static readonly int[] LockRetryDelaysMs = { 100, 250, 500, 1000, 2000 };
 
@@ -215,14 +223,22 @@ namespace AutoClipper.Launcher
 
         // --- Copy details ------------------------------------------------------------------------
 
-        /// <summary>What <b>Copy details</b> puts on the clipboard, before private text is hidden.</summary>
+        /// <summary>
+        /// What <b>Copy details</b> puts on the clipboard. <paramref name="error"/> has its private
+        /// text hidden already: the cut made here could split a name so that nothing recognises it.
+        /// </summary>
         public static string FormatDetails(string appVersion, string windowsVersion, string step, string error, long? freeBytes)
         {
+            error = (error ?? string.Empty).Trim();
+            if (error.Length > MaxErrorLength)
+            {
+                error = "..." + error.Substring(error.Length - MaxErrorLength);
+            }
             return "AutoClipper " + appVersion + "\n"
                 + "Windows " + windowsVersion + "\n"
                 + "Step: " + step + "\n"
                 + "Free space: " + (freeBytes == null ? "unknown" : FormatGigabytes(freeBytes.Value)) + "\n"
-                + "Error: " + (error ?? string.Empty).Trim();
+                + "Error: " + error;
         }
 
         /// <summary>The app version the build recorded, or "unknown".</summary>

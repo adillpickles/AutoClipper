@@ -845,8 +845,23 @@ public static class StubServer {
 """
 
 _STUB_PYTHON_CS = r"""
+using System;
+using System.IO;
+
 public static class StubPython {
-    public static int Main() { return 0; }
+    // Importing STUB_PY_FAIL fails with STUB_PY_ERROR: only the first time when STUB_PY_ONCE
+    // names a file to remember it in.
+    public static int Main(string[] args) {
+        string module = Environment.GetEnvironmentVariable("STUB_PY_FAIL");
+        if (string.IsNullOrEmpty(module) || !string.Join(" ", args).Contains(module)) return 0;
+        string once = Environment.GetEnvironmentVariable("STUB_PY_ONCE");
+        if (!string.IsNullOrEmpty(once)) {
+            if (File.Exists(once)) return 0;
+            File.WriteAllText(once, "");
+        }
+        Console.Error.WriteLine(Environment.GetEnvironmentVariable("STUB_PY_ERROR"));
+        return 1;
+    }
 }
 """
 
@@ -1177,17 +1192,70 @@ def test_windows_launcher_failed_setup_downloads_again_then_gives_details_to_cop
     install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
     env["STUB_UV_FAIL"] = "always"
     cached = install_dir / "runtime" / "uv-cache" / "damaged"
-    cached.parent.mkdir(parents=True)
-    cached.write_text("x", encoding="utf-8")
+    python = install_dir / "runtime" / "python" / "damaged"
+    for path in (cached, python):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
 
     log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
 
     assert "downloading the components again" in log_text
     assert not cached.exists()
+    assert not python.exists()
     details = log_text.split("Details:\n", 1)[1]
     assert details.startswith("AutoClipper 0.1.0\nWindows 10.0.")
     assert "\nStep: downloading Python\nFree space: " in details
     assert "error: broken at ~ token=[hidden]" in details
+
+
+def _syncs(tmp_path: Path) -> int:
+    """How many times the stub uv installed the components."""
+    calls = (tmp_path / "uv-args.txt").read_text(encoding="utf-8").splitlines()
+    return sum(call.startswith("sync ") for call in calls)
+
+
+_HELD = "ImportError: DLL load failed: the file is being used by another process."
+_BLOCKED = "OSError: [WinError 5] Access is denied: 'ctranslate2.dll'"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+@pytest.mark.parametrize("module", ["cv2", "faster_whisper"])
+def test_windows_launcher_checks_again_when_a_new_component_is_held(
+    tmp_path: Path, module: str
+) -> None:
+    _, launcher_exe, env = _stub_uv_install(tmp_path)
+    env.update(STUB_PY_FAIL=module, STUB_PY_ERROR=_HELD, STUB_PY_ONCE=str(tmp_path / "held"))
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert (tmp_path / "held").exists()
+    assert "Servers ready" in log_text
+    assert "Captions don't load" not in log_text
+    assert _syncs(tmp_path) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_opens_without_captions_antivirus_blocks(tmp_path: Path) -> None:
+    _, launcher_exe, env = _stub_uv_install(tmp_path)
+    env.update(STUB_PY_FAIL="faster_whisper", STUB_PY_ERROR=_BLOCKED)
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert "Captions don't load on this PC" in log_text
+    assert "Servers ready" in log_text
+    assert _syncs(tmp_path) == 1  # downloading again wouldn't unblock it
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_never_opens_with_a_damaged_component(tmp_path: Path) -> None:
+    _, launcher_exe, env = _stub_uv_install(tmp_path)
+    env.update(STUB_PY_FAIL="lightgbm", STUB_PY_ERROR="ImportError: not a valid Win32 application")
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert _syncs(tmp_path) == 2
+    assert "Servers ready" not in log_text
+    assert "\nStep: checking the components\n" in log_text
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
@@ -1384,6 +1452,43 @@ def test_windows_launcher_repair_refuses_junctions_and_unmarked_folders(
     finally:
         if redirected is not None:
             (install_dir / redirected).rmdir()  # removes only the junction
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_never_repairs_through_a_junction_when_a_component_breaks(
+    tmp_path: Path,
+) -> None:
+    """A finished install that stops loading follows the same rule as a planned repair."""
+    install_dir, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    outside = tmp_path / "outside"
+    (install_dir / "runtime").rename(outside)
+    _make_junction(install_dir / "runtime", outside)
+    mine = outside / "python" / "mine.txt"
+    mine.write_text("keep", encoding="utf-8")
+    env = _launcher_env(tmp_path)
+    env.update(STUB_PY_FAIL="fastapi", STUB_PY_ERROR="ImportError: broken")
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    try:
+        assert "runtime is a junction or symlink. Nothing was changed." in log_text
+        assert mine.exists()
+        assert (install_dir / ".venv" / ".autoclipper-stamp").is_file()
+    finally:
+        (install_dir / "runtime").rmdir()  # removes only the junction
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_keeps_a_working_install_whose_file_was_held(tmp_path: Path) -> None:
+    _, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    env = _launcher_env(tmp_path)
+    env.update(STUB_PY_FAIL="fastapi", STUB_PY_ERROR=_HELD, STUB_PY_ONCE=str(tmp_path / "held"))
+
+    log_text = _launch_headless(launcher_exe, env, tmp_path / "data")
+
+    assert (tmp_path / "held").exists()
+    assert "repairing it" not in log_text
+    assert "Servers ready" in log_text
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")

@@ -1274,8 +1274,8 @@ namespace AutoClipper.Launcher
                     + "repr 'C:\\\\Users\\\\Jos\u00e9 \u00d1and\u00fa\\\\z' short C:\\Users\\JOSAND~1\\t\n"
                     + "id abc123clientid via http://jose:hunter22@proxy.school.edu:8080\n"
                     + "AUTOCLIPPER_DESKTOP_SESSION_TOKEN=feedbeef Authorization: Bearer qwerty data D:/clips";
-                string text = SetupLogic.HidePrivateText(
-                    SetupLogic.FormatDetails("0.1.0", "10.0.22631", "downloading Python", error, 1288490189L), home, env);
+                string text = SetupLogic.FormatDetails(
+                    "0.1.0", "10.0.22631", "downloading Python", SetupLogic.HidePrivateText(error, home, env), 1288490189L);
                 foreach (string secret in new string[] { "Jos", "jos\u00e9", "JOSAND", "abc123", "hunter22", "feedbeef", "qwerty" })
                 {
                     Assert(!text.Contains(secret), "hides " + secret + " in: " + text);
@@ -1286,6 +1286,10 @@ namespace AutoClipper.Launcher
                     Assert(text.Contains(kept), "keeps " + kept + " in: " + text);
                 }
                 Assert(NativeMethods.WindowsVersion().StartsWith("10.0.", StringComparison.Ordinal), "the real Windows version");
+
+                string log = new string('x', 5000);
+                string cut = SetupLogic.FormatDetails("0.1.0", "10.0.22631", "starting AutoClipper", log + "the last line", null);
+                Assert(cut.Length < 4200 && cut.EndsWith("the last line", StringComparison.Ordinal), "keeps the end of a long log");
             }
             finally
             {

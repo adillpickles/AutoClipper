@@ -515,17 +515,23 @@ namespace AutoClipper.Launcher
                             string setupLogPath = Path.Combine(logsDir, "setup.log");
                             if (!needsSetup)
                             {
+                                _step = "checking the components";
                                 setProgress(20, "Checking AutoClipper...", null);
-                                // Checked twice: antivirus can hold a file just as AutoClipper opens.
                                 bool works;
                                 using (StreamWriter setupLog = OpenLogWriter(setupLogPath, true))
                                 {
-                                    works = CheckPython(installDir, appDir, setupJob, setupLog, SetupLogic.QuickCheckImports) == null
-                                        || CheckPython(installDir, appDir, setupJob, setupLog, SetupLogic.QuickCheckImports) == null;
+                                    works = CheckPython(installDir, appDir, setupJob, setupLog, SetupLogic.QuickCheckImports) == null;
                                 }
                                 if (!works)
                                 {
                                     ThrowIfCancelled();
+                                    // The same rule as a planned setup: repairing deletes folders.
+                                    string folderDetail;
+                                    string folderProblem = LauncherLogic.CheckInstallFolder(installDir, out folderDetail);
+                                    if (folderProblem != null)
+                                    {
+                                        throw new SetupException("Repair refused: " + folderDetail + ". Nothing was changed.", folderProblem);
+                                    }
                                     Log("The Python environment failed its check; repairing it.");
                                     needsSetup = true;
                                     setProgress(8, "Repairing AutoClipper's components...", "Repairing AutoClipper...");
@@ -1041,7 +1047,8 @@ namespace AutoClipper.Launcher
                         }
                         if (captionsProblem != null)
                         {
-                            if (!lastAttempt)
+                            // Downloading again doesn't help when antivirus blocks the file.
+                            if (!lastAttempt && SetupLogic.ClassifyFailure(captionsProblem) != SetupFailure.Locked)
                             {
                                 throw new SetupException("Captions didn't load: " + captionsProblem, null);
                             }
@@ -1137,11 +1144,37 @@ namespace AutoClipper.Launcher
             }
         }
 
+        /// <summary>Give antivirus or the network a moment before trying again; cancelling ends the wait.</summary>
+        private static void WaitBeforeRetry()
+        {
+            for (int waited = 0; waited < SetupLogic.StepRetryDelayMs && !_cancelRequested; waited += 250)
+            {
+                Thread.Sleep(250);
+            }
+        }
+
         /// <summary>
         /// Import <paramref name="modules"/> with the installed Python. Returns null when they
-        /// load, or what went wrong. A PC too slow to finish isn't a broken install.
+        /// load, or what went wrong. A failure counts only when it happens twice: antivirus can
+        /// hold a file just as it's opened.
         /// </summary>
         private static string CheckPython(
+            string installDir,
+            string appDir,
+            NativeMethods.ChildProcessJob childJob,
+            StreamWriter setupLog,
+            string modules)
+        {
+            if (ImportWithPython(installDir, appDir, childJob, setupLog, modules) == null)
+            {
+                return null;
+            }
+            WaitBeforeRetry();
+            return ImportWithPython(installDir, appDir, childJob, setupLog, modules);
+        }
+
+        /// <summary>One try of <see cref="CheckPython"/>. A PC too slow to finish isn't a broken install.</summary>
+        private static string ImportWithPython(
             string installDir,
             string appDir,
             NativeMethods.ChildProcessJob childJob,
@@ -1214,6 +1247,7 @@ namespace AutoClipper.Launcher
             out string errorTail)
         {
             long baselineBytes = MeasureDirectoryBytes(watchDir);
+            Stopwatch watch = Stopwatch.StartNew();
             for (int attempt = 1; ; attempt++)
             {
                 int exitCode = RunUv(uvExe, arguments, workingDir, extraEnv, watchDir, baselineBytes,
@@ -1222,7 +1256,8 @@ namespace AutoClipper.Launcher
                 SetupFailure failure = SetupLogic.ClassifyFailure(errorTail);
                 if (exitCode == 0
                     || attempt == 2
-                    || (failure != SetupFailure.Network && failure != SetupFailure.Locked))
+                    || (failure != SetupFailure.Network && failure != SetupFailure.Locked)
+                    || (watch.ElapsedMilliseconds > SetupLogic.SilentNetworkMs && MeasureDirectoryBytes(watchDir) <= baselineBytes))
                 {
                     return exitCode;
                 }
@@ -1231,11 +1266,8 @@ namespace AutoClipper.Launcher
                 {
                     progress.Reconnecting();
                 }
-                for (int waited = 0; waited < SetupLogic.StepRetryDelayMs; waited += 250)
-                {
-                    ThrowIfCancelled();
-                    Thread.Sleep(250);
-                }
+                WaitBeforeRetry();
+                ThrowIfCancelled();
             }
         }
 
@@ -1858,22 +1890,15 @@ namespace AutoClipper.Launcher
         private static string BuildDetails(string step, string error)
         {
             string installDir = AppDomain.CurrentDomain.BaseDirectory;
-            // The end of a long log says what failed.
-            const int maxError = 4000;
-            if (error.Length > maxError)
-            {
-                error = "..." + error.Substring(error.Length - maxError);
-            }
-            string details = SetupLogic.FormatDetails(
+            return SetupLogic.FormatDetails(
                 SetupLogic.ReadAppVersion(Path.Combine(installDir, "app")),
                 NativeMethods.WindowsVersion(),
                 step,
-                error,
+                SetupLogic.HidePrivateText(
+                    error,
+                    Environment.GetEnvironmentVariable("USERPROFILE"),
+                    Path.Combine(_dataDir, ".env")),
                 SetupLogic.FreeBytes(installDir));
-            return SetupLogic.HidePrivateText(
-                details,
-                Environment.GetEnvironmentVariable("USERPROFILE"),
-                Path.Combine(_dataDir, ".env"));
         }
 
         private static void ShowRuntimeError(
