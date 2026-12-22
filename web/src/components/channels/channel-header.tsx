@@ -172,6 +172,10 @@ function ProcessAllConfirm({
           "your default profile"
         )}
         .
+        {noun === "video" &&
+          (count === 1
+            ? " The whole video is downloaded and kept on this computer."
+            : " Each whole video is downloaded and kept on this computer, which can take a lot of space.")}
       </p>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={close}>

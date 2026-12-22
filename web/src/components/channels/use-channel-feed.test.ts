@@ -402,6 +402,18 @@ describe("useChannelFeed membership and cleanup", () => {
     expect(result.current.loads["anna"]?.status).toBe("loaded");
   });
 
+  it("lists the Twitch channels before YouTube's, which may be slow", async () => {
+    state.getChannelVods.mockReturnValue(new Promise(() => undefined));
+    const youtube = [1, 2, 3].map((n) => `yt:UC${`${n}`.padStart(22, "0")}`);
+    renderHook(() => useChannelFeed([...youtube, "user_001", "user_002"]));
+    await waitFor(() => expect(state.getChannelVods).toHaveBeenCalledTimes(3));
+    expect(state.getChannelVods.mock.calls.map(([login]) => login)).toEqual([
+      "user_001",
+      "user_002",
+      youtube[0],
+    ]);
+  });
+
   it("fetches the selected channel first and at most three at once", async () => {
     const pendings = new Map<
       string,

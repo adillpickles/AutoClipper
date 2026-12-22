@@ -14,7 +14,6 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final
@@ -40,6 +39,10 @@ CACHE_TTL_S: Final = 180.0
 """How long a channel's listing is reused, so opening the page again or switching between tabs
 doesn't ask YouTube again. Shorter than the page's own refresh."""
 MAX_CACHED_CHANNELS: Final = 64
+
+LOOKUP_TIMEOUT_S: Final = 25.0
+"""The longest a lookup waits for the two tabs. yt-dlp's own timeout counts for each of YouTube's
+addresses and each try, which adds up to minutes on a network that drops YouTube's packets."""
 
 AVATAR_SIZE_PX: Final = 176
 
@@ -146,8 +149,30 @@ def fetch_youtube_channel(
                 return None
             raise _channel_error(exc, page) from exc
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        videos, streams = pool.map(tab, ("videos", "streams"))
+    found: dict[str, Mapping[str, object] | None] = {}
+    failed: list[YouTubeLookupError] = []
+
+    def read(name: str) -> None:
+        try:
+            found[name] = tab(name)
+        except YouTubeLookupError as exc:
+            failed.append(exc)
+
+    # Daemon threads: one stuck on a silent network never holds up closing the app.
+    readers = [
+        threading.Thread(target=read, args=(name,), name=f"youtube-{name}", daemon=True)
+        for name in ("videos", "streams")
+    ]
+    deadline = time.monotonic() + LOOKUP_TIMEOUT_S
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join(max(0.0, deadline - time.monotonic()))
+    if failed:
+        raise failed[0]
+    if len(found) < len(readers):
+        raise YouTubeLookupError("failed", "YouTube took too long to answer. Try again later.")
+    videos, streams = found["videos"], found["streams"]
     # A channel with neither (only Shorts, or nothing yet) still has a name and a picture.
     info = videos or streams or tab("featured") or {}
     channel_id = _text(info.get("channel_id"))
@@ -261,7 +286,8 @@ def _not_found(page: str, detail: str) -> YouTubeLookupError:
         "No YouTube channel with that handle was found. Check the spelling, or leave out the @ "
         "for a Twitch channel."
         if page.startswith("@")
-        else "That YouTube channel wasn't found. The link may be wrong, or the channel is gone."
+        else "That YouTube channel wasn't found. The link may be wrong, or the channel is "
+        "gone or blocked in this region."
     )
     return YouTubeLookupError("unavailable", message, detail=detail)
 

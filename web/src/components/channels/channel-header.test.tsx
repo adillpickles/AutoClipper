@@ -351,6 +351,17 @@ describe("ChannelHeader Process all", () => {
     expect(screen.queryByRole("dialog", { name: "Process all" })).toBeNull();
   });
 
+  it("says a YouTube channel's videos are downloaded whole", () => {
+    renderHeader({
+      channel: channel({ login: "yt:UCMockVideos000000000000" }),
+      processable: 3,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Process all/ }));
+    const dialog = screen.getByRole("dialog", { name: "Process all" });
+    expect(dialog.textContent).toContain("Process 3 videos?");
+    expect(dialog.textContent).toContain("Each whole video is downloaded");
+  });
+
   it("shows queuing progress as a disabled, polite status", () => {
     renderHeader({
       processable: 5,

@@ -52,7 +52,7 @@ export function formatTimeAgo(iso: string, now: Date = new Date()): string {
     `${count} ${unit}${count === 1 ? "" : "s"} ago`;
   if (hours < 0.5) return "Just now";
   if (hours < 23.5) return ago(Math.round(hours), "hour");
-  if (days < 7) return ago(days, "day");
+  if (days < 14) return ago(days, "day");
   if (days < 30) return ago(Math.round(days / 7), "week");
   if (days < 360) return ago(Math.round(days / 30.44), "month");
   return ago(Math.round(days / 365.25), "year");

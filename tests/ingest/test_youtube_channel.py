@@ -1,5 +1,7 @@
 """Tests for reading a YouTube channel's lists (recorded yt-dlp shapes, made-up names)."""
 
+import threading
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
@@ -225,6 +227,27 @@ def test_failures_say_what_happened_in_plain_words(
 def test_one_failed_tab_fails_the_lookup_instead_of_hiding_half_the_list() -> None:
     with pytest.raises(YouTubeLookupError):
         _fetch(videos=_tab(_entry("MockVideo01")), streams="HTTP Error 503")
+
+
+def test_a_youtube_that_never_answers_fails_the_lookup_soon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("autoclipper.ingest.youtube_channel.LOOKUP_TIMEOUT_S", 0.1)
+    answer = threading.Event()
+
+    def fetch(url: str) -> Mapping[str, object]:
+        answer.wait(10)
+        return _tab()
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(YouTubeLookupError) as caught:
+            fetch_youtube_channel("@mockvideos", fetch_tab=fetch)
+        assert time.monotonic() - started < 5
+    finally:
+        answer.set()
+    assert caught.value.problem == "failed"
+    assert "too long" in caught.value.message
 
 
 def test_a_page_that_names_no_channel_is_not_found() -> None:
