@@ -13,6 +13,8 @@ export interface AddedStreamer {
   login: string;
   /** Its listing, or null when it was tracked before (the step lists it again). */
   data: ChannelVodsResponse | null;
+  /** Whether this screen added it, so "Someone else" may take it off again. */
+  added: boolean;
 }
 
 export interface OnboardingStepContext {

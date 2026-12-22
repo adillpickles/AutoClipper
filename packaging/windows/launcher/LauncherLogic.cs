@@ -1295,6 +1295,17 @@ namespace AutoClipper.Launcher
                     && !File.Exists(Path.Combine(appWindowDir, NeverOpenedFileName)));
         }
 
+        /// <summary>
+        /// How the setup page's welcome ended, for an app that hasn't shown yet and would greet
+        /// again; null once it has.
+        /// </summary>
+        public static string IntroToTell(string appWindowDir)
+        {
+            return File.Exists(Path.Combine(appWindowDir, NeverOpenedFileName))
+                ? SetupLogic.ReadIntro(Path.Combine(appWindowDir, IntroFileName))
+                : null;
+        }
+
         /// <summary>The app window showed the app: from now on its own page data counts.</summary>
         public static void AppWindowOpened(string appWindowDir)
         {

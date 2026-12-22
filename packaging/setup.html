@@ -399,6 +399,7 @@
 
       #skip {
         position: fixed;
+        z-index: 1; /* The words' layers fill the window and come later in the page. */
         top: calc(var(--top, 0px) + 20px);
         right: 20px;
         opacity: 0;
@@ -705,7 +706,9 @@
       window.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && playing) endIntro("skip");
       });
-      byId("action").addEventListener("click", () => {
+      byId("action").addEventListener("click", (event) => {
+        // A double-click is one try, also when the next error is already there.
+        if (event.detail > 1) return;
         scene("wait");
         send(byId("action").dataset.word);
       });

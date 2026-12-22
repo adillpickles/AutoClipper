@@ -41,10 +41,14 @@ namespace AutoClipper.Launcher
         public const int LoadTimeoutMs = 75000;
 
         /// <summary>
-        /// How long WebView2 gets to show the setup page, which needs no server, before the small
-        /// setup box takes over.
+        /// How long WebView2 gets to show the setup page before the small setup box takes over and
+        /// the app opens in the browser. The page needs no server, but a slow PC's first WebView2
+        /// needs its time here too.
         /// </summary>
-        public const int SetupPageTimeoutMs = 45000;
+        public const int SetupPageTimeoutMs = LoadTimeoutMs;
+
+        /// <summary>How long the window may be empty before it says that it's opening.</summary>
+        public const int QuietOpeningMs = 3000;
 
         /// <summary>
         /// DevTools (F12, Inspect) only with <c>AUTOCLIPPER_WINDOW=devtools</c>: the page holds the

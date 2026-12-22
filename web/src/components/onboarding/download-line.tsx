@@ -42,14 +42,17 @@ export function DownloadLine({ preflight }: { preflight: PreflightSetup }) {
   const percent = ready ? 100 : downloadPercent(setup?.items ?? []);
   return (
     <div
-      className={`pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center bg-linear-to-t from-surface-canvas from-60% to-transparent px-6 pt-10 pb-[clamp(1.25rem,5vh,3.25rem)] transition-opacity duration-500 ${
-        shown ? "" : "opacity-0"
-      }`}
+      className={`flex flex-col items-center px-6 pb-[clamp(1.25rem,5vh,3.25rem)] transition-opacity duration-500 ${
+        // The card takes its own room, so it never lies on a step's buttons.
+        failed
+          ? "relative shrink-0 pt-2"
+          : "pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-surface-canvas from-60% to-transparent pt-10"
+      } ${shown ? "" : "opacity-0"}`}
       data-testid="onboarding-download"
       hidden={!shown && !ready}
     >
       {failed ? (
-        <div className="pointer-events-auto flex max-w-md flex-col items-center gap-2 rounded-card bg-surface-control px-4 py-3 text-center">
+        <div className="flex max-w-md flex-col items-center gap-2 rounded-card bg-surface-control px-4 py-3 text-center">
           <p role="alert" className="text-sm text-pretty text-ink-primary">
             {setupError}
           </p>

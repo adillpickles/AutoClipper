@@ -69,6 +69,22 @@ namespace AutoClipper.Launcher
         public const string IntroSeen = "intro";
         public const string IntroSkipped = "skipped";
 
+        /// <summary>How the welcome ended, from the file that remembers it; null when it didn't yet.</summary>
+        public static string ReadIntro(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    string saved = File.ReadAllText(path, Encoding.UTF8).Trim();
+                    return saved == IntroSkipped ? IntroSkipped : IntroSeen;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return null;
+        }
+
         private static readonly int[] LockRetryDelaysMs = { 100, 250, 500, 1000, 2000 };
 
         private static readonly Regex UserFolderRegex = new Regex(
