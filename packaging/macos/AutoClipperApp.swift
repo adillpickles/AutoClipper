@@ -212,6 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let configuration = WKWebViewConfiguration()
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.preferences.isElementFullscreenEnabled = true
+        // Tab stops at buttons and links too, not only at text boxes.
+        configuration.preferences.tabFocusesLinks = true
         configuration.userContentController.add(self, name: "launcher")
 
         let canvas = NSColor(srgbRed: 14 / 255, green: 14 / 255, blue: 16 / 255, alpha: 1)
