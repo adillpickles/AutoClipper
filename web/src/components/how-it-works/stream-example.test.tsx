@@ -60,6 +60,9 @@ function pick(rank: number, overrides: Partial<ClipPick> = {}): ClipPick {
     rankScore: rank === 1 ? 3.0 : 2.0,
     peakIndex: rank === 1 ? 2 : 6,
     source: "both",
+    displayScore: null,
+    grades: [],
+    clipCount: 1,
     ...overrides,
   };
 }
@@ -80,6 +83,7 @@ function explanation(overrides: Partial<Explanation> = {}): Explanation {
     scoredFrom: "chat_and_voice",
     trainedModel: false,
     model: null,
+    modelRating: false,
     trace: null,
     ...overrides,
   };

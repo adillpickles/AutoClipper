@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Current. Updated 2026-10-31: two outputs (vertical clips and a highlights video), flexible collection, storage and delivery defaults. |
-| **Last updated** | 2026-10-31 |
+| **Status** | Current. The MVP is built. Scope set 2026-10-31: two outputs (vertical clips and a highlights video), flexible collection, storage and delivery defaults. |
+| **Last updated** | 2026-12-22 |
 | **Related** | [Roadmap](roadmap.md) · [Architecture](../architecture/overview.md) · [API contract](../architecture/api-contract.md) · [Modeling plan](../ml/modeling-plan.md) · [Evaluation](../ml/evaluation.md) |
 
 ## Scope at a glance
@@ -57,12 +57,12 @@ All three use the same app and the same analysis; only the export differs.
 
 The analysis is a black box to the user; the output is finished video.
 
-1. **Start.** Paste a Twitch VOD link for metadata, chat and viewer clips. If you already downloaded the VOD, upload or drop the video file, or paste its absolute path when the server runs on the same computer.
+1. **Start.** Paste a Twitch VOD link for metadata, chat and viewer clips, or a YouTube video link. If you already downloaded the VOD, upload or drop the video file, or paste its absolute path when the server runs on the same computer.
 2. **Wait.** A progress screen: "Downloading chat… Listening to audio… Finding moments… Rendering clips (4 of 12)".
 3. **Results.** When analysis finishes, the app opens the results by itself. A grid of clip cards in rank order: 5 to 20 by the stream's length, or the number the user chose (1–20). Each card shows the vertical clip (playable), its rank and 0–100 score ring, and its length. Its title is on the card; the one-line reason, e.g. "Chat exploded to 9× normal and the streamer screamed", is in a tooltip and in the list and the clip pop-up.
 4. **Adjust.** Open a card to trim it on the clip timeline and re-render, or change its captions (on/off and style) or framing layout.
 5. **Download or share** one clip or all of them. A Share button sends a finished clip or highlights video to another app through the browser's share sheet where it can (the MP4 itself, or the caption and link), and offers "Copy title, channel and VOD link" (title, channel and a Twitch VOD link at the moment) and "Copy VOD link at this moment"; Download sits beside it. Posting to TikTok or YouTube directly is out of scope.
-6. **Highlights video.** A "Make highlights video" button joins the top moments (all 10 by default; untick any you don't want; uses your trims) in stream order into one 16:9 video, then offers it for download.
+6. **Highlights video.** A "Make highlights video" button joins the top moments (all of them by default; untick any you don't want; uses your trims) in stream order into one 16:9 video, then offers it for download.
 
 A whole-stream timeline with the top moments highlighted is a Should, as a secondary view. It works like a video editor's timeline: a scrub bar across the VOD with shaded and numbered spans for the ranked moments, hover or drag to see the time, the moment there and a preview frame when the video is available, and click to open that moment.
 
@@ -138,7 +138,7 @@ See [evaluation](../ml/evaluation.md). In short, starting simple:
 | Next | Recall of the most-viewed clips; NDCG@10 weighted by clip views | Same |
 | Polish | Blind taste test: classmates rate our clips vs. the chat-spike baseline's (1–5) | Chat-spike baseline |
 
-> **Results so far:** validation on the four non-test streamers is in [exp-007](../../experiments/exp-007-all-streamers/README.md). The one-time test on the held-back streamer is #49.
+> **Results so far:** the first model did not beat the rules on the held-back streamer ([exp-009](../../experiments/exp-009-held-out-test/README.md)). The model the app uses now beat them on 10 streamers it had never seen, by a small margin on a small test ([exp-012](../../experiments/exp-012-better-ranking/README.md)). The blind taste test (#69) has not been run.
 
 ## 10. Constraints
 

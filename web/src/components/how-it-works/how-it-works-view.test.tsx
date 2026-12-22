@@ -291,11 +291,12 @@ describe("HowItWorksView", () => {
   });
 
   it("says how much of the stream a clip beat when today's model ranked it", async () => {
-    const base = WS.scores.map((_, i) => (i === 7 ? 0.9943 : 0.3));
+    const base = WS.scores.map((_, i) => (i === 7 ? 0.9948 : 0.3));
     const clips = WS.scores.map((_, i) => (i === 7 ? 0.1 : 0));
     const scores = base.map((s, i) => s + clips[i]);
     await renderWith({
       ...RESULT,
+      display_score_is_model_rating: true,
       scorer: {
         kind: "trained_model",
         name: "view_ranker",
@@ -316,10 +317,21 @@ describe("HowItWorksView", () => {
       }),
     );
     const steps = screen.getByRole("region", { name: "How clip 1 was picked" });
-    expect(steps.textContent).toContain(
-      "A trained model put it above 99.4% of the stream.",
+    const score = within(steps).getByRole("group", { name: "Score 1.094" });
+    expect(score.textContent).toContain("this beats 99.4% of the stream.");
+    // Each part of the score explains itself when picked.
+    fireEvent.click(
+      within(score).getByRole("button", { name: "Viewer clips +0.100" }),
     );
-    expect(steps.textContent).toContain("Viewers clipped it: 0.99 → 1.09.");
+    expect(score.textContent).toContain(
+      "3 viewer clips here. The more people clip a moment, the more it adds.",
+    );
+    expect(score.textContent).not.toContain("99.4%");
+    // Its number is its place on the stream's own scale.
+    expect(steps.textContent).toContain("77 out of 100");
+    expect(within(steps).getByTestId("stream-scale").textContent).toBe(
+      "770: beats 9 in 10 pieces100: the best piece",
+    );
     fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
     expect(screen.getByTestId("stage-line").textContent).toContain(
       "from 81 chat and voice signals.",
@@ -330,7 +342,7 @@ describe("HowItWorksView", () => {
     expect(math).toContain(
       "share of the stream’s pieces it beats, averaged over 5 models",
     );
-    expect(math).toContain("clip 1 = 0.99");
+    expect(math).toContain("clip 1 = 0.994");
     // The test mixed the rules in; it never ran them on top of this model.
     expect(math).toContain("mixing them in found fewer");
   });
@@ -869,6 +881,26 @@ describe("HowItWorksView", () => {
       expect(second.textContent).toContain("#2: 1 scored higher");
       fireEvent.click(screen.getByRole("button", { name: "Close the steps" }));
       expect(screen.queryByTestId("clip-explainer")).toBeNull();
+    });
+
+    it("splits the fallback's 0 to 100 number into its grades", async () => {
+      await renderWith(WALK);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /^Clip 1 at 0:47: how it was picked/,
+        }),
+      );
+      const parts = screen.getByRole("group", {
+        name: "How much each grade counts",
+      });
+      expect(
+        within(parts)
+          .getAllByRole("button")
+          .map((b) => b.textContent),
+      ).toEqual(["Chat A 45%", "Audio A 30%", "Viewer clips B 25%"]);
+      fireEvent.click(within(parts).getByRole("button", { name: /^Audio A/ }));
+      expect(parts.textContent).toContain("The loudest moment of the stream");
+      expect(screen.queryByTestId("stream-scale")).toBeNull();
     });
 
     it("shows what viewer clips added to a clip's score", async () => {

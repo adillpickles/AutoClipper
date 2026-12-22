@@ -190,7 +190,7 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   reduce.addEventListener("change", sync);
 })();
 
-// Clip loops: each tile in "Ten clips, ready to post" plays a few muted seconds of its clip from
+// Clip loops: each tile in "Clips, ready to post" plays a few muted seconds of its clip from
 // the sample app (config.js), only while it's on screen and only without reduced motion. The
 // still under it stays as the poster, and stays alone if the clip can't load. The round button
 // beside the heading pauses and resumes all three; the choice holds while scrolling and, for the

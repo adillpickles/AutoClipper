@@ -1,7 +1,7 @@
 "use client";
 
 // The first thing on `/how-it-works` (#354): a stream's chat and voice lines draw in, the top
-// peaks light up in rank order and drop into ten clip cards. Pointing at a peak or a card (or
+// peaks light up in rank order and drop into the clip cards. Pointing at a peak or a card (or
 // stepping with the arrow keys) says why it became a clip, from the real stream's numbers.
 
 import {

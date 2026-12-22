@@ -12,7 +12,11 @@ import { useId, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChevronDownIcon } from "@/components/ui/icons";
-import { scoresAddUpSignals, type Explanation } from "@/lib/how-it-works";
+import {
+  scoresAddUpSignals,
+  shareScore,
+  type Explanation,
+} from "@/lib/how-it-works";
 import {
   MODEL_ROWS,
   STRONGEST_SIGNALS,
@@ -87,9 +91,18 @@ function Row({
 }
 
 /** What viewer clips added to clip 1's score; nothing when nobody clipped it. */
-function ClipsRow({ math }: { math: PieceMath | null }) {
+function ClipsRow({
+  math,
+  isShare = false,
+}: {
+  math: PieceMath | null;
+  isShare?: boolean;
+}) {
   if (!math || math.clips <= 0) return null;
-  const points = roundedSum([math.ruled, math.clips], math.final);
+  const shown = shareScore(math);
+  const points = isShare
+    ? { parts: [shown.share, shown.clips], total: shown.total }
+    : roundedSum([math.ruled, math.clips], math.final);
   return (
     <Row label="Viewer clips" formula="+ points for how many clipped it">
       <span>
@@ -220,12 +233,15 @@ function ModelMath({
           }
         >
           {score !== null ? (
-            <span>clip 1 = {fixed(score)}</span>
+            <span>
+              clip 1 ={" "}
+              {scoreIsShare && math ? shareScore(math).share : fixed(score)}
+            </span>
           ) : (
             <span className="font-sans">{runs} runs averaged</span>
           )}
         </Row>
-        <ClipsRow math={math} />
+        <ClipsRow math={math} isShare={scoreIsShare} />
       </div>
       <p className="text-2xs text-ink-tertiary">
         No rules on top: mixing them in found fewer of the biggest clips.
@@ -255,15 +271,15 @@ function ModelCard() {
         <div className="flex flex-col gap-1">
           <dt className="font-medium text-ink-primary">Examples</dt>
           <dd className="text-ink-secondary">
-            The more a clip was watched, the higher its moment should rank. Not
-            every great moment gets clipped, so the examples are noisy.
+            Clips viewers made. The more one was watched, the higher its moment
+            should rank.
           </dd>
         </div>
         <div className="flex flex-col gap-1">
           <dt className="font-medium text-ink-primary">Streams</dt>
           <dd className="text-ink-secondary">
-            116 streams from 36 big and small streamers. 10 more were kept out
-            for the test below.
+            116 streams from 36 big and small streamers. 10 more streamers were
+            kept out for the test below.
           </dd>
         </div>
         <div className="flex flex-col gap-1">
@@ -280,6 +296,44 @@ function ModelCard() {
           </dd>
         </div>
       </dl>
+    </div>
+  );
+}
+
+/** What the fallback lowers (`configs/ranking.yaml`: every factor is 0.5). */
+const FALLBACK_RULES = [
+  "First and last 3 minutes",
+  "Silence",
+  "Hellos and goodbyes at the start or end",
+] as const;
+
+/** What ranks a stream when the model can't, the same for every stream. */
+function FallbackCard() {
+  return (
+    <div
+      className="flex flex-col gap-3 rounded-large bg-surface-panel p-4 sm:p-5"
+      data-testid="fallback-card"
+    >
+      <p className="text-label font-semibold text-ink-primary">
+        If the model can’t run
+      </p>
+      <p className="text-sm text-ink-secondary">
+        Chat speed + loudness make the score, and viewer clips add to it. Each
+        of these cuts a moment’s lead over the rest in half:
+      </p>
+      <ul className="grid gap-3 text-sm text-ink-primary sm:grid-cols-3">
+        {FALLBACK_RULES.map((rule) => (
+          <li key={rule} className="flex flex-col gap-1.5">
+            {rule}
+            <span
+              aria-hidden="true"
+              className="block h-2.5 rounded-full bg-surface-control"
+            >
+              <span className="block h-full w-1/2 rounded-full bg-accent" />
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -446,6 +500,7 @@ export function UnderTheHood({
         )}
 
         <ModelCard />
+        <FallbackCard />
 
         <div className="flex flex-col gap-4 rounded-large bg-surface-panel p-4 sm:p-5">
           <p className="text-2xs text-ink-secondary" data-testid="table-scope">

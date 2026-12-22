@@ -77,7 +77,7 @@ flowchart TD
 
 ### Stage responsibilities
 
-| # | Stage | Input | Output | Planned module |
+| # | Stage | Input | Output | Module |
 |---|---|---|---|---|
 | 1a | Resolve VOD | VOD URL or ID | `vods` row | `autoclipper.ingest.twitch_api` |
 | 1b | Fetch clips | `video_id` (+ broadcaster, date range) | `clips` rows | `autoclipper.ingest.clips` |

@@ -67,6 +67,9 @@ function pick(rank: number, startS: number, endS: number, rankScore = 1) {
     rankScore,
     peakIndex: null,
     source: "discovered",
+    displayScore: null,
+    grades: [],
+    clipCount: 0,
   } satisfies ClipPick;
 }
 

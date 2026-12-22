@@ -75,6 +75,9 @@ function pick(rank: number, startS: number, endS: number) {
     rankScore: 0,
     peakIndex: null,
     source: "discovered",
+    displayScore: null,
+    grades: [],
+    clipCount: 0,
   } satisfies ClipPick;
 }
 
@@ -379,9 +382,10 @@ describe("markers and links", () => {
 
   it("picks the best candidates by rank then start", () => {
     expect(
-      topCandidates([candidate(2, 50), candidate(1, 30), candidate(1, 10)]).map(
-        (c) => c.start_s,
-      ),
+      topCandidates(
+        [candidate(2, 50), candidate(1, 30), candidate(1, 10)],
+        10,
+      ).map((c) => c.start_s),
     ).toEqual([10, 30, 50]);
   });
 
