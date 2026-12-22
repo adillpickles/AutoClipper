@@ -8,6 +8,7 @@ import threading
 import time
 import types
 import wave
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -521,6 +522,123 @@ def test_faster_whisper_transcriber_reads_word_timestamps(
     assert seen["init"] == ("tiny", {"device": "cpu", "compute_type": "int8"})
     assert seen["kwargs"] == {"word_timestamps": True, "vad_filter": True, "beam_size": 1}
     assert seen["samples"] is not None
+
+
+class _TwoLanguageModel:
+    """A Whisper that guesses Welsh for English speech, as the small models do with accents.
+
+    `texts` gives each language's segments as (text, seconds, compression ratio, log-probability).
+    """
+
+    def __init__(
+        self,
+        probabilities: list[tuple[str, float]],
+        texts: dict[str, list[tuple[str, float, float, float]]],
+    ) -> None:
+        self.probabilities = probabilities
+        self.texts = texts
+        self.read: list[tuple[str, bool]] = []  # (language, one pass only) of each run read
+
+    def transcribe(
+        self,
+        _samples: object,
+        *,
+        language: str | None = None,
+        temperature: float | None = None,
+        **_: object,
+    ) -> tuple[object, object]:
+        chosen = language or self.probabilities[0][0]
+
+        def segments() -> Iterator[object]:
+            self.read.append((chosen, temperature == 0.0))
+            start = 0.0
+            for text, seconds, compression, logprob in self.texts[chosen]:
+                yield types.SimpleNamespace(
+                    start=start,
+                    end=start + seconds,
+                    compression_ratio=compression,
+                    avg_logprob=logprob,
+                    words=[types.SimpleNamespace(word=text, start=start, end=start + seconds)],
+                )
+                start += seconds
+
+        return segments(), types.SimpleNamespace(
+            language=chosen, all_language_probs=None if language else self.probabilities
+        )
+
+
+_LOOP = ("gwaith yw'r gwaith", 10.0, 15.0, -0.16)
+_DOUBTED = ("teulu", 10.0, 1.2, -4.0)
+_CLEAR = ("hello there", 10.0, 1.6, -0.4)
+
+
+@pytest.mark.parametrize(
+    ("probabilities", "texts", "spoken", "read"),
+    [
+        pytest.param(
+            [("cy", 0.86), ("en", 0.13), ("pl", 0.01)],
+            {"cy": [_LOOP, _LOOP], "en": [_CLEAR]},
+            ["hello there"],
+            [("cy", True), ("en", True)],
+            id="the-first-guess-repeats-itself",
+        ),
+        pytest.param(
+            [("cy", 0.57), ("en", 0.43)],
+            {"cy": [_DOUBTED], "en": [_CLEAR]},
+            ["hello there"],
+            [("cy", True), ("en", True)],
+            id="the-model-doubts-the-first-guess",
+        ),
+        pytest.param(
+            [("en", 0.61), ("nn", 0.3)],
+            {"en": [_CLEAR]},
+            ["hello there"],
+            [("en", True)],
+            id="the-first-guess-reads-well",
+        ),
+        pytest.param(
+            [("ja", 0.99), ("ko", 0.01)],
+            {"ja": [_LOOP]},
+            ["gwaith yw'r gwaith"],
+            [("ja", False)],
+            id="no-other-language-is-likely",
+        ),
+        pytest.param(
+            [("en", 0.7), ("hu", 0.11)],
+            {"en": [_CLEAR, _CLEAR, _LOOP]},
+            ["hello there", "hello there", "gwaith yw'r gwaith"],
+            [("en", True), ("en", False)],
+            id="a-shout-in-good-text-is-no-reason-to-switch",
+        ),
+        pytest.param(
+            [("en", 0.7), ("hu", 0.11)],
+            {"en": [_LOOP], "hu": [_DOUBTED]},
+            ["gwaith yw'r gwaith"],
+            [("en", True), ("hu", True), ("en", False)],
+            id="neither-reads-well",
+        ),
+    ],
+)
+def test_captions_use_the_language_whose_text_reads_properly(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    probabilities: list[tuple[str, float]],
+    texts: dict[str, list[tuple[str, float, float, float]]],
+    spoken: list[str],
+    read: list[tuple[str, bool]],
+) -> None:
+    # A British talk came out captioned in nonsense Welsh and Korean.
+    model = _TwoLanguageModel(probabilities, texts)
+    monkeypatch.setattr(
+        captions.importlib,
+        "import_module",
+        lambda name: types.SimpleNamespace(WhisperModel=lambda *_, **__: model),
+    )
+
+    words = FasterWhisperTranscriber("base")(_pcm_wav(tmp_path / "clip.wav"))
+
+    assert [word.text for word in words] == spoken
+    assert model.read == read
 
 
 def test_faster_whisper_model_load_and_transcribe_failures(

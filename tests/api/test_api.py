@@ -2821,6 +2821,8 @@ def test_a_slow_copy_never_holds_up_the_render_worker(
 
     release.set()
     wait_until(lambda: len(list(folder.iterdir())) == 2)
+    # A copy is recorded just after its file appears.
+    wait_until(lambda: client.get(f"{API}/settings").json()["last_copy"] is not None)
     last_copy = client.get(f"{API}/settings").json()["last_copy"]
     assert last_copy["render_id"] in (first, second)
 

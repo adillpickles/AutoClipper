@@ -47,7 +47,7 @@ describe("how a YouTube video's clips are ranked", () => {
       "The rank comes from YouTube's Most replayed data: the parts viewers went back to the most come first.",
     );
     expect(text).toContain(
-      "The ring is the moment's score (0–100): how much it was replayed and how loud it got.",
+      "The ring is how much the moment was replayed (0–100), so it follows the rank.",
     );
     expect(text).not.toMatch(/chat/i);
     expect(text).not.toMatch(/viewer clips/i);
@@ -68,15 +68,8 @@ describe("how a YouTube video's clips are ranked", () => {
     expect(text).not.toMatch(/viewer clips/i);
   });
 
-  it("counts live chat in the score of a video that has it", () => {
-    toolbar({ rankedBy: "most_replayed", withChat: true });
-    expect(rankingTip()).toContain(
-      "how much it was replayed, how busy chat was and how loud it got.",
-    );
-  });
-
   it("says chat and audio rank a live replay without Most replayed data", () => {
-    toolbar({ rankedBy: "chat_loudness", withChat: true });
+    toolbar({ rankedBy: "chat_loudness" });
     const text = rankingTip();
 
     expect(text).toContain(

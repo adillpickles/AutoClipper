@@ -13,7 +13,8 @@ attach these fields to each `Candidate` (#65, #265, #303):
   signals' points (the same points the letters are bands of), so a score never disagrees with
   its grades; not relative to the other candidates of the result. When a trained model ranked
   the result (#47), the caller passes a ``display_scale`` instead and the number is the model's
-  overall rating, which follows the rank; the grades keep describing the signals.
+  overall rating, which follows the rank; the grades keep describing the signals. A video
+  ranked by "Most replayed" does the same with the curve's level.
 - ``title``: short 2-5 word human title. It names only signals graded A or B ("Small chat
   bump" style titles name Cs as small), and "Loud"/"Big" only when the loudness itself is.
 - ``reason``: one short plain sentence about the signals graded A or B (and the chat and audio
@@ -30,9 +31,8 @@ are the source of truth.
 A YouTube video (#376) has no viewer clips: that grade says so. Its Chat grade is graded when a
 live chat replay arrived, and its note says YouTube has no chat replay when it didn't. When it
 was ranked by YouTube's "Most replayed" curve (`replay_peaks`), a fourth grade, ``most_replayed``,
-carries the curve's peak over the moment (its 0-1 value times 100 as points, weighted like chat
-in ``display_score``), and the reason leads with it ("One of the most replayed parts of the
-video").
+carries the curve's peak over the moment (its 0-1 value times 100 as points), and the reason
+leads with it ("One of the most replayed parts of the video").
 
 When the default ranking's rules (`autoclipper.models.ranking_rules`, #192) lowered a
 candidate's score, its reason ends with what lowered it ("ranked lower: near the start of the
@@ -475,8 +475,9 @@ def explain_candidates(
             reach), when the video was ranked by that curve. Adds the ``most_replayed`` grade.
         display_scale: Maps a candidate's ``score`` to its ``display_score`` instead of the
             grades' points: the trained model's overall rating (#47,
-            `autoclipper.models.app_model.within_vod_scale`), which follows the rank. The
-            grades still describe the signals. None keeps the grade-based number.
+            `autoclipper.models.app_model.within_vod_scale`) or how replayed the moment was
+            (#376), which follow the rank. The grades still describe the signals. None keeps
+            the grade-based number.
 
     Returns:
         New list of `Candidate` objects in the exact input order with the fields populated.

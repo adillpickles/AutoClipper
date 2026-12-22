@@ -524,6 +524,12 @@ def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None
     # Uninstall removes Python registry entries that point into the install folder.
     assert r"Software\Python\Astral" in iss
     assert "RegDeleteKeyIncludingSubkeys" in iss
+    # Names over 260 characters need the extended path form, and the web server saves no such
+    # pages in the install folder (the smoke test covers both against the real installer).
+    for folder in ("app", "runtime", ".venv"):
+        assert rf"DelTree('\\?\' + Dir + '\{folder}', True, True, True);" in iss
+    config = (repo / "web/next.config.ts").read_text(encoding="utf-8")
+    assert "isrFlushToDisk: false" in config.split('output: "standalone"', 1)[1].split(": {}", 1)[0]
 
 
 def test_release_workflow_guards_draft_release_marks_prereleases_and_limits_pr_runs() -> None:
@@ -1319,6 +1325,21 @@ def test_smoke_run_installer_shows_the_log_tail_on_an_unexpected_exit(tmp_path: 
     )
 
 
+def test_setup_opens_the_app_without_redirection_guard(tmp_path: Path) -> None:
+    """The app Setup opens would inherit the guard, and then its first launch fails (error 448)."""
+    script = Path(__file__).parents[2] / "packaging" / "windows" / "AutoClipper.iss"
+    assert "RedirectionGuard=no" in script.read_text(encoding="utf-8").splitlines()
+
+    log = tmp_path / "setup.log"
+    status = "2026-12-22 14:37:58.123   RedirectionGuard status for current process: "
+    log.write_text(f"{status}Not enabling\n", encoding="utf-8")
+    smoke_windows_installer.check_opens_the_app_unguarded(log)
+    for text in (f"{status}Enabled in enforcing mode\n", "Setup version: Inno Setup\n"):
+        log.write_text(text, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="can't set up"):
+            smoke_windows_installer.check_opens_the_app_unguarded(log)
+
+
 _SAME_PATH_PROBE_ISS = """[Setup]
 AppName=SamePathProbe
 AppVersion=1
@@ -1370,7 +1391,7 @@ def test_installer_same_path_matches_short_long_case_and_trailing_separator(
     iss = (repo / INNO_SCRIPT).read_text(encoding="utf-8")
     functions = (
         "function GetLongPathNameW"
-        + iss.split("function GetLongPathNameW", 1)[1].split("function DirIsEmpty", 1)[0]
+        + iss.split("function GetLongPathNameW", 1)[1].split("// True when a folder", 1)[0]
     )
     install = tmp_path / "a-long-install-folder-name"
     install.mkdir()

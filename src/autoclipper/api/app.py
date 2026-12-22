@@ -43,6 +43,7 @@ from autoclipper.api.twitch_keys import TwitchKeyStore, create_twitch_keys_route
 from autoclipper.api.uploads import create_uploads_router
 from autoclipper.config import DEFAULT_CORS_ORIGINS
 from autoclipper.export.archive import stream_archive
+from autoclipper.ingest.storyboard import SheetFetcher
 from autoclipper.ingest.youtube import InfoFetcher
 from autoclipper.ingest.youtube_channel import TabFetcher
 from autoclipper.preflight import run_preflight
@@ -260,6 +261,7 @@ def create_app(
     instance_id: str | None = None,
     youtube_info: InfoFetcher | None = None,
     youtube_tab: TabFetcher | None = None,
+    sheet_fetcher: SheetFetcher | None = None,
     desktop_session_token: SecretStr | None = None,
     twitch_keys: TwitchKeyStore | None = None,
 ) -> FastAPI:
@@ -708,6 +710,7 @@ def create_app(
         helix_factory=helix_factory,
         youtube_info=youtube_info,
         youtube_tab=youtube_tab,
+        sheet_fetcher=sheet_fetcher,
         credentials_provider=keys.credentials,
     )
 

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -44,26 +45,74 @@ const EDGE_NAMES: Readonly<Record<Edge, string>> = {
   end: "End time",
 };
 
+/** How many 16:9 pictures fill a strip of this size without looking stretched. */
+function framesFor(width: number, height: number): number {
+  if (!(width > 0) || !(height > 0)) return 8;
+  return Math.min(24, Math.max(3, Math.round(width / height / (16 / 9))));
+}
+
 /**
- * The chat-rate area of an earlier analysis, behind the strip, with the stretches its replay has
- * no data for hatched beside it, so missing chat never looks like a quiet stretch (decorative).
+ * Pictures from the whole video, along the strip (decorative). They come from the site itself,
+ * so a video nobody analyzed has them too; until they load, or without any, the strip is plain.
  */
-function ChatActivity({
+function VideoFrames({
+  framesUrl,
+}: {
+  framesUrl: (count: number) => string | null;
+}) {
+  const boxRef = useRef<HTMLSpanElement | null>(null);
+  const [src, setSrc] = useState<string | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
+  // Measured once per video: a resized window stretches the pictures a little.
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (box) setSrc(framesUrl(framesFor(box.clientWidth, box.clientHeight)));
+  }, [framesUrl]);
+  return (
+    <span ref={boxRef} className="absolute inset-0">
+      {src && (
+        // A strip made for this spot by the local server: nothing for next/image to resize.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          data-testid="range-frames"
+          onLoad={() => setShown(src)}
+          onError={() => setSrc(null)}
+          className={`size-full object-fill transition-opacity duration-300 ${
+            shown === src ? "opacity-100" : "opacity-0"
+          }`}
+        />
+      )}
+    </span>
+  );
+}
+
+/**
+ * The chat rate of an earlier analysis, or its loudness when there was no chat (most YouTube
+ * videos), along the strip. Stretches the chat replay has no data for are hatched, so missing
+ * chat never looks like a quiet stretch (decorative).
+ */
+function PastActivity({
   activity,
   durationS,
 }: {
   activity: Activity | null;
   durationS: number;
 }) {
-  const paths = useMemo(() => {
-    const chat = drawableActivity(activity, durationS).chat;
-    if (!activity || !chat) return [];
-    return curvePaths(
-      normalizeSeries(chat, "chat"),
+  const { paths, kind } = useMemo(() => {
+    const { chat, loudness } = drawableActivity(activity, durationS);
+    const kind = chat ? "chat" : "loudness";
+    const series = chat ?? loudness;
+    if (!activity || !series) return { paths: [], kind };
+    const paths = curvePaths(
+      normalizeSeries(series, kind),
       activity.step_s,
       durationS,
       { area: true, top: 10 },
     );
+    return { paths, kind };
   }, [activity, durationS]);
   return (
     <>
@@ -75,13 +124,17 @@ function ChatActivity({
           data-testid="range-activity"
           viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
           preserveAspectRatio="none"
-          className="pointer-events-none absolute inset-0 size-full"
+          className="pointer-events-none absolute inset-0 size-full bg-surface-canvas/60"
         >
           {paths.map((d, i) => (
             <path
               key={i}
               d={d}
-              className="fill-signal/25 stroke-signal/70"
+              className={
+                kind === "chat"
+                  ? "fill-signal/35 stroke-signal"
+                  : "fill-loudness/35 stroke-loudness"
+              }
               strokeWidth={1.25}
               strokeLinejoin="round"
               vectorEffect="non-scaling-stroke"
@@ -195,6 +248,8 @@ export function RangeStrip({
   draft,
   activity,
   disabled = false,
+  youtube = false,
+  framesUrl,
   onStart,
   onEnd,
   onMove,
@@ -203,6 +258,10 @@ export function RangeStrip({
   draft: Pick<SetupDraft, "rangeStartS" | "rangeEndS">;
   activity: Activity | null;
   disabled?: boolean;
+  /** A YouTube video, which the readout calls a video. */
+  youtube?: boolean;
+  /** Where that many pictures from the whole video are, side by side; null when nowhere. */
+  framesUrl?: (count: number) => string | null;
   onStart: (seconds: number) => void;
   onEnd: (seconds: number) => void;
   onMove: (startS: number) => void;
@@ -223,12 +282,17 @@ export function RangeStrip({
   const startPct = pctOf(startS, durationS);
   const endPct = pctOf(endS, durationS);
   const ticks = useMemo(() => rulerTicks(durationS, 6), [durationS]);
-  const readout = rangeReadout(draft, durationS);
-  const hasChatGaps = useMemo(() => {
-    if (!activity) return false;
-    const chat = drawableActivity(activity, durationS).chat;
-    return missingStretches(chat, activity.step_s, durationS).length > 0;
-  }, [activity, durationS]);
+  const readout = rangeReadout(draft, durationS, youtube);
+  const drawn = useMemo(
+    () => drawableActivity(activity, durationS),
+    [activity, durationS],
+  );
+  const hasChatGaps = useMemo(
+    () =>
+      !!activity &&
+      missingStretches(drawn.chat, activity.step_s, durationS).length > 0,
+    [activity, drawn, durationS],
+  );
 
   function timeAt(clientX: number): number {
     const strip = stripRef.current;
@@ -404,21 +468,22 @@ export function RangeStrip({
           aria-hidden="true"
           className="absolute inset-0 overflow-hidden rounded-[8px] bg-surface-control"
         >
+          {framesUrl && <VideoFrames framesUrl={framesUrl} />}
+          <PastActivity activity={activity} durationS={durationS} />
           {ticks.slice(1, -1).map((tick) => (
             <span
               key={tick.seconds}
-              className="absolute bottom-0 h-2.5 w-px bg-white/20"
+              className="absolute bottom-0 h-2.5 w-px bg-white/40"
               style={{ left: `${tick.pct}%` }}
             />
           ))}
-          <ChatActivity activity={activity} durationS={durationS} />
           <span
             className="absolute inset-y-0 left-0 bg-surface-canvas/75"
-            style={{ width: `${startPct}%` }}
+            style={{ width: `calc(${startPct}% + 8px)` }}
           />
           <span
             className="absolute inset-y-0 right-0 bg-surface-canvas/75"
-            style={{ width: `${100 - endPct}%` }}
+            style={{ width: `calc(${100 - endPct}% + 8px)` }}
           />
         </div>
         <span
@@ -432,7 +497,12 @@ export function RangeStrip({
           className={`absolute inset-y-0 z-[1] border-y-2 border-[var(--tone)] bg-[color-mix(in_oklab,var(--tone)_7%,transparent)] ${
             disabled ? "" : "cursor-grab active:cursor-grabbing"
           }`}
-          style={{ left: `${startPct}%`, right: `${100 - endPct}%` }}
+          // Inset by the handles' corner radius, so its lines end under them instead of sticking
+          // out past their rounded corners. The shading beside it reaches as far under them.
+          style={{
+            left: `calc(${startPct}% + 8px)`,
+            right: `calc(${100 - endPct}% + 8px)`,
+          }}
         />
         {handle("start")}
         {handle("end")}
@@ -506,11 +576,14 @@ export function RangeStrip({
           )}
         </p>
         <InfoTip label="About the range">
-          Only this part of the stream is analyzed. Drag its ends or the whole
-          selection, or type the start and end times (1:30:00, 90:00 or 5400 all
-          mean an hour and a half in). It has to be at least a minute.
-          {activity?.chat &&
-            " The amber area is chat activity from the last analysis."}
+          Only this part of the {youtube ? "video" : "stream"} is analyzed. Drag
+          its ends or the whole selection, or type the start and end times
+          (1:30:00, 90:00 or 5400 all mean an hour and a half in). It has to be
+          at least a minute.
+          {drawn.chat
+            ? " The amber area is chat activity from the last analysis."
+            : drawn.loudness &&
+              " The blue area is how loud it was, from the last analysis."}
           {hasChatGaps && " Hatched stretches had no chat data."}
         </InfoTip>
       </div>

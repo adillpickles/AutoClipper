@@ -611,7 +611,6 @@ function ResultsView({
           highlightsReadyS={highlightsReadyS}
           highlights={highlightsStatus}
           rankedBy={rankedBy}
-          withChat={isYouTube && candidates.some((c) => c.grades?.chat?.grade)}
           rankedByModel={result.scorer?.kind === "trained_model"}
           ratingFollowsRank={result.display_score_is_model_rating === true}
           onOpenHighlights={() => {
