@@ -8,12 +8,16 @@ session. The VOD lookup (#259) resolves one VOD link with Get Videos and its cha
 Users. A YouTube channel or video is read with yt-dlp instead
 (`autoclipper.ingest.youtube_channel`, `autoclipper.ingest.youtube`) and needs no Twitch
 credentials. In ``mock`` mode both serve matching synthetic scenarios, also without credentials.
+
+``/vods/{video_id}/frames`` (§ 3.10a) is a strip of pictures from the whole video for the setup
+page, from the site's own seek pictures (`autoclipper.ingest.storyboard`).
 """
 
 import logging
 import re
 import threading
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,7 +30,17 @@ from autoclipper.analyze import result_path
 from autoclipper.api import mock
 from autoclipper.api.service import ApiException, MockService
 from autoclipper.config import MissingSettingError, TwitchCredentials, get_settings
-from autoclipper.ingest.media import vod_url
+from autoclipper.ingest.media import validate_video_id, vod_url
+from autoclipper.ingest.storyboard import (
+    DEFAULT_FRAMES,
+    MAX_FRAMES,
+    MIN_FRAMES,
+    SheetFetcher,
+    Storyboard,
+    StoryboardError,
+    film_strip,
+    storyboard_from_info,
+)
 from autoclipper.ingest.twitch_api import (
     Broadcaster,
     HelixClient,
@@ -42,6 +56,7 @@ from autoclipper.ingest.youtube import (
     YouTubeLookupError,
     fetch_youtube_video,
     to_broadcaster,
+    ytdlp_info,
 )
 from autoclipper.ingest.youtube_channel import TabFetcher, YouTubeChannelCache, ytdlp_tab
 from autoclipper.schemas import (
@@ -66,6 +81,8 @@ THUMBNAIL_HEIGHT: Final = 180
 
 _JSON_TYPE: Final = "application/json; charset=utf-8"
 _NO_STORE: Final = {"Cache-Control": "no-store"}
+# A finished video's pictures don't change; the page asks again on every visit.
+_FRAMES_CACHE: Final = {"Cache-Control": "private, max-age=3600"}
 _INT_QUERY_PATTERN: Final = re.compile(r"^[+-]?[0-9]+$")
 
 type HelixFactory = Callable[[], HelixClient]
@@ -103,6 +120,71 @@ class VodLookupQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     vod: str = Field(description="Twitch VOD link or numeric video ID.")
+
+
+class VodFramesQuery(BaseModel):
+    """Strict query parameters for ``GET /api/v1/vods/{video_id}/frames`` (§ 3.10a)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    count: int = Field(
+        default=DEFAULT_FRAMES,
+        ge=MIN_FRAMES,
+        le=MAX_FRAMES,
+        description="How many pictures to put side by side.",
+    )
+
+
+class _SeekPictures:
+    """Where the looked-up videos' seek pictures are, so a page isn't read twice for them.
+
+    A YouTube lookup reads the same page (`info` passes it on); a Twitch VOD's is read here.
+    """
+
+    _KEPT: Final = 64
+
+    def __init__(self, fetch_info: InfoFetcher, fetch_sheet: SheetFetcher | None) -> None:
+        self._fetch_info = fetch_info
+        self._fetch_sheet = fetch_sheet
+        self._lock = threading.Lock()
+        self._found: OrderedDict[str, tuple[Storyboard, float]] = OrderedDict()
+
+    def info(self, url: str) -> Mapping[str, object]:
+        """yt-dlp's info for a page, noting its seek pictures."""
+        info = self._fetch_info(url)
+        board = storyboard_from_info(info)
+        duration = info.get("duration")
+        if board is not None and isinstance(duration, int | float) and duration > 0:
+            with self._lock:
+                self._found[url] = (board, float(duration))
+                self._found.move_to_end(url)
+                while len(self._found) > self._KEPT:
+                    self._found.popitem(last=False)
+        return info
+
+    def strip(self, video_id: str, count: int) -> bytes | None:
+        """`count` pictures of the video side by side (JPEG), or None when there are none."""
+        url = vod_url(video_id)
+        with self._lock:
+            found = self._found.get(url)
+        if found is None:
+            try:
+                self.info(url)
+            except Exception as exc:  # yt-dlp's errors; the page does without the pictures
+                log.info("no preview pictures video_id=%s: %s", video_id, type(exc).__name__)
+                return None
+            with self._lock:
+                found = self._found.get(url)
+            if found is None:
+                return None
+        board, duration_s = found
+        try:
+            return film_strip(board, duration_s, count, fetch=self._fetch_sheet)
+        except StoryboardError as exc:
+            log.warning("no preview pictures video_id=%s: %s", video_id, exc)
+            with self._lock:
+                self._found.pop(url, None)  # its links may have expired: read the page again
+            return None
 
 
 class _SharedHelix:
@@ -584,18 +666,23 @@ def register_channel_routes(
     helix_factory: HelixFactory | None = None,
     youtube_info: InfoFetcher | None = None,
     youtube_tab: TabFetcher | None = None,
+    sheet_fetcher: SheetFetcher | None = None,
     credentials_provider: Callable[[], TwitchCredentials] | None = None,
 ) -> Callable[[], None]:
     """Register channel browsing routes on `app` and return a shutdown callback.
 
-    `youtube_info` reads a YouTube page's details for ``/vods/lookup``, and `youtube_tab` a
-    YouTube channel's lists for ``/channels/vods`` (default: yt-dlp).
+    `youtube_info` reads a video page's details for ``/vods/lookup`` (YouTube) and
+    ``/vods/{video_id}/frames``, and `youtube_tab` a YouTube channel's lists for
+    ``/channels/vods`` (default: yt-dlp). `sheet_fetcher` downloads the seek pictures.
     `credentials_provider` gives the Twitch keys for each lookup (default: `get_settings()`'s).
     """
     shared_helix = (
         _SharedHelix(credentials_provider=credentials_provider) if helix_factory is None else None
     )
     youtube_channels = YouTubeChannelCache(ytdlp_tab if youtube_tab is None else youtube_tab)
+    seek_pictures = _SeekPictures(
+        ytdlp_info if youtube_info is None else youtube_info, sheet_fetcher
+    )
 
     @app.get(f"{api_prefix}/vods/lookup", response_model=VodInfo)
     def get_vod_lookup(query: Annotated[VodLookupQuery, Query()]) -> Response:
@@ -604,7 +691,7 @@ def register_channel_routes(
             query.vod,
             helix_factory=helix_factory,
             shared_helix=shared_helix,
-            youtube_info=youtube_info,
+            youtube_info=seek_pictures.info,
         )
         return Response(
             content=info.model_dump_json(),
@@ -612,6 +699,17 @@ def register_channel_routes(
             media_type=_JSON_TYPE,
             headers=_NO_STORE,
         )
+
+    @app.get(f"{api_prefix}/vods/{{video_id}}/frames")
+    def get_vod_frames(video_id: str, query: Annotated[VodFramesQuery, Query()]) -> Response:
+        try:
+            validate_video_id(video_id)
+        except ValueError:
+            raise ApiException(422, "invalid_vod_link", invalid_vod_message(video_id)) from None
+        strip = None if service.job_runner == "mock" else seek_pictures.strip(video_id, query.count)
+        if strip is None:
+            return Response(status_code=204, headers=_NO_STORE)
+        return Response(content=strip, media_type="image/jpeg", headers=_FRAMES_CACHE)
 
     @app.get(f"{api_prefix}/channels/vods", response_model=ChannelVodsResponse)
     def get_channel_vods(query: Annotated[ChannelVodsQuery, Query()]) -> Response:

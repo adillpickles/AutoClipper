@@ -66,10 +66,10 @@ import re
 import tempfile
 import threading
 import wave
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -112,6 +112,11 @@ HOLD_S: Final = 0.3
 SAMPLE_RATE_HZ: Final = 16_000
 
 DEFAULT_MODEL: Final = "base"
+# A second language at least this likely is worth trying when the first one's text is no good.
+MIN_LANGUAGE_PROBABILITY: Final = 0.05
+# Whisper's own limits for text it got wrong: it repeats itself, or the model doubts it.
+MAX_COMPRESSION_RATIO: Final = 2.4
+MIN_AVG_LOGPROB: Final = -1.0
 
 # The export stages a captioned export goes through (api-contract.md § 6.3).
 type Stage = Literal["transcribing", "rendering"]
@@ -305,6 +310,10 @@ class FasterWhisperTranscriber:
     from several threads (concurrent render workers, #243) share the one model: the load is
     guarded by a lock, and CTranslate2 serializes concurrent calls to it.
 
+    The language is guessed from each clip's speech. The small models get accents wrong (British
+    English as Welsh, for a whole video) and then write nonsense in the wrong language, so when
+    a second language is likely too, the text decides between them (`_transcribe`).
+
     Args:
         model_size: A faster-whisper model name such as ``base`` or ``small``.
     """
@@ -324,21 +333,45 @@ class FasterWhisperTranscriber:
         """
         model = self._load()
         try:
-            # Any: faster-whisper ships no type information.
             # The samples, not the path: faster-whisper's own decoder (PyAV) breaks across PyAV
             # versions, and the WAV is already 16 kHz mono.
-            segments, _ = model.transcribe(  # type: ignore[attr-defined]
-                read_wav(wav), word_timestamps=True, vad_filter=True, beam_size=1
-            )
             words = [
                 Word(w.word.strip(), float(w.start), float(w.end))
-                for segment in segments
+                for segment in self._transcribe(model, read_wav(wav))
                 for w in (segment.words or ())
                 if w.word.strip()
             ]
         except Exception as exc:  # faster-whisper raises plain RuntimeErrors and more
             raise CaptioningError(f"transcription failed: {exc}") from exc
         return words
+
+    def _transcribe(
+        self,
+        model: Any,  # noqa: ANN401 - faster-whisper ships no type information.
+        samples: "npt.NDArray[np.float32]",
+    ) -> Iterable[Any]:
+        """The segments of `samples`, in the likeliest language whose text reads properly."""
+
+        def attempt(language: str) -> list[Any]:
+            # One pass, without the retries that make text in the wrong language take 30 s.
+            return list(run(language=language, temperature=0.0)[0])
+
+        run = functools.partial(
+            model.transcribe, samples, word_timestamps=True, vad_filter=True, beam_size=1
+        )
+        # Only the language is known so far: the segments are transcribed as they are read.
+        segments, info = run()
+        second = _second_language(info)
+        if second is None:
+            return segments
+        language, tried = info.language, attempt(info.language)
+        if _rejected_share(tried) > 0.5:
+            again = attempt(second)
+            if _rejected_share(again) <= 0.5:
+                log.info("captions language=%s instead of %s", second, language)
+                language, tried = second, again
+        # With nothing rejected, a normal run would only write the same text again.
+        return run(language=language)[0] if _rejected_share(tried) else tried
 
     def _load(self) -> object:
         with self._load_lock:  # two workers captioning at once load the model once
@@ -361,6 +394,27 @@ class FasterWhisperTranscriber:
                     f"can't load the faster-whisper model {self.model_size!r}: {exc}"
                 ) from exc
         return self._model
+
+
+def _second_language(info: Any) -> str | None:  # noqa: ANN401 - faster-whisper has no types.
+    """The next likeliest language of a clip, or None when the first one is the only real option."""
+    likely = [
+        language
+        for language, probability in getattr(info, "all_language_probs", None) or ()
+        if probability >= MIN_LANGUAGE_PROBABILITY and language != info.language
+    ]
+    return likely[0] if likely else None
+
+
+def _rejected_share(segments: Sequence[Any]) -> float:
+    """How much of the transcribed time (0 to 1) has text Whisper itself counts as wrong."""
+    total = sum(s.end - s.start for s in segments)
+    rejected = sum(
+        s.end - s.start
+        for s in segments
+        if s.compression_ratio > MAX_COMPRESSION_RATIO or s.avg_logprob < MIN_AVG_LOGPROB
+    )
+    return rejected / total if total > 0 else 0.0
 
 
 def read_wav(path: Path) -> "npt.NDArray[np.float32]":

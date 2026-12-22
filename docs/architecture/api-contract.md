@@ -58,6 +58,7 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `GET` | `/api/v1/profiles` | Saved job option profiles, or the three built-ins (§ 9.10) | `200` `ProfileSettings` |
 | `PUT` | `/api/v1/profiles` | Replace the profiles (§ 9.10) | `200` `ProfileSettings` |
 | `GET` | `/api/v1/vods/lookup` | A VOD's title, channel, length and earlier analysis, before analyzing it (§ 3.10) | `200` `VodInfo` |
+| `GET` | `/api/v1/vods/{video_id}/frames` | Pictures from the whole video side by side, for the setup page's range strip (§ 3.10a) | `200` `image/jpeg`, or `204` when there are none |
 | `GET` | `/api/v1/jobs` | List analysis jobs (newest first, paginated, optional `q`, `state` and `channel` filters, § 3.7) | `200` `JobListResponse` |
 | `GET` | `/api/v1/jobs/active-counts` | Count all running and queued analyses (§ 3.7) | `200` `JobCounts` |
 | `GET` | `/api/v1/jobs/channels` | The Library's channels, with each one's analysis count and optionally its newest analyses (§ 3.7a) | `200` `JobChannelsResponse` |
@@ -622,7 +623,7 @@ Clearing the Library is one `DELETE` per row; deleting many rows one after anoth
 | `created_at` | timestamp | Twitch's video creation time |
 | `duration_s` | float | VOD length, greater than 0 |
 | `thumbnail_url` | str \| null | Ready-to-display 320×180 thumbnail URL, or `null` |
-| `existing_job_id` | str \| null | The newest job of this VOD that is `done` with its result on disk, whatever its video source or options, else `null`. The setup page uses it to offer "Open results" or "Analyze again" and to draw that result's `activity` on the range strip. |
+| `existing_job_id` | str \| null | The newest job of this VOD that is `done` with its result on disk, whatever its video source or options, else `null`. The setup page uses it to offer "Open results" or "Analyze again" and to draw that result's `activity` (its chat, or its loudness without any) on the range strip. |
 | `existing_job_finished_at` | timestamp \| null | When `existing_job_id` finished, so the page can say how long ago; `null` with it (#302). Older servers omit it. |
 | `active_job_id` | str \| null | The newest `queued` or `running` job of this VOD, whatever its source or options, like `ChannelVod.active_job_id` (§ 9.7), so the page can open its progress instead of starting another; `null` when none (#302). Older servers omit it. |
 
@@ -646,6 +647,14 @@ Errors: `422 invalid_vod_link` (not a VOD link or ID), `404 vod_unavailable` (Tw
   "active_job_id": null
 }
 ```
+
+### 3.10a Pictures of a video
+
+`GET /api/v1/vods/{video_id}/frames?count=<1-24>` returns `200` `image/jpeg`: `count` (default 8) pictures of 160×90 side by side, each from the middle of its share of the whole video, for the setup page's range strip. They come from the small pictures Twitch and YouTube keep for their own seek bars, found with yt-dlp, so nothing of the video is downloaded, no Twitch credentials are needed and nothing is saved. A YouTube lookup (§ 3.10) already read the page they are listed on; a Twitch VOD's is read on the first request, which takes a few seconds.
+
+`204` with no body means there are none (the site has none for this video, or it couldn't be reached); the strip is then plain. It isn't an error, because the page works without them. The mock always answers `204`. A `200` may be cached by the browser for an hour (`Cache-Control: private, max-age=3600`); a `204` isn't.
+
+Errors: `422 invalid_vod_link` (`video_id` isn't one) and `422 invalid_request` (`count` out of range, or another query parameter).
 
 ## 4. Results and candidates
 
@@ -761,7 +770,7 @@ What the app ranks with by default (#47): the app's model, `{"kind": "trained_mo
 | `signal_details` | list<`SignalDetail`> | Structured contributing signals behind `reason`, for UI "why" tooltips/expanders. Always present; `[]` when no explanation details are attached. |
 | `speech_features` | `SpeechFeatures` \| omitted | Optional Phase 2 shortlist Whisper features (`speech_word_rate`, `speech_exclaim_density`, `speech_question_density`, `speech_keyword_rate`, `speech_frac`, `speech_peak_loudness_align`; [features § Phase 2](../ml/features.md#phase-2-features-after-the-mvp-works), #64). Omitted from JSON when opt-in speech features were not computed for this candidate. |
 | `signal_strength` | `SignalStrength` \| omitted | How strongly chat and audio peaked inside the candidate (#259): raw readings. Omitted on results saved before it; pipeline results carry it on every candidate (#265). |
-| `display_score` | int \| omitted | 0–100, the number to show for the moment ([scores and grades § 3](../ml/scores-and-grades.md#3-the-display-score)). It never reorders anything (rank follows `score`, § 4.3). **When the result's `display_score_is_model_rating` is `true`** (the app's model, #47): the model's overall rating within this VOD, `score` mapped linearly from the 90th-percentile window score (0) to the top window score (100) and clamped, over the VOD's windows or, when the user chose a range, that range's. So it never decreases down the ranking and isn't comparable across VODs. **Otherwise** (the field omitted, #303): on a fixed scale, the weighted mean of the available grades' points: how strong the moment's own signals were, not relative to the other candidates, so a result may have no moment above 80. Omitted when no signal could be graded and there is no model rating, and on results saved before #303. |
+| `display_score` | int \| omitted | 0–100, the number to show for the moment ([scores and grades § 3](../ml/scores-and-grades.md#3-the-display-score)). It never reorders anything (rank follows `score`, § 4.3). **When the result's `display_score_is_model_rating` is `true`** (the app's model, #47): the model's overall rating within this VOD, `score` mapped linearly from the 90th-percentile window score (0) to the top window score (100) and clamped, over the VOD's windows or, when the user chose a range, that range's. So it never decreases down the ranking and isn't comparable across VODs. **When YouTube's "Most replayed" curve ranked the video** (scorer `most_replayed`, #376): `score` × 100, how replayed the moment was, which follows the rank too. **Otherwise** (the field omitted, #303): on a fixed scale, the weighted mean of the available grades' points: how strong the moment's own signals were, not relative to the other candidates, so a result may have no moment above 80. Omitted when no signal could be graded and there is no model rating, and on results saved before #303. |
 | `grades` | `CandidateGrades` \| omitted | A letter grade per signal family with one plain line each (#303): `chat`, `audio` and `viewer_clips`, all three always present when `grades` is, and `most_replayed` on a YouTube video ranked by its "Most replayed" curve (#376). Omitted on results saved before #303. |
 | `ai_summary` | str \| omitted | The optional AI helper's one-line summary of the moment (§ 9.11, #385), 1–140 characters, one line, no links or markup. Clients show it in place of `reason` on the clip card; `reason` is still there (the clip's pop-up shows it beneath) and is the fallback whenever `ai_summary` is omitted: the helper was off, its call failed, or the moment wasn't among the ones it was sent (§ 9.11). Present only when `AnalysisResult.ai_helper` is set. |
 | `ai_nudge` | float \| omitted | The AI helper's score nudge (#385), between −0.05 and 0.05, already applied to `score`: `score = score_before + ai_nudge × abs(score_before)`. Each moment moves by at most 5% of its own score, so two moments can only swap places when their scores were within about 10% of each other. Omitted when the helper didn't nudge this moment. Present only when `AnalysisResult.ai_helper` is set. |
@@ -1790,7 +1799,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 409 | `twitch_keys_in_environment` | `PUT /settings/twitch` (§ 9.12): a key is set in the server's environment, which would override the saved one | `null` |
 | 422 | `invalid_request` | Any body or query: malformed JSON, missing or unknown field, wrong type, invalid or unavailable enum value | `{ "fields": ["<field>", …] }` |
 | 422 | `invalid_channel` | `GET /channels/vods` | `null` |
-| 422 | `invalid_vod_link` | `POST /jobs`, `GET /vods/lookup` | `null` |
+| 422 | `invalid_vod_link` | `POST /jobs`, `GET /vods/lookup`, `GET /vods/{video_id}/frames` | `null` |
 | 422 | `vod_unsupported` | `GET /vods/lookup` (a highlight or upload, not a past broadcast, as the job failure (§ 3.5); or a VOD that is still being recorded) | `null`, or `{ "reason": "live" }` for a VOD still being recorded |
 | 422 | `invalid_range` | `POST /jobs` (§ 3.1) | `{ "min_range_s": 60.0 }` |
 | 422 | `invalid_profiles` | `PUT /profiles` (§ 9.10) | `{ "reason": "duplicate_profile_id" \| "builtin_mismatch" \| "builtin_profile_missing" \| "unknown_default_profile" }` |
@@ -2304,6 +2313,10 @@ Minor and additive: two new endpoints (§ 9.13) and their response/request model
 ### 10.10 YouTube channels
 
 No `schema_version` change. `GET /channels/vods` also takes YouTube channels (§ 9.7) and adds `ChannelInfo.platform`, `ChannelVod.created_at_estimated` and `ChannelVod.was_live`. Two things differ for older clients: `ChannelVod.created_at` can be `null`, only for a YouTube video, and a bare `@name`, which used to be read as a Twitch login, is now a YouTube handle (the name without `@` still is a Twitch login). Both runners and the browser mock support it.
+
+### 10.11 Pictures of a video
+
+Additive, no `schema_version` change: `GET /vods/{video_id}/frames` (§ 3.10a), real in pipeline mode and always `204` in the mock. A client that gets `404` from an older server shows the plain strip.
 
 ## 11. Mock scenarios (#28)
 
