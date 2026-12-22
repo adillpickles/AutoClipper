@@ -249,7 +249,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let bar = NSMenu()
         func addMenu(_ title: String, _ items: [NSMenuItem]) {
             let menu = NSMenu(title: title)
-            items.forEach(menu.addItem)
+            for item in items {
+                menu.addItem(item)
+            }
             let holder = NSMenuItem()
             holder.submenu = menu
             bar.addItem(holder)
@@ -290,7 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ])
         addMenu("View", [
-            item("Reload", #selector(reload(_:)), "r"),
+            item("Reload", #selector(reloadPage(_:)), "r"),
             fullScreen,
         ])
         addMenu("Window", [
@@ -301,7 +303,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return bar
     }
 
-    @objc private func reload(_ sender: Any?) {
+    // Not named reload(_:), which the web view has too and would answer first.
+    @objc private func reloadPage(_ sender: Any?) {
         // launcher.html and the sign-in page have no address to load again.
         if isAppPage(webView.url) {
             webView.reload()
@@ -382,6 +385,12 @@ extension AppDelegate: WKNavigationDelegate {
         let disposition = response?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
         if disposition.lowercased().hasPrefix("attachment") || !navigationResponse.canShowMIMEType {
             return .download
+        }
+        // An error answer to a download link. Stay on the page instead of showing it.
+        if navigationResponse.isForMainFrame, let url = response?.url,
+            url.absoluteString.hasPrefix("\(origins.last ?? "none")/api/")
+        {
+            return .cancel
         }
         return .allow
     }
