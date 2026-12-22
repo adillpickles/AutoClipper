@@ -542,6 +542,36 @@ describe("Onboarding", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 
+  it("calls a YouTube channel's list videos, a Twitch one's streams", async () => {
+    const youtube = (videos: number): ChannelVodsResponse => {
+      const found = channel("talks", videos);
+      return {
+        ...found,
+        channel: {
+          ...found.channel,
+          platform: "youtube",
+          broadcaster_id: "UCAuUUnT6oDeKwE6v1NGQxug",
+        },
+      };
+    };
+    state.getPreflight.mockResolvedValue(READY);
+    for (const [name, found, text] of [
+      ["shroud", channel("shroud"), "Their latest streams, ready"],
+      ["youtube.com/@talks", youtube(4), "Their latest videos, ready"],
+      ["youtube.com/@talks", youtube(0), "No videos to clip yet"],
+    ] as const) {
+      window.localStorage.clear();
+      state.getChannelVods.mockResolvedValue(found);
+      const { unmount } = render(
+        <Onboarding onClose={() => {}} seen="intro" />,
+      );
+      await waitFor(() => expect(step()).toBe("streamer"));
+      addStreamer(name);
+      expect(await screen.findByText(new RegExp(text))).toBeTruthy();
+      unmount();
+    }
+  });
+
   it("puts optional steps before the end", async () => {
     function ExtraStep({ next, titleId }: OnboardingStepContext) {
       return (
