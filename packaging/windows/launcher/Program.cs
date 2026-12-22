@@ -858,10 +858,6 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Show AutoClipper's own window until it is closed. Returns the exit code; when WebView2
-        /// couldn't show the app, <paramref name="failure"/> says why and nothing else happened.
-        /// </summary>
-        /// <summary>
         /// Get the app window ready while the servers start: choose it, prepare its profile folder
         /// and start WebView2, on a thread of its own. The returned event is set once
         /// <see cref="_windowHost"/> and <see cref="_windowFolderProblem"/> are known.
@@ -940,6 +936,10 @@ namespace AutoClipper.Launcher
             return null;
         }
 
+        /// <summary>
+        /// Show AutoClipper's own window until it is closed. Returns the exit code; when WebView2
+        /// couldn't show the app, <paramref name="failure"/> says why and nothing else happened.
+        /// </summary>
         private static int RunAppWindow(
             WindowHost host,
             string dataDir,
