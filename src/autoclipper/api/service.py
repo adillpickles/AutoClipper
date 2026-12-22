@@ -162,7 +162,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
-from autoclipper.fsutil import replace_with_retry
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.ingest.catalog import read_catalog
 from autoclipper.ingest.chat import (
     PINNED_TOOL_VERSION as TWITCHDOWNLOADER_VERSION,
@@ -2850,7 +2850,8 @@ class MockService:
             results = [path for path in result_paths if _is_within(path, analysis_root)]
             for result_path in results if not failed_paths else ():
                 try:
-                    result_path.unlink()
+                    # `_read_results_ahead` can have it open for a moment.
+                    retry_windows_lock(result_path.unlink)
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
@@ -3949,6 +3950,8 @@ class MockService:
         # waits for the shared-tables lock (and Windows retries): read it before the service lock.
         with self._lock:
             known = self._jobs.get(request.job_id)
+            if known is not None:
+                self._result_available(known)  # the login is looked up from the result's channel
         # A job finishing between the two lock sections builds the key with login=None (harmless).
         login = (
             self._channel_login(known)

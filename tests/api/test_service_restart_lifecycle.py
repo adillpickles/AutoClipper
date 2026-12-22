@@ -11,6 +11,7 @@ from autoclipper.api import service as service_mod
 from autoclipper.api.service import MockService, SampleMedia, _JobRecord, _Timestamps
 from autoclipper.api.store import JobStore
 from autoclipper.export.clip import ClipSpec
+from autoclipper.export.reframe import stacked_layout_from_region
 from autoclipper.schemas import CreateExportRequest, CreateJobRequest, VodInfo
 
 VOD = "9000000001"
@@ -185,6 +186,33 @@ def test_a_result_loaded_while_the_background_reads_it_is_kept(
     try:
         restarted._read_results_ahead()  # pyright: ignore[reportPrivateUsage]
         assert restarted.get_result(job_id) is served[0]
+    finally:
+        restarted.close()
+
+
+def test_an_export_right_after_a_restart_reuses_the_clip_framed_with_the_channels_layout(
+    tmp_path: Path, samples: SampleMedia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The layout is keyed by the channel's login, which its display name doesn't spell.
+    monkeypatch.setattr("autoclipper.ingest.vod.read_broadcaster_login", lambda *_: "some_login")
+    layout = stacked_layout_from_region((0.76, 0.04, 0.22, 0.28))
+    options = {"channel_layouts": {"some_login": layout}, "data_dir": tmp_path / "data"}
+    service = build_service(tmp_path, samples, **options)
+    request = CreateExportRequest(
+        job_id=make_done_job(service),
+        candidate_id="c001",
+        start_s=118.0,
+        end_s=148.0,
+        layout="stacked",
+        captions=False,
+    )
+    clip, _ = service.create_export(request)
+    service.close()
+
+    restarted = build_service(tmp_path, samples, **options)
+    try:
+        again, created = restarted.create_export(request)
+        assert (again.export_id, created) == (clip.export_id, False)
     finally:
         restarted.close()
 
@@ -424,6 +452,32 @@ def test_delete_job_ignores_replaced_or_outside_files_and_missing_files(
         record3.file.unlink()
         deleted3 = service.delete_job(job3, delete_exports=True)
         assert deleted3.deleted_files == 0
+    finally:
+        service.close()
+
+
+def test_delete_job_waits_while_the_background_has_its_result_open(
+    tmp_path: Path, samples: SampleMedia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("autoclipper.fsutil._RETRIES_LOCKS", True)
+    service = build_service(tmp_path, samples)
+    try:
+        job_id = make_done_job(service)
+        result_path = service._jobs[job_id].result_path  # pyright: ignore[reportPrivateUsage]
+        assert result_path is not None
+        real = Path.unlink
+        tries: list[Path] = []
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            if path == result_path:
+                tries.append(path)
+                if len(tries) == 1:
+                    raise PermissionError(32, "being used by another process")
+            real(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        assert service.delete_job(job_id).deleted is True
+        assert not result_path.exists()
     finally:
         service.close()
 
