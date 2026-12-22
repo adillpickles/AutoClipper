@@ -155,6 +155,26 @@ describe("the job's caption options (#313)", () => {
     expect(
       sameCaptionOptions(GREEN_TOP, { ...GREEN_TOP, placement: "center" }),
     ).toBe(false);
+    // A dragged height (from the highlights preview) is an option of its own.
+    const lower = {
+      text_color: null,
+      stroke_color: null,
+      highlight_color: null,
+      placement: null,
+      placement_y: 0.75,
+    };
+    expect(normalizedCaptionOptions({ placement_y: 0.75 })).toEqual(lower);
+    expect(normalizedCaptionOptions({ placement_y: null })).toBeNull();
+    expect(
+      sameCaptionOptions(
+        { placement_y: 0.75 },
+        { text_color: null, placement_y: 0.75 },
+      ),
+    ).toBe(true);
+    expect(
+      sameCaptionOptions({ placement_y: 0.75 }, { placement_y: 0.25 }),
+    ).toBe(false);
+    expect(sameCaptionOptions(null, { placement_y: null })).toBe(true);
   });
 });
 
@@ -322,5 +342,12 @@ describe("isHighlightsFor", () => {
         request,
       ),
     ).toBe(false);
+    // A custom play order is matched as sent (§ 7.1).
+    expect(
+      isHighlightsFor(
+        { ...video, order: "custom" },
+        { ...request, order: "custom" },
+      ),
+    ).toBe(true);
   });
 });

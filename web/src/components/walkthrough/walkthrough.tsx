@@ -8,10 +8,10 @@
 // It never blocks the page: the spotlight (the page dimmed around the step's target) and the ring
 // let clicks through, and the card is the only thing it puts in the way. An action step keeps
 // Next off until the visitor does the thing (the target pulses meanwhile); its ✕ always works.
-// Once they do it, the next card's frame shows at once where it will sit, its lines shimmering
-// (still with reduced motion), and its text fades in after a moment (`REST_MS`, or a step's
-// `restAfter`), so they see what happened first. The last step glides to the middle,
-// with confetti when the host asks for it (`celebrate`); reduced motion skips both.
+// Once they do it, the card stays for a calm moment with a thin accent fill across its bottom
+// (`REST_MS`, or a step's `restAfter`) so they see what happened first; the next step's text
+// fades in after that. The last step glides to the middle, with confetti when the host asks for
+// it (`celebrate`); reduced motion skips the fill animation, the glide and the confetti.
 // Esc on the card (or its ✕) skips the tour and restores focus, ←/→ step it. When a modal `<Dialog>` is open, the card portals into that dialog's overlay host so
 // it stays inside `aria-modal="true"` and shares the dialog's Tab trap. On a phone the card
 // docks along the top or bottom edge, away from what it points at.
@@ -350,13 +350,13 @@ export interface WalkthroughProps {
 }
 
 /**
- * The moment after the visitor did something (see the module comment): step `index`'s card shows
- * as a skeleton until it ends. `from` is the step a trigger moved on from (null when the step
- * stayed and only its target changed); `lit` is what stays lit meanwhile (`keepSpotlight`).
+ * The calm moment after the visitor did something (see the module comment): the card stays on
+ * step `from` with a thin fill at its bottom until it ends, then moves to `to` (the same step
+ * when only its target changed). `lit` is what stays lit meanwhile (`keepSpotlight`).
  */
 interface Rest {
-  index: number;
-  from: number | null;
+  from: number;
+  to: number;
   started: number;
   ms: number;
   endsEarly?: () => boolean;
@@ -398,32 +398,6 @@ function useLitBox(lit: Lit | null): Box | null {
     return () => cancel();
   }, [lit]);
   return lit !== null && state?.lit === lit ? state.box : null;
-}
-
-/** One shimmering line of the skeleton card (a still bar with reduced motion). */
-function SkeletonLine({ className }: { className: string }) {
-  return (
-    <span
-      className={`relative block overflow-hidden rounded-sm bg-ink-primary/10 ${className}`}
-    >
-      <span className="absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-ink-primary/10 to-transparent motion-safe:animate-sheen motion-reduce:hidden" />
-    </span>
-  );
-}
-
-/** The card's lines while its text waits to show: a title and two lines of body. */
-function CardSkeleton() {
-  return (
-    <div
-      aria-hidden="true"
-      data-walkthrough-skeleton-lines=""
-      className="pointer-events-none absolute inset-x-4 top-11 flex flex-col gap-3"
-    >
-      <SkeletonLine className="h-4 w-3/5" />
-      <SkeletonLine className="h-3 w-full" />
-      <SkeletonLine className="h-3 w-4/5" />
-    </div>
-  );
 }
 
 /** A key cap in the card's key hints. */
@@ -488,11 +462,11 @@ export function Walkthrough({
     [dispatch, index],
   );
 
-  // The moment after an action (see `Rest`). The ref guards against a trigger that fires again
-  // (a page trigger re-checked) for the step it already moved on from.
+  // The calm pause after an action (see `Rest`). The ref guards against a trigger that fires
+  // again (a page trigger re-checked) during the pause for the step it started on.
   const [rest, setRest] = useState<Rest | null>(null);
   const restRef = useRef<Rest | null>(null);
-  // The step whose text faded in after its skeleton (so only that card's text fades).
+  // The step whose text faded in after a pause (so only that card's text fades).
   const [revealed, setRevealed] = useState<number | null>(null);
   // Which of this step's targets shows, for `keepSpotlight` (the target state comes after the
   // triggers).
@@ -501,9 +475,17 @@ export function Walkthrough({
     restRef.current = next;
     setRest(next);
   }, []);
-  // A trigger moved the step on: the next card's skeleton now, its text after the rest.
+  // A trigger moved the step on: the card stays for a calm moment, then the next step shows.
   const advanceAfterAction = useCallback(() => {
-    if (restRef.current?.from === index) return;
+    // A real advance already under way ignores repeat triggers. A same-step pause (a target-list
+    // change) must not swallow the visitor's next action: it becomes the advance pause instead.
+    const current = restRef.current;
+    if (
+      current !== null &&
+      (current.from !== index || current.to !== current.from)
+    ) {
+      return;
+    }
     const after = step?.restAfter;
     let lit: Lit | null = null;
     if (step && after?.keepSpotlight) {
@@ -512,21 +494,24 @@ export function Walkthrough({
       else if (selector) lit = { selector, union: false };
     }
     startRest({
-      index: index + 1,
       from: index,
+      to: index + 1,
       started: Date.now(),
       ms: Math.max(REST_MS, after?.ms ?? REST_MS),
       endsEarly: after?.endsEarly,
       lit,
     });
-    dispatch({ type: "advanceFrom", index });
-  }, [index, step, startRest, dispatch]);
+  }, [index, step, startRest]);
   useEffect(() => {
     if (rest === null) return;
     const end = () => {
+      const finished = restRef.current;
       restRef.current = null;
       setRest(null);
-      setRevealed(rest.index);
+      if (finished && finished.to !== finished.from) {
+        setRevealed(finished.to);
+        dispatch({ type: "advanceFrom", index: finished.from });
+      }
     };
     const timer = window.setInterval(() => {
       // A walkthrough that stopped (skipped, finished, suspended) forgets its rest.
@@ -547,12 +532,13 @@ export function Walkthrough({
       if (elapsed >= rest.ms || early) end();
     }, 100);
     return () => window.clearInterval(timer);
-  }, [rest, running]);
+  }, [rest, running, dispatch]);
   // A rest for another step (the step changed meanwhile, browser Back say) shows nothing, and
   // no longer guards: doing the thing again moves on again.
-  const liveRest = running && rest?.index === index ? rest : null;
+  const liveRest = running && rest?.from === index ? rest : null;
+  const resting = liveRest !== null;
   useEffect(() => {
-    if (rest !== null && rest.index !== index) restRef.current = null;
+    if (rest !== null && rest.from !== index) restRef.current = null;
   }, [rest, index]);
 
   const target = useStepTarget(
@@ -565,10 +551,16 @@ export function Walkthrough({
   useEffect(() => {
     whichRef.current = target.which;
   }, [target.which]);
+  // Where the card sat at its latest target, so it can stay put during a pause if its target
+  // goes away on a page change.
+  const [lastBox, setLastBox] = useState<Box | null>(null);
+  if (target.box !== null && !sameBox(target.box, lastBox)) {
+    setLastBox(target.box);
+  }
   const litBoxNow = useLitBox(liveRest?.lit ?? null);
 
   // The step's target changed to an earlier choice of its list (the Captions button opened the
-  // colours): rest a moment too, then show the card at the new target.
+  // colours): keep the card up with its pause fill while it moves to the new target.
   const targetWhich = target.which;
   const whichFor = useRef<{ index: number; which: number } | null>(null);
   useEffect(() => {
@@ -583,8 +575,8 @@ export function Walkthrough({
       restRef.current === null
     ) {
       startRest({
-        index,
-        from: null,
+        from: index,
+        to: index,
         started: Date.now(),
         ms: REST_MS,
         lit: null,
@@ -602,8 +594,13 @@ export function Walkthrough({
     setDoneWhileRunning(running);
     if (!running && doneSteps.size > 0) setDoneSteps(new Set());
   }
+  // An action step whose advance trigger fired is done even without `doneOn`/`isDone`: the pause
+  // on the way to the next step (to !== from) shows Next unlocked and drops the old hint, so Next
+  // or → can end the pause at once.
+  const advancingPause = liveRest !== null && liveRest.to !== liveRest.from;
   const done =
-    step?.action !== undefined && (target.done || doneSteps.has(step.id));
+    step?.action !== undefined &&
+    (target.done || doneSteps.has(step.id) || advancingPause);
   const gated = step?.action !== undefined && !done;
 
   // `dom` and `window` triggers: `window` triggers stay live while `paused` (e.g. a modal note
@@ -686,10 +683,12 @@ export function Walkthrough({
     if (reached) advanceAfterAction();
   }, [active, step, location, index, advanceAfterAction]);
 
-  // A step whose target never came: skip it when it says so.
+  // A step whose target never came: skip it when it says so (not during a pause).
   useEffect(() => {
-    if (active && target.missing && step?.ifMissing === "skip") advance();
-  }, [active, target.missing, step, advance]);
+    if (active && target.missing && step?.ifMissing === "skip" && !resting) {
+      advance();
+    }
+  }, [active, target.missing, step, advance, resting]);
 
   // Bring the target into view once per step, again when the window changes size (a phone
   // turned, a desktop window narrowed to a phone's width) and again when the target is a new
@@ -730,18 +729,17 @@ export function Walkthrough({
     return () => window.clearTimeout(retry);
   }, [active, target.element, scrollKey, reducedMotion]);
 
-  // The card's frame shows, its text not yet (see the module comment).
-  const skeleton = liveRest !== null;
+  // During a pause the card stays up even if its target goes away (a page changed under it).
   const shown =
     active &&
     step !== null &&
-    (!step.target || target.box !== null || target.missing) &&
-    !(target.missing && step.ifMissing === "skip");
+    (resting || !step.target || target.box !== null || target.missing) &&
+    !(target.missing && step.ifMissing === "skip" && !resting);
   // Confetti once each time the last step shows.
   const celebrating =
     celebrate &&
     shown &&
-    !skeleton &&
+    !resting &&
     last &&
     state.status === "running" &&
     !reducedMotion;
@@ -776,7 +774,7 @@ export function Walkthrough({
   // tabs, fields) and everything outside the target keep their keys.
   const targetElement = target.element;
   useEffect(() => {
-    if (!shown || skeleton || !targetElement) return;
+    if (!shown || !targetElement) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -808,15 +806,15 @@ export function Walkthrough({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [shown, skeleton, targetElement]);
+  }, [shown, targetElement]);
 
   // Each new step (and every portal-host transition, e.g. returning to the page after a modal
-  // dialog closes) takes focus to the mounted card so focus never falls to <body>.
+  // dialog closes) takes focus to the mounted card so focus never falls to <body>. A pause
+  // leaves the card and its focus where they are until the next step shows.
   const focusedFor = useRef<string | null>(null);
   const focusKey = `${stepKey}:${dialogOverlayHost ? "dialog" : "body"}`;
   useEffect(() => {
-    // A skeleton takes no focus; its card does once the text shows.
-    if (!shown || skeleton || focusedFor.current === focusKey) return;
+    if (!shown || resting || focusedFor.current === focusKey) return;
     if (focusedFor.current === null) {
       const current = document.activeElement;
       if (
@@ -830,7 +828,7 @@ export function Walkthrough({
     }
     focusedFor.current = focusKey;
     cardRef.current?.focus({ preventScroll: true });
-  }, [shown, skeleton, focusKey, dialogOverlayHost]);
+  }, [shown, resting, focusKey, dialogOverlayHost]);
   useEffect(() => {
     if (!running) {
       focusedFor.current = null;
@@ -874,7 +872,9 @@ export function Walkthrough({
 
   if (!mounted || !shown || step === null) return null;
 
-  const box = target.box;
+  // While the card is pausing after a target went away (a page change), it stays where it last
+  // sat instead of jumping to the middle.
+  const box = target.box ?? (resting ? lastBox : null);
   let cardStyle: CSSProperties;
   if (phone) {
     // A phone: along the edge the visible part of the target isn't near.
@@ -914,6 +914,8 @@ export function Walkthrough({
   function skip() {
     restoreFocus();
     waitClearForRef.current = null;
+    restRef.current = null;
+    setRest(null);
     dispatch({ type: "skip" });
   }
 
@@ -921,6 +923,8 @@ export function Walkthrough({
     if (index <= 0) return;
     const prevStep = steps[index - 1];
     waitClearForRef.current = index - 1;
+    restRef.current = null;
+    setRest(null);
     if (step && prevStep) onBack?.(step, prevStep);
     dispatch({ type: "back" });
   }
@@ -928,6 +932,8 @@ export function Walkthrough({
   function next() {
     if (gated) return;
     waitClearForRef.current = null;
+    restRef.current = null;
+    setRest(null);
     if (step) onNext?.(step);
     if (step?.onNext) {
       step.onNext();
@@ -977,8 +983,8 @@ export function Walkthrough({
   const body = done && step.action?.doneBody ? step.action.doneBody : step.body;
   // A step with nothing to point at dims the whole page: the spotlight closes to a point in the
   // middle (from the last target, it closes smoothly).
-  // While the card is a skeleton nothing is dimmed, unless what the visitor watches stays lit.
-  const spot: Box | null = skeleton
+  // While the card pauses, nothing is dimmed unless what the visitor watches stays lit.
+  const spot: Box | null = resting
     ? litBoxNow
     : (target.spot ??
       (step.target
@@ -989,12 +995,10 @@ export function Walkthrough({
             width: -RING_GAP * 2,
             height: -RING_GAP * 2,
           }));
-  // The text fades in once the skeleton ends (a card shown straight away rises in whole).
-  const textClass = skeleton
-    ? "invisible"
-    : revealed === index
-      ? "motion-safe:animate-tour-text-in"
-      : "";
+  // The next step's text fades in once its pause ends (a card shown straight away rises in
+  // whole).
+  const textClass =
+    revealed === index ? "motion-safe:animate-tour-text-in" : "";
   // The last step's card glides to its place (the middle) instead of jumping there.
   const glide = last
     ? " motion-safe:transition-[top,left] motion-safe:duration-500 motion-safe:ease-out"
@@ -1018,7 +1022,7 @@ export function Walkthrough({
         />
       )}
       {celebrating && <Confetti />}
-      {box && !skeleton && (
+      {box && !resting && (
         <div
           aria-hidden="true"
           data-walkthrough-ring=""
@@ -1050,17 +1054,12 @@ export function Walkthrough({
         data-owns-keys=""
         data-walkthrough-card=""
         data-walkthrough-step={step.id}
-        // The skeleton: the frame where the card will be, with nothing to read or press yet.
-        data-walkthrough-skeleton={skeleton ? "" : undefined}
-        aria-hidden={skeleton ? true : undefined}
-        inert={skeleton}
         onKeyDown={handleKeyDown}
         className={`fixed z-[70] flex flex-col gap-2 rounded-card border border-border-strong bg-surface-elevated p-4 text-ink-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-safe:animate-tour-card-in ${
           phone ? "" : "w-[22rem]"
-        } ${skeleton ? "pointer-events-none" : ""}${glide}`}
+        }${glide}`}
         style={cardStyle}
       >
-        {skeleton && <CardSkeleton />}
         <div className={`flex items-center justify-between gap-2 ${textClass}`}>
           <p className="text-2xs font-medium text-ink-tertiary tabular-nums">
             Step {index + 1} of {steps.length}
@@ -1134,6 +1133,21 @@ export function Walkthrough({
           </Button>
           {last && finishExtra}
         </div>
+        {/* The calm pause after an action: a thin fill across the card's bottom edge, linear over
+            the rest's length. Under reduced motion it is a still full line. */}
+        {liveRest !== null && (
+          <div
+            data-walkthrough-pause=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-4 bottom-1.5 h-0.5 overflow-hidden rounded-pill bg-surface-control"
+          >
+            <span
+              data-walkthrough-pause-fill=""
+              className="block h-full w-full origin-left rounded-pill bg-accent motion-safe:animate-tour-pause motion-reduce:animate-none"
+              style={{ animationDuration: `${liveRest.ms}ms` }}
+            />
+          </div>
+        )}
       </div>
     </>,
     portalTarget,

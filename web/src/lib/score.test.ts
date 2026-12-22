@@ -286,6 +286,46 @@ describe("gradesFor", () => {
     ).toEqual(["Audio"]);
   });
 
+  it("shows a YouTube video's Chat grade when a chat replay was graded", () => {
+    const withChat: CandidateGrades = {
+      chat: { grade: "B", note: "Chat was clearly busier than usual" },
+      audio: { grade: "C", note: "A little louder than usual" },
+      viewer_clips: {
+        grade: null,
+        note: "YouTube videos have no viewer clips",
+      },
+      most_replayed: {
+        grade: "A",
+        note: "One of the most replayed parts of the video",
+      },
+    };
+    const context = clipContextOf({
+      warnings: [],
+      n_viewer_clips_total: 0,
+      vod: { duration_s: 600, video_id: "yt-AbCdEfGhIjK" },
+    });
+    expect(
+      gradesFor(graded("a", 80, { grades: withChat }), context).map((g) => [
+        g.label,
+        g.grade,
+      ]),
+    ).toEqual([
+      ["Most replayed", "A"],
+      ["Chat", "B"],
+      ["Audio", "C"],
+    ]);
+    const noCurve: CandidateGrades = { ...withChat, most_replayed: null };
+    expect(
+      gradesFor(graded("b", 60, { grades: noCurve }), context).map((g) => [
+        g.label,
+        g.grade,
+      ]),
+    ).toEqual([
+      ["Chat", "B"],
+      ["Audio", "C"],
+    ]);
+  });
+
   it("prefers the server's grades over the result's warnings", () => {
     const grades = gradesFor(graded("a", 70), [{ code: "chat_missing" }]);
     expect(grades[0].grade).toBe("B");

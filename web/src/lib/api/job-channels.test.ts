@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  channelFilter,
   channelKey,
   jobChannels,
   matchesChannel,
@@ -134,5 +135,96 @@ describe("channel keys and the channel filter (§ 3.7, #283)", () => {
     expect(
       jobChannels(rows, 0).items.every((item) => item.jobs.length === 0),
     ).toBe(true);
+  });
+
+  it("filters a renamed channel's older and ID-only rows with it, as it counts them", () => {
+    // Newest first.
+    const rows = [
+      job({ job_id: "n1", broadcaster_id: "777", broadcaster_login: "none" }),
+      job({
+        job_id: "new",
+        broadcaster_id: "555",
+        broadcaster_login: "newname",
+      }),
+      job({ job_id: "lo", broadcaster_login: "oldname" }),
+      job({ job_id: "id", broadcaster_id: "555" }),
+      job({
+        job_id: "old",
+        broadcaster_id: "555",
+        broadcaster_login: "oldname",
+      }),
+    ];
+    const ids = (value: string) =>
+      rows.filter(channelFilter(rows, value)).map((row) => row.job_id);
+    for (const value of ["newname", "OLDNAME", "555"]) {
+      expect(ids(value)).toEqual(["new", "lo", "id", "old"]);
+    }
+    expect(ids(NO_CHANNEL)).toEqual([]);
+    expect(ids("777")).toEqual(["n1"]);
+
+    const { items } = jobChannels(rows, 0);
+    // A login "none" doesn't name the unknown channel: that channel's value is its ID.
+    expect(
+      items.map((item) => [item.key, item.channel, item.vod_count]),
+    ).toEqual([
+      ["777", "777", 1],
+      ["555", "newname", 4],
+    ]);
+    for (const item of items) {
+      expect(ids(item.channel)).toHaveLength(item.vod_count);
+    }
+  });
+
+  it("lists a reused Twitch login as only its newest account", () => {
+    // Newest first: Twitch gave the login "foo" to a new account (222) after 111.
+    const rows = [
+      job({ job_id: "new2", broadcaster_id: "222", broadcaster_login: "foo" }),
+      job({
+        job_id: "old2",
+        broadcaster_id: "111",
+        broadcaster_login: "foo",
+        created_at: "2026-11-26T14:59:00Z",
+      }),
+      job({ job_id: "new1", broadcaster_id: "222", broadcaster_login: "foo" }),
+      job({
+        job_id: "old1",
+        broadcaster_id: "111",
+        broadcaster_login: "foo",
+        created_at: "2026-11-26T14:58:00Z",
+      }),
+    ];
+    const ids = (value: string) =>
+      rows.filter(channelFilter(rows, value)).map((row) => row.job_id);
+    expect(ids("foo")).toEqual(["new2", "new1"]);
+    expect(ids("FOO")).toEqual(["new2", "new1"]);
+    expect(ids("111")).toEqual(["old2", "old1"]);
+    expect(ids("222")).toEqual(["new2", "new1"]);
+
+    const { items } = jobChannels(rows, 0);
+    expect(items.map((item) => [item.key, item.vod_count])).toEqual([
+      ["222", 2],
+      ["111", 2],
+    ]);
+  });
+
+  it("keeps a login-only job named none apart from the unknown channel", () => {
+    const noneLogin = job({ job_id: "lo", broadcaster_login: "none" });
+    const rows = [noneLogin, unknown];
+    expect(channelKey(noneLogin)).toBe("login:none");
+    expect(matchesChannel(noneLogin, "login:none")).toBe(true);
+    expect(matchesChannel(noneLogin, NO_CHANNEL)).toBe(false);
+
+    const ids = (value: string) =>
+      rows.filter(channelFilter(rows, value)).map((row) => row.job_id);
+    expect(ids(NO_CHANNEL)).toEqual(["u1"]);
+    expect(ids("login:none")).toEqual(["lo"]);
+
+    const { items } = jobChannels(rows, 0);
+    expect(
+      items.map((item) => [item.key, item.channel, item.vod_count]),
+    ).toEqual([
+      ["login:none", "login:none", 1],
+      [NO_CHANNEL, NO_CHANNEL, 1],
+    ]);
   });
 });

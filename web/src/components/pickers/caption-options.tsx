@@ -5,7 +5,7 @@
 // way the renderer draws them. Shared by Settings (a profile's options), the setup page's
 // Customise section, the clip editor's Captions panel and the highlights dialog.
 
-import { useId, useRef, type KeyboardEvent } from "react";
+import { useId, useRef, type KeyboardEvent, type PointerEvent } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
 import { CheckIcon } from "@/components/ui/icons";
@@ -21,7 +21,9 @@ import type { SetupLayout } from "@/lib/profiles";
 
 import {
   CaptionSample,
+  captionSamplePosition,
   litColor,
+  placementYBounds,
   STYLE_STROKE_COLOR,
   STYLE_TEXT_COLOR,
 } from "./style-samples";
@@ -345,16 +347,21 @@ function PlacementIcon({ placement }: { placement: CaptionPlacement | null }) {
  * Where captions sit: the style's own height ("Default"), top or middle (§ 6.6a). Three
  * equal segments, each named (a little smaller in the editor's narrow panel), with an icon of
  * where the caption goes beside the name where there's room for both. A radio group: one Tab
- * stop, arrows move and select.
+ * stop, arrows move and select. With a dragged height (`custom`) none is checked and Default
+ * stays the Tab stop.
  */
 function PlacementChoice({
   value,
+  custom = false,
   onChange,
 }: {
   value: CaptionPlacement | null;
+  /** The caption was dragged to its own height (`placement_y`); no preset is selected. */
+  custom?: boolean;
   onChange: (placement: CaptionPlacement | null) => void;
 }) {
   const labelId = useId();
+  const tabbable = custom ? null : value;
   return (
     <div className="flex min-w-0 flex-col gap-1.5 @lg:flex-row @lg:items-center @lg:gap-3">
       <span id={labelId} className="text-sm text-ink-secondary @lg:w-20">
@@ -364,12 +371,12 @@ function PlacementChoice({
         role="radiogroup"
         aria-labelledby={labelId}
         onKeyDown={(event: KeyboardEvent<HTMLDivElement>) =>
-          handleRovingKey(event, PLACEMENT_CHOICES, value, onChange)
+          handleRovingKey(event, PLACEMENT_CHOICES, tabbable, onChange)
         }
         className="grid w-full max-w-sm grid-cols-3 gap-0.5 rounded-pill bg-surface-control p-0.5"
       >
         {PLACEMENT_CHOICES.map((placement) => {
-          const selected = placement === value;
+          const selected = !custom && placement === value;
           const name =
             placement === null ? "Default" : PLACEMENT_LABELS[placement];
           return (
@@ -383,7 +390,7 @@ function PlacementChoice({
               title={
                 placement === null ? "Default: the style's own height" : name
               }
-              tabIndex={selected ? 0 : -1}
+              tabIndex={placement === tabbable ? 0 : -1}
               onClick={() => onChange(placement)}
               className={`flex h-7 min-w-0 items-center justify-center gap-1 rounded-pill px-1 text-xs transition-colors duration-150 max-sm:h-10 @xs/rows:px-1.5 @xs/rows:text-sm ${FOCUS_RING} ${
                 selected
@@ -403,29 +410,155 @@ function PlacementChoice({
   );
 }
 
+/** The shares of the frame height a dragged caption can sit at (percent from the top). */
+const POSITION_MIN_PERCENT = 5;
+const POSITION_MAX_PERCENT = 95;
+const POSITION_STEP_PERCENT = 5;
+
+/** A dragged caption's height, clamped on screen and rounded to whole percents. */
+function clampPositionShare(share: number): number {
+  const percent = Math.min(
+    POSITION_MAX_PERCENT,
+    Math.max(POSITION_MIN_PERCENT, share * 100),
+  );
+  return Math.round(percent) / 100;
+}
+
 /**
  * The live preview: the layout's example picture (the highlights video's 16:9 frame when
  * `layout` is null) with the sample caption in the chosen colours, where the renderer puts it.
+ * The highlights frame's unplaced captions sit near the bottom (90 % down), as the renderer
+ * puts them; a clip keeps its style's height. With `onPositionChange` the preview is a
+ * vertical slider: drag the caption up or down, or focus it and use ↑/↓ (Home/End for the ends).
  */
 export function CaptionOptionsPreview({
   style,
   options,
   layout,
+  onPositionChange,
   className = "",
 }: {
   style: CaptionStyle;
   options: CaptionOptions | null;
   /** The clips' layout, or null for the 16:9 highlights video. */
   layout: SetupLayout | null;
+  /** When given, dragging or arrow keys set the caption's centre as a 0–1 share of the height. */
+  onPositionChange?: (positionY: number) => void;
   className?: string;
 }) {
   const wide = layout === null;
+  const centerY = wide
+    ? 90
+    : layout === "screenshare"
+      ? screenshareTopFraction(null) * 100
+      : 74;
+  const minimalBottom = wide || layout === "screenshare" ? null : 19.3;
+  const samplePosition = captionSamplePosition({
+    style,
+    placement: options?.placement,
+    placementY: options?.placement_y ?? null,
+    centerY,
+    minimalBottom,
+  });
+  const percentFromTop =
+    samplePosition.edge === "bottom"
+      ? 100 - samplePosition.percent
+      : samplePosition.percent;
+  const sliderPercent = Math.round(percentFromTop);
+  // The slider covers the renderer's clamped positions and the range the drag reaches (5–95 %).
+  const bounds = placementYBounds(style);
+  const sliderMin = Math.min(
+    POSITION_MIN_PERCENT,
+    Math.round(bounds.min * 100),
+  );
+  const sliderMax = Math.max(
+    POSITION_MAX_PERCENT,
+    Math.round(bounds.max * 100),
+  );
+  const interactive = onPositionChange !== undefined;
+  const dragging = useRef(false);
+  function positionAt(event: PointerEvent<HTMLDivElement>): number | null {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.height <= 0) return null;
+    return clampPositionShare((event.clientY - rect.top) / rect.height);
+  }
   return (
     <div
       data-testid="caption-options-preview"
-      aria-hidden="true"
+      aria-hidden={interactive ? undefined : "true"}
+      role={interactive ? "slider" : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      aria-label={interactive ? "Caption position" : undefined}
+      aria-orientation={interactive ? "vertical" : undefined}
+      aria-valuemin={interactive ? sliderMin : undefined}
+      aria-valuemax={interactive ? sliderMax : undefined}
+      aria-valuenow={interactive ? sliderPercent : undefined}
+      aria-valuetext={
+        interactive ? `${sliderPercent}% from the top` : undefined
+      }
+      onPointerDown={
+        interactive
+          ? (event) => {
+              if (typeof event.button === "number" && event.button !== 0)
+                return;
+              dragging.current = true;
+              event.currentTarget.focus();
+              if (typeof event.currentTarget.setPointerCapture === "function") {
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }
+            }
+          : undefined
+      }
+      onPointerMove={
+        interactive
+          ? (event) => {
+              if (!dragging.current) return;
+              const share = positionAt(event);
+              if (share !== null) onPositionChange(share);
+            }
+          : undefined
+      }
+      onPointerUp={
+        interactive
+          ? (event) => {
+              dragging.current = false;
+              if (
+                typeof event.currentTarget.releasePointerCapture === "function"
+              ) {
+                event.currentTarget.releasePointerCapture(event.pointerId);
+              }
+            }
+          : undefined
+      }
+      onPointerCancel={
+        interactive ? () => (dragging.current = false) : undefined
+      }
+      onKeyDown={
+        interactive
+          ? (event) => {
+              let percent: number;
+              if (event.key === "ArrowUp") {
+                percent = sliderPercent - POSITION_STEP_PERCENT;
+              } else if (event.key === "ArrowDown") {
+                percent = sliderPercent + POSITION_STEP_PERCENT;
+              } else if (event.key === "Home") {
+                percent = POSITION_MIN_PERCENT;
+              } else if (event.key === "End") {
+                percent = POSITION_MAX_PERCENT;
+              } else {
+                return;
+              }
+              event.preventDefault();
+              onPositionChange(clampPositionShare(percent / 100));
+            }
+          : undefined
+      }
       className={`[container-type:size] relative shrink-0 overflow-hidden rounded-control bg-black ${
         wide ? "aspect-video" : "aspect-[9/16]"
+      } ${
+        interactive
+          ? `cursor-ns-resize touch-none select-none ${FOCUS_RING}`
+          : ""
       } ${className}`}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -444,10 +577,8 @@ export function CaptionOptionsPreview({
         <CaptionSample
           style={style}
           options={options}
-          centerY={
-            layout === "screenshare" ? screenshareTopFraction(null) * 100 : 74
-          }
-          minimalBottom={layout === "screenshare" ? null : 19.3}
+          centerY={centerY}
+          minimalBottom={minimalBottom}
         />
       </span>
     </div>
@@ -467,6 +598,7 @@ export function CaptionOptionsControl({
   onChange,
   layout,
   preview = true,
+  positionDraggable = false,
   facecam = true,
   disabled = false,
   unsupported = false,
@@ -478,6 +610,11 @@ export function CaptionOptionsControl({
   /** The clips' layout, for the preview and its notes; null for the highlights video. */
   layout: SetupLayout | null;
   preview?: boolean;
+  /**
+   * The preview is also a vertical slider: dragging the caption (or arrow keys) sets
+   * `placement_y` (the highlights dialog's 16:9 preview). Default off.
+   */
+  positionDraggable?: boolean;
   /** Whether the clip shows a facecam (the editor knows from its framing); notes depend on it. */
   facecam?: boolean;
   /** Captions are off: shown faded and out of the tab order. */
@@ -489,6 +626,8 @@ export function CaptionOptionsControl({
   const set = (change: Partial<CaptionOptions>) =>
     onChange(normalizedCaptionOptions({ ...(options ?? {}), ...change }));
   const notes = captionOptionNotes(style, options, layout, facecam);
+  const draggedHeight =
+    options?.placement == null && typeof options?.placement_y === "number";
   if (unsupported) {
     return (
       <p
@@ -525,6 +664,12 @@ export function CaptionOptionsControl({
             style={style}
             options={options}
             layout={layout}
+            onPositionChange={
+              positionDraggable
+                ? (positionY) =>
+                    set({ placement: null, placement_y: positionY })
+                : undefined
+            }
             className={layout === null ? "w-48 @lg:w-52" : "w-16 @lg:w-36"}
           />
         )}
@@ -541,7 +686,8 @@ export function CaptionOptionsControl({
           ))}
           <PlacementChoice
             value={options?.placement ?? null}
-            onChange={(placement) => set({ placement })}
+            custom={draggedHeight}
+            onChange={(placement) => set({ placement, placement_y: null })}
           />
         </div>
       </div>

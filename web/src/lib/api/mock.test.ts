@@ -107,6 +107,21 @@ describe("createMockClient", () => {
     });
   });
 
+  it("returns empty storage usage and refuses cleanup in browser mock mode", async () => {
+    const client = createMockClient(() => T0);
+    await expect(client.getStorage()).resolves.toMatchObject({
+      vods: [],
+      free_bytes: null,
+      busy: false,
+    });
+    await expect(
+      client.cleanupStorage({ target: "working" }),
+    ).rejects.toMatchObject({
+      status: 409,
+      error: { code: "settings_backend_required" },
+    });
+  });
+
   it("runs a job to its scenario's result", async () => {
     let now = T0;
     const client = createMockClient(() => now);
@@ -728,6 +743,43 @@ describe("createMockClient highlights", () => {
     expect(done.duration_s).toBeCloseTo(20);
   });
 
+  it("keeps the sent order with custom order, and reuses only the same order", async () => {
+    let now = T0;
+    const client = createMockClient(() => now);
+    const { job } = await client.createJob({ vod: "9000000001" });
+    now += 12 * MOCK_STEP_MS;
+    const segments = [
+      { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+      { candidate_id: "c003", start_s: 40, end_s: 62 },
+    ];
+
+    const { highlights } = await client.createHighlights({
+      job_id: job.job_id,
+      segments,
+      order: "custom",
+    });
+    expect(highlights.order).toBe("custom");
+    expect(highlights.segments).toEqual(segments);
+    const again = await client.createHighlights({
+      job_id: job.job_id,
+      segments,
+      order: "custom",
+    });
+    expect(again.created).toBe(false);
+    expect(again.highlights.highlights_id).toBe(highlights.highlights_id);
+    const stream = await client.createHighlights({
+      job_id: job.job_id,
+      segments,
+      order: "chronological",
+    });
+    expect(stream.created).toBe(true);
+    expect(stream.highlights.order).toBe("chronological");
+    expect(stream.highlights.segments.map((s) => s.candidate_id)).toEqual([
+      "c003",
+      "c002",
+    ]);
+  });
+
   it("returns the running video instead of making the same one twice", async () => {
     let now = T0;
     const client = createMockClient(() => now);
@@ -748,6 +800,16 @@ describe("createMockClient highlights", () => {
     const empty = (await client.createJob({ vod: "9000000006" })).job;
     const normal = (await client.createJob({ vod: "9000000011" })).job;
     now += 24 * MOCK_STEP_MS; // both jobs, one after the other
+
+    await expect(
+      client.createHighlights({
+        job_id: normal.job_id,
+        order: "sideways" as never,
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      error: { code: "invalid_request", details: { fields: ["order"] } },
+    });
 
     await expect(
       client.createHighlights({ job_id: empty.job_id }),

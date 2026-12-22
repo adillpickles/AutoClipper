@@ -161,8 +161,12 @@ describe("spacing and scorer", () => {
     expect(scoredFrom(named("most_replayed"), false, true)).toBe(
       "most_replayed",
     );
+    expect(scoredFrom(named("no_signals"), false, false)).toBe("no_signals");
     expect(
       scoresAddUpSignals({ trainedModel: false, scoredFrom: "most_replayed" }),
+    ).toBe(false);
+    expect(
+      scoresAddUpSignals({ trainedModel: false, scoredFrom: "no_signals" }),
     ).toBe(false);
     expect(
       scoresAddUpSignals({ trainedModel: false, scoredFrom: "voice" }),
@@ -323,6 +327,34 @@ describe("words", () => {
     expect(scoreWords(1)).toBe("above normal");
     expect(scoreWords(0)).toBe("about normal");
     expect(scoreWords(-2)).toBe("quieter than normal");
+    expect(scoreWords(-1.5, "chat")).toBe("below normal");
+    expect(scoreWords(-1.5, "voice")).toBe("quieter than normal");
+  });
+
+  it("explains picks from what the scorer actually used", () => {
+    const noisy = {
+      ...pick(1, 0, 30),
+      rankScore: 0.62,
+      chatRatio: 5,
+      louderDb: 8,
+      measured: { chatZ: 3, voiceZ: 2.5 },
+    };
+    expect(pickWhy(noisy, "most_replayed")).toBe(
+      "Replayed 62% as much as the top part",
+    );
+    expect(pickWhy({ ...noisy, rankScore: Number.NaN }, "most_replayed")).toBe(
+      "Viewers replayed this",
+    );
+    expect(pickWhy(noisy, "random")).toBe("Picked at random");
+    expect(pickWhy({ ...noisy, fromViewers: true }, "no_signals")).toBe(
+      "Viewers clipped this",
+    );
+    expect(pickWhy(noisy, "voice")).toBe("Louder voice");
+    expect(pickWhy(noisy, "chat")).toBe("Chat 5× faster");
+    expect(pickWhy({ ...noisy, measured: null }, "voice")).toBe("Louder voice");
+    expect(pickWhy({ ...noisy, measured: null }, "chat")).toBe(
+      "Chat 5× faster",
+    );
   });
 });
 

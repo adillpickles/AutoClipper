@@ -68,14 +68,17 @@ function percent(fraction: number): number {
  */
 export function renderPercent(progress: Progress | null): number | null {
   if (!progress) return null;
-  if (
-    progress.overall_fraction !== null &&
-    progress.overall_fraction !== undefined
-  ) {
-    return percent(progress.overall_fraction);
+  const overall = progress.overall_fraction;
+  if (typeof overall === "number" && Number.isFinite(overall)) {
+    return percent(overall);
   }
-  if (progress.stage_count <= 0 || progress.stage_index <= 0) return null;
-  const done = progress.stage_index - 1 + (progress.stage_fraction ?? 0);
+  if (!(progress.stage_count > 0) || !(progress.stage_index > 0)) return null;
+  const fraction =
+    typeof progress.stage_fraction === "number" &&
+    Number.isFinite(progress.stage_fraction)
+      ? Math.min(1, Math.max(0, progress.stage_fraction))
+      : 0;
+  const done = Math.max(0, progress.stage_index - 1) + fraction;
   return percent(done / progress.stage_count);
 }
 

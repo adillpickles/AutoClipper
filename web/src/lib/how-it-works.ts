@@ -81,10 +81,16 @@ export interface ClipPick {
 
 /**
  * What the result's scorer scored the pieces from. `most_replayed` is a YouTube video ranked by
- * how often its viewers replayed each part (#376), not by its chat or voice.
+ * how often its viewers replayed each part (#376), not by its chat or voice; `no_signals` lists
+ * viewer clips in stream order when neither chat nor audio arrived.
  */
 export type ScoredFrom =
-  "chat_and_voice" | "chat" | "voice" | "random" | "most_replayed";
+  | "chat_and_voice"
+  | "chat"
+  | "voice"
+  | "random"
+  | "most_replayed"
+  | "no_signals";
 
 export interface Explanation {
   durationS: number;
@@ -318,6 +324,7 @@ export function scoredFrom(
   const name = result.scorer?.name;
   if (name === "random") return "random";
   if (name === "most_replayed") return "most_replayed";
+  if (name === "no_signals") return "no_signals";
   if (name === "chat_spike") return "chat";
   if (name === "loudness") return "voice";
   if (result.activity && hasChat !== hasVoice)
@@ -336,7 +343,8 @@ export function scoresAddUpSignals(
   return (
     !e.trainedModel &&
     e.scoredFrom !== "random" &&
-    e.scoredFrom !== "most_replayed"
+    e.scoredFrom !== "most_replayed" &&
+    e.scoredFrom !== "no_signals"
   );
 }
 
@@ -383,12 +391,12 @@ export function defaultStretch(
   return best?.span ?? { startS: fallback, endS: fallback + lengthS };
 }
 
-/** Plain words for a piece's score (a sum of two z-scores). */
-export function scoreWords(score: number): string {
+/** Plain words for a piece's score (a z-score or sum of two z-scores). */
+export function scoreWords(score: number, scoredFrom?: ScoredFrom): string {
   if (score >= 3) return "far above normal";
   if (score >= 1) return "above normal";
   if (score > -1) return "about normal";
-  return "quieter than normal";
+  return scoredFrom === "chat" ? "below normal" : "quieter than normal";
 }
 
 function timesText(ratio: number): string {
@@ -400,43 +408,55 @@ function timesText(ratio: number): string {
  * numbers and levels as the clip's steps (its chat speed over the stream's average, and
  * whether each reading sits above or below usual); otherwise, from the activity bins.
  */
-export function pickWhy(pick: ClipPick): string {
+export function pickWhy(pick: ClipPick, scoredFrom?: ScoredFrom): string {
   const parts: string[] = pick.fromViewers ? ["viewers clipped this"] : [];
-  if (pick.measured) {
-    const { chatZ, voiceZ } = pick.measured;
-    if (chatZ !== null) {
-      if (chatZ >= LEVEL_Z) {
-        const r = pick.chatRatio;
+  if (scoredFrom === "most_replayed") {
+    parts.push(
+      Number.isFinite(pick.rankScore)
+        ? `replayed ${Math.round(Math.min(1, Math.max(0, pick.rankScore)) * 100)}% as much as the top part`
+        : "viewers replayed this",
+    );
+  } else if (scoredFrom === "random") {
+    parts.push("picked at random");
+  } else if (scoredFrom !== "no_signals") {
+    const useChat = scoredFrom !== "voice";
+    const useVoice = scoredFrom !== "chat";
+    if (pick.measured) {
+      const { chatZ, voiceZ } = pick.measured;
+      if (useChat && chatZ !== null) {
+        if (chatZ >= LEVEL_Z) {
+          const r = pick.chatRatio;
+          parts.push(
+            r !== null && r >= 1.05
+              ? `chat ${timesText(r)} faster`
+              : "chat a bit faster",
+          );
+        } else if (chatZ <= -LEVEL_Z) {
+          parts.push("chat slower than usual");
+        } else {
+          parts.push("chat at its usual speed");
+        }
+      }
+      if (useVoice && voiceZ !== null) {
         parts.push(
-          r !== null && r >= 1.05
-            ? `chat ${timesText(r)} faster`
-            : "chat a bit faster",
+          voiceZ >= LEVEL_Z
+            ? "louder voice"
+            : voiceZ <= -LEVEL_Z
+              ? "quieter voice"
+              : "usual voice",
         );
-      } else if (chatZ <= -LEVEL_Z) {
-        parts.push("chat slower than usual");
+      }
+    } else if (useChat && pick.chatRatio !== null) {
+      const r = pick.chatRatio;
+      if (r >= 1.5) {
+        parts.push(`chat ${timesText(r)} faster`);
       } else {
         parts.push("chat at its usual speed");
       }
     }
-    if (voiceZ !== null) {
-      parts.push(
-        voiceZ >= LEVEL_Z
-          ? "louder voice"
-          : voiceZ <= -LEVEL_Z
-            ? "quieter voice"
-            : "usual voice",
-      );
+    if (useVoice && !pick.measured && pick.louderDb !== null) {
+      parts.push(pick.louderDb >= 2 ? "louder voice" : "usual voice");
     }
-  } else if (pick.chatRatio !== null) {
-    const r = pick.chatRatio;
-    if (r >= 1.5) {
-      parts.push(`chat ${timesText(r)} faster`);
-    } else {
-      parts.push("chat at its usual speed");
-    }
-  }
-  if (!pick.measured && pick.louderDb !== null) {
-    parts.push(pick.louderDb >= 2 ? "louder voice" : "usual voice");
   }
   if (parts.length === 0) return "Stood out from the rest";
   const text = parts.join(", ");
@@ -487,7 +507,10 @@ export function pieceGrid(
   durationS: number,
 ): GridPiece[] {
   const out: GridPiece[] = [];
-  const first = Math.ceil((analyzed.startS - 1e-6) / PIECE_S) * PIECE_S;
+  const first = Math.max(
+    0,
+    Math.ceil((analyzed.startS - 1e-6) / PIECE_S) * PIECE_S,
+  );
   let index = 0;
   for (let s = first; s < analyzed.endS && s < durationS; s += PIECE_S) {
     const e = Math.min(s + PIECE_S, durationS);

@@ -15,13 +15,29 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { StrictMode } from "react";
+import { StrictMode, useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HighlightsDialog, sequenceFor } from "@/components/highlights-dialog";
 import { focusableWithin } from "@/components/ui/dialog";
-import type { Candidate, ExportAvailability } from "@/lib/api/types";
-import { rememberTrim } from "@/lib/job-state";
+import type {
+  Candidate,
+  CreateHighlightsRequest,
+  ExportAvailability,
+} from "@/lib/api/types";
+import {
+  highlightsDraft,
+  rememberHighlightsDraft,
+  rememberTrim,
+  rememberedTrim,
+} from "@/lib/job-state";
+import { useHighlightsRender } from "@/lib/use-highlights-render";
+
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => router,
+}));
 
 const candidates: Candidate[] = [
   {
@@ -140,7 +156,9 @@ const dialog = (onClose: () => void) => (
 describe("HighlightsDialog", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     waiters.length = 0;
+    router.push.mockReset();
   });
 
   afterEach(() => {
@@ -178,7 +196,11 @@ describe("HighlightsDialog", () => {
         },
       }),
     );
-    expect(await screen.findByText("Step 3 of 3")).toBeTruthy();
+    expect(
+      await screen.findByText("Rendering the highlights video", {
+        selector: '[data-testid="highlights-step"]',
+      }),
+    ).toBeTruthy();
     rerender(dialog(() => undefined));
     await answerPoll(
       video("done", {
@@ -244,9 +266,11 @@ describe("HighlightsDialog", () => {
         },
       }),
     );
-    // The stage list always names every stage, so look for the status line itself.
+    // The stage list always names every stage, so look for the current step's description.
     expect(
-      await screen.findByText("Getting the video", { selector: "p" }),
+      await screen.findByText("Getting the video", {
+        selector: '[data-testid="highlights-step"]',
+      }),
     ).toBeTruthy();
     const [waiter] = waiters;
     expect(waiter.cancelAll).not.toHaveBeenCalled();
@@ -294,7 +318,7 @@ describe("HighlightsDialog", () => {
     });
   });
 
-  it("distinguishes queued from active running stages and shows progress bar when measured", async () => {
+  it("shows the step rail and the whole-render bar with the measured percentage", async () => {
     let resolveNextPoll: ((value: unknown) => void) | null = null;
     api.createHighlights.mockResolvedValue({
       highlights: video("queued"),
@@ -312,9 +336,10 @@ describe("HighlightsDialog", () => {
       screen.getByRole("button", { name: "Make highlights video" }),
     );
 
-    // Queued state is distinct from active rendering.
-    expect(await screen.findByText("Queued")).toBeTruthy();
-    expect(screen.getByText(/It starts on its own/)).toBeTruthy();
+    // Queued: the quiet steps, no bar yet.
+    expect(await screen.findByText(/It starts on its own/)).toBeTruthy();
+    const steps = screen.getByRole("list", { name: "Highlights steps" });
+    expect(steps.querySelectorAll('[aria-current="step"]')).toHaveLength(0);
     expect(screen.queryByRole("progressbar")).toBeNull();
 
     // Wait for first poll to start, then advance to running (rendering with fraction).
@@ -333,18 +358,22 @@ describe("HighlightsDialog", () => {
       }),
     );
 
-    // The step goes in the badge and the stage message is said once, not prefixed with
-    // another "Rendering"; the header doesn't repeat it either.
-    expect(await screen.findByText("Step 3 of 3")).toBeTruthy();
-    expect(screen.queryByText(/Step 3 of 3:/)).toBeNull();
-    expect(screen.queryByText("Rendering")).toBeNull();
+    // The plain rail names the current stage, and the header says it's rendering.
     expect(
-      screen.getByText("Rendering the highlights video", { selector: "p" }),
+      await screen.findByText("Rendering the highlights video", {
+        selector: '[data-testid="highlights-step"]',
+      }),
     ).toBeTruthy();
     expect(screen.getByText("Rendering your highlights video.")).toBeTruthy();
+    expect(screen.getByText("Highlights video progress")).toBeTruthy();
+    expect(screen.getByText("Video")).toBeTruthy();
+    expect(screen.getByText("Captions")).toBeTruthy();
+    expect(screen.getByText("Render")).toBeTruthy();
     // The whole render's share, as the results toolbar shows it (#352): two steps done and 65%
     // of the third is (2 + 0.65) / 3.
-    const bar = screen.getByRole("progressbar");
+    const bar = screen.getByRole("progressbar", {
+      name: "Highlights video progress",
+    });
     expect(bar.getAttribute("aria-valuenow")).toBe("88");
     expect(screen.getByText("88%")).toBeTruthy();
   });
@@ -404,6 +433,157 @@ describe("HighlightsDialog", () => {
   });
 });
 
+describe("HighlightsDialog editing clips", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    router.push.mockReset();
+    api.getHighlights.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("saves the draft and picked trims, then opens the editor on the first pick in play order", () => {
+    rememberTrim("job_1", "c001", { start_s: 112.5, end_s: 151 });
+    const onClose = vi.fn();
+    render(dialog(onClose));
+
+    // Move the second moment before the first: Custom order, positions kept as a list.
+    const playOrder = screen.getByRole("list", { name: "Play order" });
+    fireEvent.keyDown(playOrder.children[1], { key: "ArrowLeft" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit clips" }));
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(router.push).toHaveBeenCalledTimes(1);
+    const url = new URL(router.push.mock.calls[0][0] as string, "http://x");
+    expect(url.pathname).toBe("/jobs/job_1/results/c002");
+    expect(url.searchParams.get("from")).toBe("highlights");
+    expect(url.searchParams.get("clips")).toBe("c002,c001");
+    expect(rememberedTrim("job_1", "c001")).toEqual({
+      start_s: 112.5,
+      end_s: 151,
+    });
+    expect(highlightsDraft("job_1")).toMatchObject({
+      picked: ["c002", "c001"],
+      order: "custom",
+      customOrder: ["c002", "c001"],
+    });
+  });
+
+  it("restores the draft and fresh editor trims, and clears the draft", () => {
+    rememberHighlightsDraft("job_1", {
+      picked: ["c002", "c001"],
+      order: "custom",
+      customOrder: ["c002", "c001", "c002"],
+      captionsChoice: true,
+      optionsSet: true,
+      optionsChoice: {
+        text_color: "#4ADE80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    });
+    rememberTrim("job_1", "c001", { start_s: 112.5, end_s: 151 });
+
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        // Stale trims from before the editor trip must lose to the saved remembered trim.
+        initialTrims={{ c001: { start_s: 118, end_s: 148 } }}
+        onClose={() => undefined}
+      />,
+    );
+
+    const start1 = screen.getByLabelText(
+      "Start of moment #1",
+    ) as HTMLInputElement;
+    const end1 = screen.getByLabelText("End of moment #1") as HTMLInputElement;
+    expect(start1.value).toBe("1:52");
+    expect(end1.value).toBe("2:31");
+    expect(
+      screen
+        .getByRole("radio", { name: "Custom" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      (screen.getByRole("switch") as HTMLInputElement).getAttribute(
+        "aria-checked",
+      ),
+    ).toBe("true");
+    expect(highlightsDraft("job_1")).toBeNull();
+  });
+
+  it("shows the edited picks, not an earlier finished video, on the way back", () => {
+    rememberHighlightsDraft("job_1", {
+      picked: ["c001"],
+      order: "chronological",
+      customOrder: [],
+      captionsChoice: null,
+      optionsSet: false,
+      optionsChoice: null,
+    });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.queryByText(/Looking for/)).toBeNull();
+    const ticked = screen
+      .getAllByRole("checkbox")
+      .filter((box) => (box as HTMLInputElement).checked);
+    expect(ticked).toHaveLength(1);
+  });
+
+  it("starts with only the best moments that fit in 15 minutes ticked", () => {
+    const long = Array.from({ length: 12 }, (_, i) => ({
+      ...candidates[0],
+      candidate_id: `c${i + 1}`,
+      rank: i + 1,
+      start_s: i * 100,
+      end_s: i * 100 + 90,
+    }));
+    render(
+      <HighlightsDialog
+        jobId="job_long"
+        videoId="9000000001"
+        vodDurationS={3600}
+        candidates={long}
+        onClose={() => undefined}
+      />,
+    );
+    const ticked = screen
+      .getAllByRole("checkbox")
+      .filter((box) => (box as HTMLInputElement).checked);
+    expect(ticked).toHaveLength(10);
+  });
+
+  it("disables Edit clips when no moment is ticked", () => {
+    render(dialog(() => undefined));
+    for (const checkbox of screen.getAllByRole("checkbox")) {
+      fireEvent.click(checkbox);
+    }
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Edit clips",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+});
+
 describe("sequenceFor", () => {
   afterEach(() => {
     cleanup();
@@ -453,10 +633,15 @@ describe("sequenceFor", () => {
     const dialog = screen.getByRole("dialog");
     // The order toggle's segments and the captions switch are settings, and the (i) tips
     // explain; none of them are actions.
-    const firstAction = dialog.querySelector(
-      'button:not([aria-label="Close"]):not([role="radio"]):not([role="switch"]):not([aria-label^="About "])',
+    const actions = Array.from(
+      dialog.querySelectorAll(
+        'button:not([aria-label="Close"]):not([role="radio"]):not([role="switch"]):not([aria-label^="About "])',
+      ),
     );
-    expect(firstAction?.textContent).toBe("Make highlights video");
+    expect(actions.map((action) => action.textContent)).toEqual([
+      "Edit clips",
+      "Make highlights video",
+    ]);
     fireEvent.click(screen.getByRole("radio", { name: "Best first" }));
     expect(order.firstElementChild?.textContent).toContain("#1");
   });
@@ -1259,5 +1444,608 @@ describe("HighlightsDialog caption colours", () => {
     const request = api.createHighlights.mock.calls[0][0];
     expect(request.captions).toBe(false);
     expect(request).not.toHaveProperty("caption_options");
+  });
+
+  it("sends the dragged caption height with the highlights video", async () => {
+    renderDialog();
+    const preview = screen.getByRole("slider", { name: "Caption position" });
+    vi.spyOn(preview, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 100,
+      right: 200,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    fireEvent.pointerDown(preview, { button: 0, clientY: 70, pointerId: 1 });
+    fireEvent.pointerMove(preview, { clientY: 30, pointerId: 1 });
+    fireEvent.pointerUp(preview, { clientY: 30, pointerId: 1 });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await vi.waitFor(() => expect(api.createHighlights).toHaveBeenCalled());
+    expect(api.createHighlights.mock.calls[0][0].caption_options).toEqual({
+      text_color: "#4ADE80",
+      stroke_color: null,
+      highlight_color: null,
+      placement: null,
+      placement_y: 0.3,
+    });
+  });
+});
+
+describe("HighlightsDialog play order, retry and caption spot", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    api.getHighlights.mockReset();
+  });
+
+  it("moves a tile with the arrow keys, shows Custom only then, and renders that order", async () => {
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 55,
+      }),
+      created: true,
+    });
+    render(dialog(() => undefined));
+    const strip = () => screen.getByRole("list", { name: "Play order" });
+    expect(screen.queryByRole("radio", { name: "Custom" })).toBeNull();
+
+    const second = strip().children[1] as HTMLElement;
+    expect(second.getAttribute("aria-label")).toBe("2nd: moment #2, 0:25");
+    second.focus();
+    fireEvent.keyDown(second, { key: "ArrowLeft" });
+    expect(
+      screen
+        .getByRole("radio", { name: "Custom" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(strip().children[0].getAttribute("aria-label")).toBe(
+      "1st: moment #2, 0:25",
+    );
+    expect(strip().children[1].getAttribute("aria-label")).toBe(
+      "2nd: moment #1, 0:30",
+    );
+    // Focus stays on the moved tile, and the move is announced.
+    expect(document.activeElement).toBe(strip().children[0]);
+    expect(screen.getByText("Moved moment #2 to 1st place.")).toBeTruthy();
+    const rows = screen.getAllByTestId("highlights-moment");
+    expect(within(rows[1]).getByText("Plays 1st")).toBeTruthy();
+    expect(within(rows[0]).getByText("Plays 2nd")).toBeTruthy();
+
+    // Stream order re-sorts and hides Custom again.
+    fireEvent.click(screen.getByRole("radio", { name: "Stream order" }));
+    expect(screen.queryByRole("radio", { name: "Custom" })).toBeNull();
+    expect(strip().children[0].getAttribute("aria-label")).toBe(
+      "1st: moment #1, 0:30",
+    );
+
+    // Move again and make the video: the segments are sent in that order as custom.
+    fireEvent.keyDown(strip().children[1], { key: "ArrowLeft" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await vi.waitFor(() => expect(api.createHighlights).toHaveBeenCalled());
+    expect(api.createHighlights.mock.calls[0][0]).toMatchObject({
+      order: "custom",
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+      ],
+    });
+  });
+
+  it("reorders a tile by dragging it left or right", () => {
+    render(dialog(() => undefined));
+    const strip = () => screen.getByRole("list", { name: "Play order" });
+    const tiles = Array.from(strip().children) as HTMLElement[];
+    tiles.forEach((tile, index) => {
+      vi.spyOn(tile, "getBoundingClientRect").mockReturnValue({
+        left: index * 100,
+        top: 0,
+        width: 100,
+        height: 40,
+        right: index * 100 + 100,
+        bottom: 40,
+        x: index * 100,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+    });
+
+    // A small press without moving the pointer is not a reorder.
+    fireEvent.pointerDown(tiles[0], { button: 0, clientX: 20, pointerId: 1 });
+    fireEvent.pointerUp(tiles[0], { clientX: 22, pointerId: 1 });
+    expect(screen.queryByRole("radio", { name: "Custom" })).toBeNull();
+
+    fireEvent.pointerDown(tiles[0], { button: 0, clientX: 20, pointerId: 1 });
+    fireEvent.pointerMove(tiles[0], { clientX: 170, pointerId: 1 });
+    fireEvent.pointerUp(tiles[0], { clientX: 170, pointerId: 1 });
+    expect(
+      screen
+        .getByRole("radio", { name: "Custom" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(strip().children[0].getAttribute("aria-label")).toBe(
+      "1st: moment #2, 0:25",
+    );
+  });
+
+  it("swaps a short clip with a longer one once, only past the longer one's middle", () => {
+    render(dialog(() => undefined));
+    const strip = () => screen.getByRole("list", { name: "Play order" });
+    const first = () => strip().children[0].getAttribute("aria-label");
+    // The strip as laid out for a 40 px tile dragged over a 200 px one, before and after the swap.
+    const layOut = (widths: number[]) => {
+      let left = 0;
+      Array.from(strip().children).forEach((tile, index) => {
+        vi.spyOn(tile, "getBoundingClientRect").mockReturnValue({
+          left,
+          width: widths[index],
+        } as DOMRect);
+        left += widths[index];
+      });
+    };
+    layOut([40, 200]);
+    fireEvent.pointerDown(strip().children[0], {
+      button: 0,
+      clientX: 20,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(strip(), { clientX: 130, pointerId: 1 });
+    expect(first()).toBe("1st: moment #1, 0:30");
+    fireEvent.pointerMove(strip(), { clientX: 145, pointerId: 1 });
+    expect(first()).toBe("1st: moment #2, 0:25");
+    expect(document.activeElement).toBe(strip().children[1]);
+    layOut([200, 40]);
+    fireEvent.pointerMove(strip(), { clientX: 147, pointerId: 1 });
+    expect(first()).toBe("1st: moment #2, 0:25");
+  });
+
+  it("tries again with the picked clips, trims, custom order and captions after a failed render", async () => {
+    api.createHighlights.mockResolvedValueOnce({
+      highlights: video("queued"),
+      created: true,
+    });
+    api.getHighlights.mockResolvedValue(
+      video("failed", {
+        error: { code: "render_failed", message: "The render failed." },
+      }),
+    );
+    render(dialog(() => undefined));
+
+    const strip = screen.getByRole("list", { name: "Play order" });
+    fireEvent.keyDown(strip.children[1], { key: "ArrowLeft" });
+    const end1 = screen.getByLabelText("End of moment #1") as HTMLInputElement;
+    fireEvent.change(end1, { target: { value: "2:20" } });
+    fireEvent.keyDown(end1, { key: "Enter" });
+    fireEvent.click(screen.getByRole("switch", { name: "Burn in captions" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(api.createHighlights).toHaveBeenCalledTimes(1);
+    const firstRequest = api.createHighlights.mock
+      .calls[0][0] as CreateHighlightsRequest;
+    expect(firstRequest).toMatchObject({
+      order: "custom",
+      captions: true,
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 140 },
+      ],
+    });
+
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 50,
+      }),
+      created: true,
+    });
+    fireEvent.click(retry);
+    await screen.findByText(/The highlights video is ready/);
+    expect(api.createHighlights).toHaveBeenCalledTimes(2);
+    expect(api.createHighlights.mock.calls[1][0]).toEqual(firstRequest);
+  });
+
+  it("tries again with the picked clips when starting the render fails", async () => {
+    api.createHighlights.mockRejectedValueOnce(new Error("offline"));
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 50,
+      }),
+      created: true,
+    });
+    render(dialog(() => undefined));
+    const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    fireEvent.click(boxes[0]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    fireEvent.click(retry);
+    await screen.findByText(/The highlights video is ready/);
+    expect(api.createHighlights).toHaveBeenCalledTimes(2);
+    expect(api.createHighlights.mock.calls[1][0]).toEqual(
+      api.createHighlights.mock.calls[0][0],
+    );
+    expect(api.createHighlights.mock.calls[1][0]).toMatchObject({
+      order: "chronological",
+      segments: [{ candidate_id: "c002", start_s: 251.5, end_s: 276.5 }],
+    });
+  });
+
+  it("tries again with a reopened failed video's clips and custom order", async () => {
+    api.getJobStatuses.mockResolvedValue([
+      {
+        job_id: "job_1",
+        highlights: [
+          {
+            render_id: "hl_custom",
+            kind: "highlights",
+            candidate_id: null,
+            state: "queued",
+            file_available: false,
+            download_url: null,
+            duration_s: null,
+            created_at: "2026-11-04T12:05:00Z",
+            finished_at: null,
+            automatic: false,
+          },
+        ],
+      },
+    ]);
+    const custom = video("queued", {
+      highlights_id: "hl_custom",
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+      ],
+      order: "custom",
+      created_at: "2026-11-04T12:05:00Z",
+    });
+    api.getHighlights.mockResolvedValueOnce(custom).mockResolvedValue({
+      ...custom,
+      state: "failed",
+      error: { code: "render_failed", message: "The render failed." },
+    });
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 50,
+      }),
+      created: true,
+    });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ captions: false, caption_style: null, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByText(/The highlights video is ready/);
+    expect(api.createHighlights).toHaveBeenCalledWith({
+      job_id: "job_1",
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+      ],
+      order: "custom",
+      captions: false,
+    });
+  });
+
+  it("opens the picker on a failed custom-order video and keeps its order", async () => {
+    api.getJobStatuses.mockResolvedValue([
+      {
+        job_id: "job_1",
+        highlights: [
+          {
+            render_id: "hl_custom",
+            kind: "highlights",
+            candidate_id: null,
+            state: "queued",
+            file_available: false,
+            download_url: null,
+            duration_s: null,
+            created_at: "2026-11-04T12:05:00Z",
+            finished_at: null,
+            automatic: false,
+          },
+        ],
+      },
+    ]);
+    const custom = video("queued", {
+      highlights_id: "hl_custom",
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+      ],
+      order: "custom",
+      created_at: "2026-11-04T12:05:00Z",
+    });
+    api.getHighlights.mockResolvedValueOnce(custom).mockResolvedValue({
+      ...custom,
+      state: "failed",
+      error: null,
+    });
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 50,
+      }),
+      created: true,
+    });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ captions: false, caption_style: null, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adjust the moments" }),
+    );
+    expect(
+      screen
+        .getByRole("radio", { name: "Custom" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    const strip = screen.getByRole("list", { name: "Play order" });
+    expect(strip.children[0].getAttribute("aria-label")).toBe(
+      "1st: moment #2, 0:25",
+    );
+    expect(strip.children[1].getAttribute("aria-label")).toBe(
+      "2nd: moment #1, 0:30",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await vi.waitFor(() => expect(api.createHighlights).toHaveBeenCalled());
+    expect(api.createHighlights.mock.calls[0][0]).toMatchObject({
+      order: "custom",
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+      ],
+    });
+  });
+});
+
+describe("HighlightsDialog repeated custom segments", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    api.getHighlights.mockReset();
+  });
+
+  async function renderRepeatedCustomOrder() {
+    api.getJobStatuses.mockResolvedValue([
+      {
+        job_id: "job_1",
+        highlights: [
+          {
+            render_id: "hl_repeat",
+            kind: "highlights",
+            candidate_id: null,
+            state: "queued",
+            file_available: false,
+            download_url: null,
+            duration_s: null,
+            created_at: "2026-11-04T12:05:00Z",
+            finished_at: null,
+            automatic: false,
+          },
+        ],
+      },
+    ]);
+    const repeated = video("queued", {
+      highlights_id: "hl_repeat",
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+      ],
+      order: "custom",
+      created_at: "2026-11-04T12:05:00Z",
+    });
+    api.getHighlights.mockResolvedValueOnce(repeated).mockResolvedValue({
+      ...repeated,
+      state: "failed",
+      error: null,
+    });
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 50,
+      }),
+      created: true,
+    });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ captions: false, caption_style: null, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adjust the moments" }),
+    );
+  }
+
+  function labels(strip: HTMLElement): (string | null)[] {
+    return Array.from(strip.children).map((tile) =>
+      tile.getAttribute("aria-label"),
+    );
+  }
+
+  it("keeps repeated pieces in order, moves the chosen entry, and sends them all", async () => {
+    await renderRepeatedCustomOrder();
+    const strip = () => screen.getByRole("list", { name: "Play order" });
+    expect(labels(strip())).toEqual([
+      "1st: moment #2, 0:25",
+      "2nd: moment #1, 0:30",
+      "3rd: moment #2, 0:25",
+    ]);
+
+    // Move the middle entry (moment #1) left: [c001, c002, c002].
+    fireEvent.keyDown(strip().children[1], { key: "ArrowLeft" });
+    expect(labels(strip())).toEqual([
+      "1st: moment #1, 0:30",
+      "2nd: moment #2, 0:25",
+      "3rd: moment #2, 0:25",
+    ]);
+    expect(screen.getByText("Moved moment #1 to 1st place.")).toBeTruthy();
+    expect(document.activeElement).toBe(strip().children[0]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await vi.waitFor(() => expect(api.createHighlights).toHaveBeenCalled());
+    expect(api.createHighlights.mock.calls[0][0]).toMatchObject({
+      order: "custom",
+      segments: [
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+      ],
+    });
+  });
+
+  it("does not announce an edge move or swapping identical repeated pieces", async () => {
+    await renderRepeatedCustomOrder();
+    const strip = () => screen.getByRole("list", { name: "Play order" });
+
+    // At the start there is nothing to move left to.
+    fireEvent.keyDown(strip().children[0], { key: "ArrowLeft" });
+    expect(screen.queryByText(/^Moved moment/)).toBeNull();
+    expect(labels(strip())).toEqual([
+      "1st: moment #2, 0:25",
+      "2nd: moment #1, 0:30",
+      "3rd: moment #2, 0:25",
+    ]);
+
+    // A real move: the middle entry goes to the end.
+    fireEvent.keyDown(strip().children[1], { key: "ArrowRight" });
+    expect(labels(strip())).toEqual([
+      "1st: moment #2, 0:25",
+      "2nd: moment #2, 0:25",
+      "3rd: moment #1, 0:30",
+    ]);
+    expect(screen.getByText("Moved moment #1 to 3rd place.")).toBeTruthy();
+
+    // Swapping the two identical moment #2 pieces changes nothing visible, so it is not
+    // announced as a move.
+    fireEvent.keyDown(strip().children[1], { key: "ArrowLeft" });
+    expect(labels(strip())).toEqual([
+      "1st: moment #2, 0:25",
+      "2nd: moment #2, 0:25",
+      "3rd: moment #1, 0:30",
+    ]);
+    expect(screen.getByText("Moved moment #1 to 3rd place.")).toBeTruthy();
+    expect(screen.queryByText("Moved moment #2 to 1st place.")).toBeNull();
+  });
+});
+
+describe("HighlightsDialog recovered renders", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    api.getHighlights.mockReset();
+  });
+
+  it("recovers a resumed-by-ID render's picked request on Try again", async () => {
+    const picked = video("failed", {
+      highlights_id: "hl_custom",
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+      ],
+      order: "custom",
+      captions: true,
+      caption_style: "bold",
+      error: { code: "render_failed", message: "The render failed." },
+    });
+    api.getHighlights
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(picked);
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 50,
+      }),
+      created: true,
+    });
+
+    function Host() {
+      const control = useHighlightsRender();
+      const started = useRef(false);
+      const opened = useRef(false);
+      useEffect(() => {
+        if (started.current) return;
+        started.current = true;
+        control.follow(() => api.getHighlights("hl_custom"), null, "hl_custom");
+      }, [control]);
+      if (control.render.phase === "failed") opened.current = true;
+      if (!opened.current) return null;
+      return (
+        <HighlightsDialog
+          jobId="job_1"
+          videoId="9000000001"
+          vodDurationS={360}
+          candidates={candidates}
+          render={control}
+          onClose={() => undefined}
+        />
+      );
+    }
+
+    render(<Host />);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByText(/The highlights video is ready/);
+    expect(api.getHighlights).toHaveBeenCalledTimes(2);
+    expect(api.createHighlights).toHaveBeenCalledWith({
+      job_id: "job_1",
+      segments: [
+        { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+        { candidate_id: "c001", start_s: 118, end_s: 148 },
+      ],
+      order: "custom",
+      captions: true,
+      caption_style: "bold",
+    });
   });
 });

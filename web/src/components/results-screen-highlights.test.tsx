@@ -22,6 +22,7 @@ import {
   MOCK_RENDER_STEP_MS,
   resetMockStore,
 } from "@/lib/api/mock";
+import { highlightsDraft, rememberHighlightsDraft } from "@/lib/job-state";
 import { startAt } from "@/test/results-page";
 
 const state = vi.hoisted(() => ({
@@ -54,6 +55,7 @@ let now = Date.UTC(2026, 11, 6, 12, 0, 0);
 
 beforeEach(async () => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
   resetMockStore();
   now = Date.UTC(2026, 11, 6, 12, 0, 0);
   state.client = createMockClient(() => now);
@@ -304,4 +306,39 @@ it("keeps the job's own highlights video on the toolbar after the editor and bac
   // And it turns ready when the server finishes it, with no reload.
   advance(10 * 60_000);
   await waitFor(() => expect(toolbarState()).toBe("ready"), { timeout: 3000 });
+}, 20_000);
+
+it("reopens the highlights dialog from ?highlights=1 or a saved picker draft", async () => {
+  startAt(`/jobs/${state.jobId}/results?highlights=1`);
+  const first = render(<ResultsScreen />);
+  expect(
+    await screen.findByRole(
+      "button",
+      { name: "Make highlights video" },
+      { timeout: 5000 },
+    ),
+  ).toBeTruthy();
+  expect(new URLSearchParams(window.location.search).get("highlights")).toBe(
+    null,
+  );
+  first.unmount();
+
+  rememberHighlightsDraft(state.jobId, {
+    picked: ["c001"],
+    order: "chronological",
+    customOrder: [],
+    captionsChoice: false,
+    optionsSet: false,
+    optionsChoice: null,
+  });
+  startAt(`/jobs/${state.jobId}/results`);
+  render(<ResultsScreen />);
+  expect(
+    await screen.findByRole(
+      "button",
+      { name: "Make highlights video" },
+      { timeout: 5000 },
+    ),
+  ).toBeTruthy();
+  expect(highlightsDraft(state.jobId)).toBeNull();
 }, 20_000);

@@ -13,13 +13,13 @@ import type {
   Progress,
 } from "@/lib/api/types";
 import { ordinal } from "@/components/ui/progress-pill";
+import { autoClipCount } from "@/lib/clip-count";
 import { JOB_STAGES } from "@/lib/api/stages";
 import { isYouTubeVideoId } from "@/lib/api/vod";
-import { TOP_CLIPS } from "@/lib/top-clips";
 
 export type StepKey = "fetch" | "chat" | "audio" | "analyze" | "render";
 
-export type StepStatus = "done" | "current" | "failed" | "upcoming";
+export type StepStatus = "done" | "current" | "failed" | "upcoming" | "skipped";
 
 export interface StepInfo {
   key: StepKey;
@@ -37,7 +37,7 @@ export const STEPS: readonly StepInfo[] = [
     label: "Analyze",
     about: "Chat and audio, every few seconds",
   },
-  { key: "render", label: "Render", about: `Your top ${TOP_CLIPS} clips` },
+  { key: "render", label: "Render", about: "Your top clips" },
 ];
 
 /** The steps the analysis itself goes through (all but Render). */
@@ -63,13 +63,14 @@ const STAGES: Readonly<Record<string, { step: StepKey; activity: string }>> = {
 };
 
 /**
- * A YouTube video's analysis (#376) runs the same stages, but it has no viewer clips or chat
- * replay (those stages pass straight over) and downloads the whole video in the audio stage.
+ * A YouTube video's analysis (#376) runs the same stages, but it has no viewer clips (that
+ * stage passes straight over), downloads its chat replay when the video has one, and downloads
+ * the whole video in the audio stage.
  */
 const YOUTUBE_ACTIVITY: Readonly<Record<string, string>> = {
   resolving_vod: "Looking up the video",
   fetching_clips: "Skipping viewer clips (YouTube has none)",
-  downloading_chat: "Skipping chat (YouTube has no replay)",
+  downloading_chat: "Downloading chat replay",
   downloading_audio: "Downloading the video",
   computing_features: "Measuring the video's audio",
 };
@@ -77,9 +78,9 @@ const YOUTUBE_ACTIVITY: Readonly<Record<string, string>> = {
 /** What each step covers for a YouTube video (`StepList`'s `about`). */
 export const YOUTUBE_ABOUT: Readonly<Partial<Record<StepKey, string>>> = {
   fetch: "Video details and Most replayed data",
-  chat: "YouTube has no chat replay",
+  chat: "The chat replay, when the video has one",
   audio: "The video and its audio",
-  analyze: "Most replayed data and audio",
+  analyze: "Chat, Most replayed data and audio",
 };
 
 /** Whether a job analyzes a YouTube video (`yt-<id>`). */
@@ -108,9 +109,13 @@ export interface StepPosition {
   activity: string;
 }
 
-/** Whether a job analyzes its own video file (`video_path`, § 3.1). */
-export function hasOwnVideo(job: { video_path?: string | null }): boolean {
-  return typeof job.video_path === "string" && job.video_path !== "";
+/** Whether a job analyzes its own video file (`video_path` or upload, § 3.1–3.2). */
+export function hasOwnVideo(job: {
+  video_path?: string | null;
+  video_source?: unknown;
+}): boolean {
+  if (typeof job.video_path === "string" && job.video_path !== "") return true;
+  return job.video_source === "file" || job.video_source === "upload";
 }
 
 /**
@@ -128,17 +133,18 @@ export function locate(
   if (!progress) return null;
   const known = STAGES[progress.stage];
   if (known) {
-    const youtubeActivity =
-      youtube && !(ownVideo && progress.stage === "downloading_audio")
-        ? YOUTUBE_ACTIVITY[progress.stage]
-        : undefined;
+    const activity =
+      progress.stage === "downloading_audio"
+        ? audioActivity(
+            progress.message,
+            ownVideo,
+            youtube ? YOUTUBE_ACTIVITY.downloading_audio : known.activity,
+          )
+        : ((youtube ? YOUTUBE_ACTIVITY[progress.stage] : undefined) ??
+          known.activity);
     return {
       index: STEPS.findIndex((step) => step.key === known.step),
-      activity:
-        youtubeActivity ??
-        (progress.stage === "downloading_audio"
-          ? audioActivity(progress.message, ownVideo)
-          : known.activity),
+      activity,
     };
   }
   // A stage this client doesn't know: place it by its share of the server's stages.
@@ -175,14 +181,16 @@ export function stepStatuses(
 /**
  * What the audio step is doing: the server's own words when they differ from the contract's
  * "Downloading audio", else converting the job's own video file's audio or downloading the
- * stream's.
+ * stream's or video's.
  */
-function audioActivity(message: string, ownVideo: boolean): string {
+function audioActivity(
+  message: string,
+  ownVideo: boolean,
+  downloadLabel: string,
+): string {
   const said = message.trim();
   if (said && said !== AUDIO_MESSAGE) return said;
-  return ownVideo
-    ? "Converting the video's audio"
-    : "Downloading the stream's audio";
+  return ownVideo ? "Converting the video's audio" : downloadLabel;
 }
 
 /** The measured share of the current stage, 0–1, or null when the server hasn't one. */
@@ -243,6 +251,7 @@ const STEP_ANNOUNCEMENTS: Readonly<Record<StepKey, string>> = {
 export function announcement(
   job: Pick<Job, "state" | "progress" | "queue_position"> & {
     video_path?: string | null;
+    video_source?: unknown;
     video_id?: string | null;
   },
 ): string {
@@ -260,13 +269,30 @@ export function announcement(
   return `${step.label}: ${doing}`;
 }
 
+/** The job's clip count when known: its chosen count, else the Auto count for its range. */
+function renderClipCount(
+  options: JobOptions | undefined,
+  durationS: number | null | undefined,
+): number | null {
+  if (typeof options?.clip_count === "number") return options.clip_count;
+  if (durationS == null || !Number.isFinite(durationS) || durationS <= 0) {
+    return null;
+  }
+  const start = Math.max(0, options?.range_start_s ?? 0);
+  const end = Math.min(options?.range_end_s ?? durationS, durationS);
+  return end > start ? autoClipCount(end - start) : autoClipCount(durationS);
+}
+
 /** What the Render step covers, from what the job asked for (§ 3.1). */
-export function renderAbout(options: JobOptions | undefined): string {
+export function renderAbout(
+  options: JobOptions | undefined,
+  durationS?: number | null,
+): string {
   const outputs = options?.outputs;
   if (!outputs || outputs.clips) {
-    return outputs?.highlights
-      ? `Your top ${TOP_CLIPS} clips and a highlights video`
-      : `Your top ${TOP_CLIPS} clips`;
+    const count = renderClipCount(options, durationS);
+    const clips = count === null ? "Your top clips" : `Your top ${count} clips`;
+    return outputs?.highlights ? `${clips} and a highlights video` : clips;
   }
   return outputs.highlights
     ? "Your highlights video"
@@ -287,12 +313,15 @@ export function warningReason(warning: AnalysisWarning): string | null {
 export function stepWarning(
   key: StepKey,
   warnings: readonly AnalysisWarning[],
+  { youtube = false }: { youtube?: boolean } = {},
 ): string | null {
   const codes = new Set(warnings.map((w) => w.code));
   const chatMissing = warnings.find((w) => w.code === "chat_missing");
   const audioMissing = warnings.find((w) => w.code === "audio_missing");
   switch (key) {
     case "fetch":
+      if (codes.has("most_replayed_missing"))
+        return "Most replayed data not available";
       if (codes.has("viewer_clips_missing"))
         return "Viewer clips not available";
       if (codes.has("viewer_clips_incomplete"))
@@ -309,11 +338,13 @@ export function stepWarning(
         return "Parts of the chat replay are missing";
       return null;
     case "audio":
-      // Likewise a failed audio download, apart from a VOD with no audio.
+      // Likewise a failed audio download, apart from a VOD or video with no audio.
       if (audioMissing) {
         return warningReason(audioMissing) === "download_failed"
           ? "Audio couldn't be downloaded"
-          : "No audio for this VOD";
+          : youtube
+            ? "No audio for this video"
+            : "No audio for this VOD";
       }
       if (codes.has("audio_partly_muted"))
         return "Twitch muted parts of the audio";

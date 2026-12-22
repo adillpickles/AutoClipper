@@ -34,6 +34,9 @@ import type {
   PreflightReport,
   ProfileSettings,
   SaveTwitchKeysRequest,
+  StorageCleanupRequest,
+  StorageCleanupResult,
+  StorageUsage,
   ToolSetupRequest,
   ToolSetupStatus,
   UpdateProfilesRequest,
@@ -46,6 +49,14 @@ import type {
 } from "@/lib/api/types";
 
 const API_PREFIX = "/api/v1";
+
+function isVideoUpload(body: unknown): body is VideoUpload {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    typeof (body as Partial<VideoUpload>).upload_id === "string"
+  );
+}
 
 function isErrorResponse(body: unknown): body is ErrorResponse {
   if (typeof body !== "object" || body === null || !("error" in body)) {
@@ -155,6 +166,18 @@ export function createHttpClient(
     async updateSettings(body: UpdateSettingsRequest): Promise<AppSettings> {
       const init: RequestInit = { method: "PUT", body: JSON.stringify(body) };
       return (await request<AppSettings>("/settings", init)).data;
+    },
+
+    async getStorage(): Promise<StorageUsage> {
+      return (await request<StorageUsage>("/storage")).data;
+    },
+
+    async cleanupStorage(
+      body: StorageCleanupRequest,
+    ): Promise<StorageCleanupResult> {
+      const init: RequestInit = { method: "POST", body: JSON.stringify(body) };
+      return (await request<StorageCleanupResult>("/storage/cleanup", init))
+        .data;
     },
 
     async saveTwitchKeys(
@@ -335,7 +358,18 @@ export function createHttpClient(
             // Non-JSON error body handled below.
           }
           if (xhr.status >= 200 && xhr.status < 300) {
-            resolve(parsed as VideoUpload);
+            if (isVideoUpload(parsed)) {
+              resolve(parsed);
+              return;
+            }
+            // Without the upload's ID the file can't be analyzed, so it isn't a finished upload.
+            reject(
+              new ApiRequestError(xhr.status, {
+                code: "internal_error",
+                message: "The upload didn't finish properly. Try again.",
+                details: null,
+              }),
+            );
             return;
           }
           if (isErrorResponse(parsed)) {

@@ -8,6 +8,7 @@ import {
   CAPTION_STYLES,
   LEGACY_BOTTOM_PLACEMENT,
   type CaptionOptions,
+  type CaptionPlacement,
   type CaptionStyle,
   type Candidate,
   type CreateExportRequest,
@@ -96,30 +97,50 @@ const CAPTION_OPTION_FIELDS = [
   "stroke_color",
   "highlight_color",
   "placement",
+  "placement_y",
 ] as const;
 
 /**
  * Caption options as the server keeps them (§ 6.6a): colours upper-cased, every field present,
  * and null when nothing is set. A job's options come back normalized already; this also reads
  * an older client's partial object the same way, and a `bottom` placement (#353) as none.
+ * `placement_y` is left out when unset, so options without it read as before.
  */
 export function normalizedCaptionOptions(
   value: Partial<CaptionOptions> | null | undefined,
 ): CaptionOptions | null {
   if (!value) return null;
-  const color = (raw: string | null | undefined) =>
-    typeof raw === "string" && raw !== "" ? raw.toUpperCase() : null;
+  const color = (raw: string | null | undefined) => {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    return trimmed === "" ? null : trimmed.toUpperCase();
+  };
+  const rawPlacement =
+    typeof value.placement === "string"
+      ? value.placement.trim()
+      : (value.placement ?? null);
+  const placement: CaptionPlacement | null =
+    rawPlacement === LEGACY_BOTTOM_PLACEMENT ||
+    rawPlacement === "" ||
+    rawPlacement === null
+      ? null
+      : (rawPlacement as CaptionPlacement);
+  const placementY =
+    typeof value.placement_y === "number" &&
+    Number.isFinite(value.placement_y) &&
+    value.placement_y >= 0 &&
+    value.placement_y <= 1
+      ? value.placement_y
+      : null;
   const options: CaptionOptions = {
     text_color: color(value.text_color),
     stroke_color: color(value.stroke_color),
     highlight_color: color(value.highlight_color),
     // `bottom`, from settings saved before #353, is the style's own height.
-    placement:
-      (value.placement as string | null | undefined) === LEGACY_BOTTOM_PLACEMENT
-        ? null
-        : (value.placement ?? null),
+    placement,
   };
-  return CAPTION_OPTION_FIELDS.every((key) => options[key] === null)
+  if (placementY !== null) options.placement_y = placementY;
+  return CAPTION_OPTION_FIELDS.every((key) => (options[key] ?? null) === null)
     ? null
     : options;
 }
@@ -132,7 +153,9 @@ export function sameCaptionOptions(
   const left = normalizedCaptionOptions(a);
   const right = normalizedCaptionOptions(b);
   if (left === null || right === null) return left === right;
-  return CAPTION_OPTION_FIELDS.every((key) => left[key] === right[key]);
+  return CAPTION_OPTION_FIELDS.every(
+    (key) => (left[key] ?? null) === (right[key] ?? null),
+  );
 }
 
 /**
@@ -181,12 +204,7 @@ export function automaticExportRequest(
   if (availability.status !== "available") return null;
   const layout = automaticLayout(options, availability.layouts);
   if (layout === null) return null;
-  if (
-    availability.max_duration_s !== null &&
-    candidate.end_s - candidate.start_s > availability.max_duration_s
-  ) {
-    return null;
-  }
+  if (!withinBounds(candidate, availability)) return null;
   return {
     job_id: jobId,
     candidate_id: candidate.candidate_id,
@@ -224,6 +242,7 @@ export function automaticHighlightsRequest(
     const availability = availabilityOf(candidate);
     if (availability && !withinBounds(candidate, availability)) continue;
     const duration = candidate.end_s - candidate.start_s;
+    if (!(duration > 0) || !Number.isFinite(duration)) continue;
     if (
       total + duration > MAX_HIGHLIGHTS_S ||
       picked.length === MAX_HIGHLIGHTS_SEGMENTS

@@ -60,7 +60,8 @@ function WelcomeStep({ next, close, titleId }: OnboardingStepContext) {
       <div className="flex flex-col gap-1">
         <h2
           id={titleId}
-          className="text-display font-semibold text-pretty text-ink-primary"
+          tabIndex={-1}
+          className="text-display font-semibold text-pretty text-ink-primary focus:outline-none"
         >
           Welcome to AutoClipper
         </h2>
@@ -119,6 +120,12 @@ const TOOL_ROWS: readonly {
     label: "Chat downloader",
     hint: "Read a stream's chat",
     icon: ListIcon,
+  },
+  {
+    name: "deno",
+    label: "YouTube links",
+    hint: "Read YouTube videos",
+    icon: LinkIcon,
   },
   {
     name: "captions",
@@ -195,9 +202,12 @@ function ToolRow({
       {working && (
         <ProgressBar value={pct} label={`${label} download`} size="sm" />
       )}
-      {!ok && !working && check?.fix && check.name === "captions" && (
-        <p className="text-2xs text-pretty text-ink-secondary">{check.fix}</p>
-      )}
+      {!ok &&
+        !working &&
+        check?.fix &&
+        (check.name === "captions" || check.source === "config") && (
+          <p className="text-2xs text-pretty text-ink-secondary">{check.fix}</p>
+        )}
     </li>
   );
 }
@@ -206,12 +216,19 @@ function ToolsStep({ next, back, preflight, titleId }: OnboardingStepContext) {
   const { report, loadFailed, missingTools, running, setupError, setup } =
     preflight;
   const checks = report?.checks ?? [];
-  // Captions come with the app; their row shows only when they're missing.
-  const rows = TOOL_ROWS.filter(
-    (row) =>
-      row.name !== "captions" ||
-      checks.some((c) => c.name === "captions" && c.status !== "ok"),
-  );
+  // Captions come with the app and Deno is only for YouTube; show them when missing or running.
+  const rows = TOOL_ROWS.filter((row) => {
+    if (row.name === "captions") {
+      return checks.some((c) => c.name === "captions" && c.status !== "ok");
+    }
+    if (row.name === "deno") {
+      return (
+        checks.some((c) => c.name === "deno" && c.status !== "ok") ||
+        (setup?.items.some((i) => i.tool === "deno") ?? false)
+      );
+    }
+    return true;
+  });
   const needsDownload = missingTools.length > 0;
   const toolsReady =
     report !== null &&

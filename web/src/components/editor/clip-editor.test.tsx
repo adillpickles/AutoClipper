@@ -8,7 +8,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import type { MouseEvent, ReactNode } from "react";
+import { Activity, type MouseEvent, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClipEditor, facecamNote } from "@/components/editor/clip-editor";
@@ -38,7 +38,11 @@ import {
 } from "@/lib/crop";
 import { PHONE_QUERY } from "@/lib/use-media-query";
 
-const params = vi.hoisted(() => ({ jobId: "job_1", candidateId: "c001" }));
+const params = vi.hoisted(() => ({
+  jobId: "job_1",
+  candidateId: "c001",
+  search: "",
+}));
 
 const api = vi.hoisted(() => ({
   getHealth: vi.fn(),
@@ -79,7 +83,11 @@ vi.mock("@/lib/poll", async (importOriginal) => {
 });
 
 vi.mock("next/navigation", () => ({
-  useParams: () => params,
+  useParams: () => ({
+    jobId: params.jobId,
+    candidateId: params.candidateId,
+  }),
+  useSearchParams: () => new URLSearchParams(params.search),
 }));
 
 vi.mock("next/link", () => ({
@@ -407,6 +415,7 @@ async function pickLayout(name: string) {
 describe("ClipEditor", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    params.search = "";
     waiters.length = 0;
     api.getHealth.mockResolvedValue(HEALTH);
     api.getJob.mockResolvedValue(makeJob(undefined));
@@ -2874,6 +2883,52 @@ describe("ClipEditor", () => {
     const polls = api.getExport.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(api.getExport.mock.calls.length).toBe(polls);
+  });
+
+  it("resumes an export cut off while the create request is still in flight", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    let finishCreate:
+      ((value: { export: Export; created: boolean }) => void) | undefined;
+    api.createExport
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ export: Export; created: boolean }>((resolve) => {
+            finishCreate = resolve;
+          }),
+      )
+      .mockResolvedValue({ export: makeExport("queued"), created: false });
+    api.getExport.mockResolvedValue(makeExport("done"));
+
+    function Page({ mode }: { mode: "visible" | "hidden" }) {
+      return (
+        <Activity mode={mode}>
+          <ClipEditor />
+        </Activity>
+      );
+    }
+    const view = render(<Page mode="visible" />);
+    await waitForMediaLimits();
+    await readyCanvas();
+
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+
+    // Leave while the create request is still unanswered; it answers while the page is hidden.
+    view.rerender(<Page mode="hidden" />);
+    await act(async () => {
+      finishCreate?.({ export: makeExport("queued"), created: true });
+      await Promise.resolve();
+    });
+    view.rerender(<Page mode="visible" />);
+
+    expect(
+      await screen.findByRole(
+        "link",
+        { name: "Download clip" },
+        { timeout: 700 },
+      ),
+    ).toBeTruthy();
   });
 });
 

@@ -15,6 +15,7 @@ import type {
   Rect,
 } from "@/lib/api/types";
 import {
+  DEFAULT_FACECAM_FRACTION,
   facecamPaneAspect,
   fitToWidthFraction,
   mainPaneAspect,
@@ -54,7 +55,17 @@ function panesFor(
   const band = fitToWidthFraction(source);
   switch (layout) {
     case "stacked": {
-      const f = Math.min(0.95, Math.max(0.05, facecamFraction));
+      // As in `lib/crop`'s pane aspects: a broken share falls back to the default
+      // instead of becoming a "NaN%" pane that disagrees with them.
+      const f = Math.min(
+        0.95,
+        Math.max(
+          0.05,
+          Number.isFinite(facecamFraction)
+            ? facecamFraction
+            : DEFAULT_FACECAM_FRACTION,
+        ),
+      );
       return {
         main: { top: f, height: 1 - f },
         facecam: { top: 0, height: f },

@@ -186,7 +186,7 @@ test("settings fills its page column, starting at the column's left edge", async
   // A wide column beside the sidebar, whatever width the other pages use.
   expect(main.width).toBeGreaterThanOrEqual(DESKTOP.width * 0.75);
   // The groups' column starts at the column's left edge, the groups beside it.
-  const groups = page.getByRole("navigation", { name: "Settings groups" });
+  const groups = page.getByRole("navigation", { name: "On this page" });
   const column = (await groups.boundingBox())!;
   expect(column.x).toBeCloseTo(main.x, 0);
   const heading = (await page
@@ -204,7 +204,7 @@ test("settings fills its page column, starting at the column's left edge", async
   await expect(groups).toBeInViewport();
   await expect(
     groups.getByRole("link", { name: "Help", exact: true }),
-  ).toHaveAttribute("aria-current", "true");
+  ).toHaveAttribute("aria-current", "location");
   await page.evaluate(() => window.scrollTo(0, 0));
   // The editor beside the list reaches the column's right edge: no narrow block on the left.
   const editor = (await settings.editor.boundingBox())!;

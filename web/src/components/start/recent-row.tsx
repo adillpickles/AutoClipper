@@ -20,7 +20,7 @@ import {
   requestErrorMessage,
 } from "@/lib/api/client";
 import type { JobSummary, Progress } from "@/lib/api/types";
-import { isYouTubeVideoId } from "@/lib/api/vod";
+import { isYouTubeVideoId, videoFallbackTitle } from "@/lib/api/vod";
 import { formatTime, localFileName } from "@/lib/format";
 import { schedulePoll } from "@/lib/poll";
 import { blockInSample } from "@/lib/sample-mode";
@@ -55,7 +55,7 @@ export function overallPercent(progress: Progress | null): number | null {
 
 function tileTitle(job: JobSummary): string {
   if (job.title?.trim()) return job.title;
-  return localFileName(job.video_path) ?? `VOD ${job.video_id}`;
+  return localFileName(job.video_path) ?? videoFallbackTitle(job.video_id);
 }
 
 /** The job's page: its results, which show the progress while it runs (#264). */
@@ -128,6 +128,8 @@ function FallbackCover({ job, emblem }: { job: JobSummary; emblem: boolean }) {
 /** What a remove or clear says it does, in the library's words, so both pages read alike. */
 const REMOVE_TEXT =
   "Removes this VOD's analyses and clips from the library. Downloaded chat and audio are kept.";
+const REMOVE_VIDEO_TEXT =
+  "Removes this video's analyses and clips from the library. Downloaded video and audio are kept.";
 
 function vods(count: number): string {
   return count === 1 ? "1 VOD" : `${count} VODs`;
@@ -147,6 +149,7 @@ function RemoveDialog({
 }) {
   const titleId = useId();
   const descriptionId = useId();
+  const youtube = isYouTubeVideoId(removal.job.video_id);
   const close = () => {
     if (!removal.pending) onClose();
   };
@@ -154,13 +157,13 @@ function RemoveDialog({
     <Dialog labelledBy={titleId} describedBy={descriptionId} onClose={close}>
       <DialogHeader
         titleId={titleId}
-        title="Remove this VOD?"
+        title={youtube ? "Remove this video?" : "Remove this VOD?"}
         description={tileTitle(removal.job)}
         onClose={close}
       />
       <div className="flex flex-col gap-3 px-5 pb-2 text-sm text-ink-secondary sm:px-6">
         <p id={descriptionId} className="text-pretty">
-          {REMOVE_TEXT}
+          {youtube ? REMOVE_VIDEO_TEXT : REMOVE_TEXT}
         </p>
         {removal.error && (
           <p role="alert" className="font-medium text-status-failed">
@@ -492,7 +495,10 @@ export function RecentRow() {
                   )
                 }
                 title={title}
-                meta={job.broadcaster_display_name ?? `VOD ${job.video_id}`}
+                meta={
+                  job.broadcaster_display_name ??
+                  videoFallbackTitle(job.video_id)
+                }
                 tint={job.state === "failed" ? "failed" : undefined}
                 overlays={{
                   center: status,

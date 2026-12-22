@@ -141,10 +141,26 @@ async function fetchList(
   };
 }
 
-/** Whether a job still belongs in the page it was loaded into. */
-function stillMatches(job: JobSummary, request: ListRequest): boolean {
+/**
+ * Whether a job still belongs in the page it was loaded into. The server put `loaded` (the job
+ * as loaded) in the channel, which can also be by its ID or an older login (§ 3.7), so the
+ * job stays in it while its channel fields are unchanged.
+ */
+function stillMatches(
+  job: JobSummary,
+  request: ListRequest,
+  loaded?: JobSummary,
+): boolean {
   if (request.filter !== "all" && job.state !== request.filter) return false;
-  if (request.channel !== null && !matchesChannel(job, request.channel)) {
+  if (
+    request.channel !== null &&
+    !matchesChannel(job, request.channel) &&
+    !(
+      loaded &&
+      loaded.broadcaster_id === job.broadcaster_id &&
+      loaded.broadcaster_login === job.broadcaster_login
+    )
+  ) {
     return false;
   }
   return matchesQuery(job, request.query);
@@ -214,6 +230,14 @@ function noMatchDescription(query: string, filter: StateFilter): string {
 function writeUrl(filter: StateFilter, channel: string | null) {
   // Next.js keeps useSearchParams in step with history.replaceState, without a navigation.
   window.history.replaceState(null, "", libraryUrl({ state: filter, channel }));
+}
+
+/** Set or clear the channel in the current URL, keeping every other query param. */
+function writeChannelUrl(channel: string | null) {
+  const url = new URL(window.location.href);
+  if (channel === null) url.searchParams.delete("channel");
+  else url.searchParams.set("channel", channel);
+  window.history.replaceState(null, "", url);
 }
 
 /**
@@ -404,7 +428,11 @@ export function LibraryView() {
   }, [reload]);
 
   const changeLayout = useCallback(
-    (next: LibraryLayout, channel = requestRef.current.channel) => {
+    (
+      next: LibraryLayout,
+      channel = requestRef.current.channel,
+      syncUrl = true,
+    ) => {
       layoutRef.current = next;
       setLayout(next);
       saveLibraryLayout(next);
@@ -413,6 +441,11 @@ export function LibraryView() {
       const nextChannel = byChannel ? null : channel;
       const current = requestRef.current;
       if (byChannel !== current.byChannel || nextChannel !== current.channel) {
+        // URL-driven switches (Back/Forward) must not rewrite the history entry; only a
+        // layout the user picks keeps the URL in step, touching nothing but the channel.
+        if (syncUrl && nextChannel !== current.channel) {
+          writeChannelUrl(nextChannel);
+        }
         reload({ channel: nextChannel, byChannel });
       }
     },
@@ -424,7 +457,7 @@ export function LibraryView() {
     const current = requestRef.current;
     if (current.filter === urlFilter && current.channel === urlChannel) return;
     if (urlChannel && layoutRef.current === "channels") {
-      changeLayout(lastJobLayout.current, urlChannel);
+      changeLayout(lastJobLayout.current, urlChannel, false);
     }
     reload({
       filter: urlFilter,
@@ -595,10 +628,13 @@ export function LibraryView() {
         const previous = new Map(
           current.items.map((job) => [job.job_id, job.state]),
         );
+        const loaded = new Map(current.items.map((job) => [job.job_id, job]));
         const changedMembership =
           replacedRow ||
           updates.length !== ids.length ||
-          updates.some((job) => !stillMatches(job, request));
+          updates.some(
+            (job) => !stillMatches(job, request, loaded.get(job.job_id)),
+          );
         if (changedMembership) {
           // A tracked job was replaced, disappeared or moved out of the filter.
           const page = await fetchList(
@@ -812,7 +848,7 @@ export function LibraryView() {
 
   function selectChannel(channel: string) {
     writeUrl(requestRef.current.filter, channel);
-    changeLayout(lastJobLayout.current, channel);
+    changeLayout(lastJobLayout.current, channel, false);
   }
 
   function clearChannel() {

@@ -36,6 +36,7 @@ interface Internal {
 
 const SESSION_KEY = "autoclipper.uploads";
 const FAILED_MESSAGE = `Upload failed before finishing. ${SERVER_UNREACHABLE_MESSAGE}`;
+const CANCELLED_MESSAGE = "The upload was cancelled.";
 
 const uploads = new Map<string, Internal>();
 const listeners = new Set<() => void>();
@@ -61,7 +62,7 @@ function readSession(): Record<string, VideoUpload> {
   try {
     const raw = globalThis.sessionStorage?.getItem(SESSION_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object"
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, VideoUpload>)
       : {};
   } catch {
@@ -190,7 +191,18 @@ export function getUpload(key: string): UploadEntry | null {
   const item = uploads.get(key);
   if (item) return item.entry;
   const saved = readSession()[key];
-  if (!saved?.upload_id) return null;
+  if (
+    !saved ||
+    typeof saved !== "object" ||
+    Array.isArray(saved) ||
+    typeof saved.upload_id !== "string" ||
+    saved.upload_id === "" ||
+    typeof saved.filename !== "string" ||
+    typeof saved.size_bytes !== "number" ||
+    !Number.isFinite(saved.size_bytes)
+  ) {
+    return null;
+  }
   uploads.set(key, {
     entry: {
       key,
@@ -225,7 +237,12 @@ export function waitForUpload(key: string): Promise<VideoUpload> {
     return Promise.resolve(entry.upload);
   }
   if (entry.status === "uploading" && item.done) return item.done;
-  return Promise.reject(new Error(entry.error ?? FAILED_MESSAGE));
+  return Promise.reject(
+    new Error(
+      entry.error ??
+        (entry.status === "cancelled" ? CANCELLED_MESSAGE : FAILED_MESSAGE),
+    ),
+  );
 }
 
 function subscribe(listener: () => void): () => void {

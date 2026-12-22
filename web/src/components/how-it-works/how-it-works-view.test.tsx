@@ -319,10 +319,50 @@ describe("HowItWorksView", () => {
   });
 
   it("explains a YouTube video ranked by Most replayed without the chat sum", async () => {
+    const scores = WS.scores.map((_, i) => (i === 7 ? 0.62 : 0.02));
     await renderWith({
       ...RESULT,
+      vod: { ...RESULT.vod, duration_s: 1200, video_id: "yt-dQw4w9WgXcQ" },
       scorer: { kind: "heuristic", name: "most_replayed", run_id: null },
+      activity: { ...RESULT.activity!, chat: null },
+      candidates: RESULT.candidates.map((c, i) => ({
+        ...c,
+        score: i === 0 ? 0.62 : 0.25,
+      })),
+      window_scores: { ...WS, scores, smoothed: scores },
     });
+    fireEvent.keyDown(screen.getByTestId("hero-visual"), { key: "ArrowRight" });
+    expect(screen.getByTestId("hero-readout").textContent).toBe(
+      "Replayed 62% as much as the top part → clip 1",
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^Clip 1 at 0:47: how it was picked/,
+      }),
+    );
+    const steps = screen.getByRole("region", { name: "How clip 1 was picked" });
+    expect(steps.textContent).toContain(
+      "Replayed 62% as much as the top part.",
+    );
+    expect(steps.textContent).not.toMatch(/louder voice/i);
+    expect(screen.getByRole("radio", { name: "Whole video" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+    const chart = screen.getByTestId("example-chart");
+    fireEvent.keyDown(chart, { key: "ArrowRight" });
+    expect(screen.getByTestId("example-readout").textContent).toBe(
+      "1:10–1:20 · score 0.62 of 1 · clip 1",
+    );
+    fireEvent.keyDown(chart, { key: "End" });
+    expect(screen.getByTestId("example-readout").textContent).toMatch(
+      /score 0\.02 of 1$/,
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
+    expect(
+      screen.getByRole("list", { name: "Clips, best first" }).textContent,
+    ).toContain("Replayed 62% as much as the top part");
+    expect(
+      screen.getByRole("list", { name: "Clips, best first" }).textContent,
+    ).not.toMatch(/louder voice/i);
     fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
     expect(screen.getByTestId("ranked-with").textContent).toBe(
       "This video was ranked with YouTube’s Most replayed data.",
@@ -332,6 +372,147 @@ describe("HowItWorksView", () => {
     );
     expect(screen.queryByTestId("walkthrough")).toBeNull();
     expect(screen.queryByTestId("model-math")).toBeNull();
+  });
+
+  it("shows model scores with two decimals and no z-score wording", async () => {
+    const scores = WS.scores.map((_, i) => (i === 7 ? 0.62 : 0.02));
+    await renderWith({
+      ...RESULT,
+      scorer: {
+        kind: "trained_model",
+        name: "lightgbm_5seed",
+        run_id: "lightgbm-v1",
+      },
+      candidates: RESULT.candidates.map((c, i) => ({
+        ...c,
+        score: i === 0 ? 0.62 : 0.02,
+      })),
+      window_scores: { ...WS, scores, smoothed: scores },
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+    const chart = screen.getByTestId("example-chart");
+    fireEvent.keyDown(chart, { key: "ArrowRight" });
+    expect(screen.getByTestId("example-readout").textContent).toBe(
+      "1:10–1:20 · score 0.62 · clip 1",
+    );
+    fireEvent.keyDown(chart, { key: "End" });
+    expect(screen.getByTestId("example-readout").textContent).toMatch(
+      /score 0\.02$/,
+    );
+    expect(screen.getByTestId("example-readout").textContent).not.toMatch(
+      /normal/i,
+    );
+  });
+
+  it("matches z-score wording to the rounded score and avoids -0.0", async () => {
+    const scores = WS.scores.map((s, i) =>
+      i === 0 ? -0.98 : i === 1 ? -0.02 : s,
+    );
+    await renderWith({
+      ...RESULT,
+      scorer: { kind: "heuristic", name: "loudness", run_id: null },
+      activity: { ...RESULT.activity!, chat: null },
+      window_scores: { ...WS, scores, smoothed: scores },
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+    const chart = screen.getByTestId("example-chart");
+    const seen: string[] = [];
+    for (let i = 0; i < WS.scores.length; i += 1) {
+      fireEvent.keyDown(chart, { key: "ArrowRight" });
+      seen.push(screen.getByTestId("example-readout").textContent ?? "");
+    }
+    expect(seen).toContain(
+      "0:00–0:10 · score -1.0, quieter than normal · clip 4",
+    );
+    expect(seen).toContain("0:10–0:20 · score 0.0, about normal");
+    expect(seen.some((t) => t.includes("-0.0"))).toBe(false);
+  });
+
+  it("explains a viewer-clips-only result without claiming chat or audio scored it", async () => {
+    await renderWith({
+      ...RESULT,
+      scorer: { kind: "heuristic", name: "no_signals", run_id: null },
+      activity: null,
+      window_scores: null,
+      candidates: RESULT.candidates
+        .slice(0, 2)
+        .map((c) => ({ ...c, source: "viewer_clips" as const, score: 0 })),
+    });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^Clip 2 at 2:10: how it was picked/,
+      }),
+    );
+    const steps = screen.getByRole("region", { name: "How clip 2 was picked" });
+    expect(steps.textContent).toContain("listed in stream order");
+    expect(steps.textContent).not.toContain("scored higher");
+    fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+    expect(screen.getByTestId("stage-line").textContent).toBe(
+      "No chat or audio was available, so pieces weren’t scored.",
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
+    expect(screen.getByTestId("pick-why").textContent).toContain(
+      "Listed in stream order",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
+    expect(screen.getByTestId("ranked-with").textContent).toBe(
+      "This stream was ranked with viewer clips alone (no chat or audio).",
+    );
+    expect(screen.getByTestId("score-formula").textContent).toContain(
+      "No signal scores",
+    );
+  });
+
+  it("renders charts and markers visible immediately when reduced motion is preferred", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      await renderWith(RESULT);
+      expect(screen.getByTestId("hero-plot").style.clipPath).toBe("inset(0px)");
+      fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+      const group = screen
+        .getByTestId("example-plot")
+        .querySelector("svg g[style]") as SVGGElement;
+      expect(group.style.transform).toBe("scaleY(1)");
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("follows a new ?job= parameter after Change stream was used", async () => {
+    mockState.search = new URLSearchParams("job=job_a");
+    mockState.listJobs.mockResolvedValue(
+      page([
+        job("job_a"),
+        job("job_b", { broadcaster_display_name: "Other" }),
+        job("job_c"),
+      ]),
+    );
+    mockState.getResult.mockResolvedValue(RESULT);
+    const { rerender } = render(<HowItWorksView />);
+    await flush();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: /Change stream/ }));
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: /Other/ }),
+    );
+    await flush();
+    expect(mockState.getResult).toHaveBeenLastCalledWith("job_b");
+    // Simulate navigating externally to ?job=job_c while mounted.
+    mockState.search = new URLSearchParams("job=job_c");
+    rerender(<HowItWorksView />);
+    await flush();
+    await flush();
+    expect(mockState.getResult).toHaveBeenLastCalledWith("job_c");
   });
 
   it("shows no issue numbers, experiment names or file paths", async () => {

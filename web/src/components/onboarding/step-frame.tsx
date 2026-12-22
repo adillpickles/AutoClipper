@@ -25,7 +25,8 @@ export function StepFrame({
         <div className="flex flex-col gap-1">
           <h2
             id={titleId}
-            className="text-title font-semibold text-pretty text-ink-primary"
+            tabIndex={-1}
+            className="text-title font-semibold text-pretty text-ink-primary focus:outline-none"
           >
             {title}
           </h2>

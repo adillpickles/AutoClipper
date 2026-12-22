@@ -58,9 +58,14 @@ const STAGES = [
   { value: "pick", label: "3 Pick" },
 ] as const;
 
-const SCOPES = [
+const STREAM_SCOPES = [
   { value: "stretch", label: "Close up" },
   { value: "whole", label: "Whole stream" },
+] as const;
+
+const VIDEO_SCOPES = [
+  { value: "stretch", label: "Close up" },
+  { value: "whole", label: "Whole video" },
 ] as const;
 
 /** Above this many visible pieces, piece borders would merge into a solid block. */
@@ -121,6 +126,8 @@ function scoreLine(e: Explanation): string {
   if (e.scoredFrom === "random") return "Each piece gets a random score.";
   if (e.scoredFrom === "most_replayed")
     return "Each piece is scored by how often YouTube viewers replayed it (its Most replayed data).";
+  if (e.scoredFrom === "no_signals")
+    return "No chat or audio was available, so pieces weren’t scored.";
   const what = {
     chat_and_voice: [
       "chat and voice",
@@ -197,14 +204,18 @@ export function StreamExample({
   }, [visiblePieces]);
 
   // Number markers that would overlap stack into rows.
+  const clampX = (raw: number) =>
+    width > MARKER_ROW_PX
+      ? Math.min(Math.max(raw, MARKER_ROW_PX / 2), width - MARKER_ROW_PX / 2)
+      : raw;
   const rows = markerRows(
-    visiblePicks.map((p) => (xOf(p.peakS, span) / 1000) * width),
+    visiblePicks.map((p) => clampX((xOf(p.peakS, span) / 1000) * width)),
     MARKER_ROW_PX + 2,
   );
   const rowCount = rows.length > 0 ? Math.max(...rows) + 1 : 1;
   const drawnMarkers: DrawnMarker[] = visiblePicks.map((p, i) => ({
     rank: p.rank,
-    xPx: (xOf(p.peakS, span) / 1000) * width,
+    xPx: clampX((xOf(p.peakS, span) / 1000) * width),
     yPx: MARKER_TOP_PX + rows[i] * MARKER_ROW_PX + MARKER_ROW_PX / 2,
   }));
   const markerStrip = stage === "pick" ? rowCount * MARKER_ROW_PX + 6 : 12;
@@ -335,7 +346,14 @@ export function StreamExample({
     if (stage === "cut") {
       readout = `Piece ${(active.index + 1).toLocaleString("en-US")} of ${e.pieceCount.toLocaleString("en-US")} · ${time}`;
     } else if (active.score !== null) {
-      readout = `${time} · score ${active.score.toFixed(1)}, ${scoreWords(active.score)}`;
+      if (scoresAddUpSignals(e)) {
+        const shown = fixed(active.score, 1);
+        readout = `${time} · score ${shown}, ${scoreWords(Number(shown), e.scoredFrom)}`;
+      } else if (e.scoredFrom === "most_replayed") {
+        readout = `${time} · score ${fixed(active.score, 2)} of 1`;
+      } else {
+        readout = `${time} · score ${fixed(active.score, 2)}`;
+      }
     } else {
       readout = time;
     }
@@ -344,7 +362,7 @@ export function StreamExample({
     );
     if (pick && stage !== "cut") readout += ` · clip ${pick.rank}`;
   } else if (activePick) {
-    readout = `Clip ${activePick.rank} · ${formatTime(activePick.startS)} · ${pickWhy(activePick)}`;
+    readout = `Clip ${activePick.rank} · ${formatTime(activePick.startS)} · ${pickWhy(activePick, e.scoredFrom)}`;
   }
 
   // Score: how one piece got its number, the pointed one or else the top one in view.
@@ -366,7 +384,7 @@ export function StreamExample({
   const barStyle = {
     transformBox: "view-box" as const,
     transformOrigin: `0 ${scale.zeroY}px`,
-    transform: shown ? "scaleY(1)" : "scaleY(0)",
+    transform: shown || reduced ? "scaleY(1)" : "scaleY(0)",
     transition: motion,
   };
   const activeStart = active?.kind === "piece" ? active.startS : null;
@@ -389,7 +407,9 @@ export function StreamExample({
         {canZoom && (
           <SegmentedToggle
             label="View"
-            options={SCOPES}
+            options={
+              e.scoredFrom === "most_replayed" ? VIDEO_SCOPES : STREAM_SCOPES
+            }
             value={scope}
             onChange={(v) => {
               setScope(v);
@@ -607,9 +627,9 @@ export function StreamExample({
                     on,
                   )}`}
                   style={{
-                    left: `${xOf(p.peakS, span) / 10}%`,
+                    left: `clamp(${MARKER_ROW_PX / 2}px, ${xOf(p.peakS, span) / 10}%, calc(100% - ${MARKER_ROW_PX / 2}px))`,
                     top: MARKER_TOP_PX + rows[i] * MARKER_ROW_PX,
-                    opacity: shown ? 1 : 0,
+                    opacity: shown || reduced ? 1 : 0,
                     transition: reduced
                       ? "none"
                       : `opacity 250ms ${120 + i * 60}ms`,
@@ -658,7 +678,11 @@ export function StreamExample({
           className="flex flex-col gap-1.5 rounded-card bg-surface-panel p-3"
           data-testid="pick-why"
         >
-          <p className="text-sm text-ink-primary">Ranked by score, not time.</p>
+          <p className="text-sm text-ink-primary">
+            {e.scoredFrom === "no_signals"
+              ? "Listed in stream order (no chat or audio to score)."
+              : "Ranked by score, not time."}
+          </p>
           {skipped.map((k) => (
             <p key={k.index} className="text-sm text-ink-secondary">
               Skipped{" "}
@@ -708,7 +732,7 @@ export function StreamExample({
                       {p.title}
                     </span>
                     <span className="text-2xs text-ink-secondary">
-                      {formatTime(p.startS)} · {pickWhy(p)}
+                      {formatTime(p.startS)} · {pickWhy(p, e.scoredFrom)}
                     </span>
                   </span>
                 </Link>

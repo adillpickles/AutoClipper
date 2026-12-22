@@ -31,7 +31,7 @@ import {
   titleFor,
 } from "@/lib/reason";
 import { gradesFor, type ClipContext, type ScoreMeaning } from "@/lib/score";
-import { watchPage } from "@/lib/api/vod";
+import { isYouTubeVideoId, watchPage } from "@/lib/api/vod";
 import { vodTimestampUrl } from "@/lib/share";
 
 import { ClipIconActions, ClipLabeledActions } from "./clip-actions";
@@ -192,6 +192,7 @@ export const ClipRow = memo(function ClipRow({
       onRender={onRender ? () => onRender(candidate) : undefined}
       // The pop-up's one player starts loading when it opens, so Play starts at once.
       eager={inDialog}
+      youtube={isYouTubeVideoId(vod.video_id)}
       className={
         inDialog
           ? `h-[min(60dvh,36rem)] w-auto lg:rounded-none! ${CARD_HEIGHT}`

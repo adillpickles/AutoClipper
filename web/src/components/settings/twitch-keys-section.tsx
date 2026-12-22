@@ -5,6 +5,7 @@
 
 import { useEffect, useId, useState } from "react";
 
+import { PREFLIGHT_CHANGED_EVENT } from "@/components/shell/use-preflight-setup";
 import { Button } from "@/components/ui/button";
 import { CheckCircleIcon } from "@/components/ui/icons";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -80,9 +81,12 @@ export function TwitchKeysSection() {
           <TwitchKeysGuide />
           <TwitchKeysForm
             onSaved={(report) => {
-              setState(keysSet(report) ? "set" : "missing");
+              const ok = keysSet(report);
+              setState(ok ? "set" : "missing");
               setEditing(false);
-              setJustSaved(true);
+              setJustSaved(ok);
+              // Clear or update the top bar's setup status right away.
+              window.dispatchEvent(new Event(PREFLIGHT_CHANGED_EVENT));
             }}
           />
           {editing && (

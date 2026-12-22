@@ -12,6 +12,11 @@ import type {
 import { CLIP_LENGTHS_S, MIN_RANGE_S } from "@/lib/api/types";
 import { normalizedCaptionOptions } from "@/lib/automatic-outputs";
 import {
+  autoClipCount,
+  clampClipCount,
+  resolveClipCount,
+} from "@/lib/clip-count";
+import {
   CAPTION_STYLE_LABELS,
   LAYOUT_LABELS,
   supportedCaptionStyle,
@@ -33,6 +38,8 @@ export interface SetupDraft {
   clips: boolean;
   highlights: boolean;
   clipLength: ClipLength;
+  /** Chosen clip count (1-20); null is automatic for the analyzed range. */
+  clipCount: number | null;
   layout: SetupLayout;
   captions: boolean;
   captionStyle: CaptionStyle;
@@ -61,6 +68,8 @@ function profileOutputs(
     clips: profile.outputs.clips,
     highlights: profile.outputs.highlights,
     clipLength: profile.clip_length,
+    // Profiles don't store a clip count: every analysis starts at the automatic count.
+    clipCount: null,
     layout: supportedLayout(profile.layout, capabilities),
     // `null` and `true` both mean "on when the server can caption" (§ 9.10).
     captions: capabilities.captionsAvailable && profile.captions !== false,
@@ -181,6 +190,48 @@ export function formatSpan(seconds: number): string {
   return `${s}s`;
 }
 
+/** The length of the analyzed span in seconds (the chosen range, clamped to the VOD). */
+export function analyzedRangeS(draft: SetupDraft, durationS: number): number {
+  if (!Number.isFinite(durationS) || durationS <= 0) return 0;
+  // The whole VOD is sent as an open range and ranked at its exact length, without the
+  // whole-second rounding the range handles use; the Auto preview must match the backend.
+  if (isWholeRange(draft, durationS)) return durationS;
+  const duration = wholeDuration(durationS);
+  const start = Math.min(Math.max(draft.rangeStartS, 0), duration);
+  const end = Math.min(Math.max(draft.rangeEndS, start), duration);
+  return end - start;
+}
+
+/** The automatic clip count the draft's range currently resolves to. */
+export function autoClipCountFor(draft: SetupDraft, durationS: number): number {
+  const analyzedS = analyzedRangeS(draft, durationS);
+  return analyzedS > 0 ? autoClipCount(analyzedS) : autoClipCount(durationS);
+}
+
+/** Set an explicit clip count (clamped to 1-20) or null to return to automatic. */
+export function withClipCount(
+  draft: SetupDraft,
+  clipCount: number | null,
+): SetupDraft {
+  return {
+    ...draft,
+    clipCount: clipCount === null ? null : clampClipCount(clipCount),
+  };
+}
+
+/** Step from the currently resolved count (automatic or chosen) to a chosen one. */
+export function withClipCountStep(
+  draft: SetupDraft,
+  delta: number,
+  durationS: number,
+): SetupDraft {
+  const current = resolveClipCount(
+    draft.clipCount,
+    analyzedRangeS(draft, durationS) || wholeDuration(durationS),
+  );
+  return withClipCount(draft, current + delta);
+}
+
 // --- Request --------------------------------------------------------------------------------
 
 /** The job options of a draft: `JobOptions` with the layout and style this page offers. */
@@ -204,6 +255,8 @@ export function draftOptions(
         ? draft.rangeEndS
         : null,
     clip_length: draft.clipLength,
+    // Omitted when automatic (null is the server's default), so older servers keep working.
+    ...(draft.clipCount !== null ? { clip_count: draft.clipCount } : {}),
     outputs: { clips: draft.clips, highlights: draft.highlights },
     layout: draft.layout,
     caption_style: draft.captionStyle,
@@ -253,21 +306,31 @@ export function withTone(draft: SetupDraft, tone: OutputTone): SetupDraft {
 }
 
 /**
- * The folded Customise section in a few words: the layout, captions and clip length, the parts
- * that apply to what the draft makes ("Split facecam, Classic captions, 20–45s clips").
+ * The folded Customise section in a few words, only the parts that apply to what the draft makes:
+ * the clip count and length, then the look ("10 clips, 20–45s, Split facecam, Classic captions").
  */
-export function customiseSummary(draft: SetupDraft): string {
+export function customiseSummary(
+  draft: SetupDraft,
+  durationS?: number,
+): string {
   const parts: string[] = [];
-  if (draft.clips) parts.push(LAYOUT_LABELS[draft.layout]);
+  if (draft.clips) {
+    const known =
+      durationS !== undefined && Number.isFinite(durationS) && durationS > 0;
+    const count =
+      draft.clipCount ?? (known ? autoClipCountFor(draft, durationS) : null);
+    const [low, high] = CLIP_LENGTHS_S[draft.clipLength];
+    parts.push(
+      count === null ? "Auto clips" : count === 1 ? "1 clip" : `${count} clips`,
+      `${low}–${high}s`,
+      LAYOUT_LABELS[draft.layout],
+    );
+  }
   parts.push(
     draft.captions
       ? `${CAPTION_STYLE_LABELS[draft.captionStyle]} captions`
       : "No captions",
   );
-  if (draft.clips) {
-    const [low, high] = CLIP_LENGTHS_S[draft.clipLength];
-    parts.push(`${low}–${high}s clips`);
-  }
   return parts.join(", ");
 }
 

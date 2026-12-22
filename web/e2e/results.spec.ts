@@ -35,7 +35,9 @@ test("the results page names the VOD once and opens each clip in one centred car
   // Re-analyze is on the page, one click away (with a confirmation).
   await expect(results.reanalyze).toBeVisible();
   await results.reanalyze.click();
-  const confirm = page.getByRole("dialog", { name: /analyze this vod again/i });
+  const confirm = page.getByRole("dialog", {
+    name: /analyze this (vod|video) again/i,
+  });
   await expect(confirm).toBeVisible();
   await confirm.getByRole("button", { name: /^cancel$/i }).click();
   await expect(confirm).toBeHidden();

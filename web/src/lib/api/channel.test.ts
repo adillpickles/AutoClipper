@@ -27,6 +27,8 @@ describe("parseChannel", () => {
     "https://www.twitch.tv/videos/9000000001",
     "twitch.tv/videos",
     "https://www.twitch.tv/directory",
+    "directory",
+    "Settings",
     "https://clips.twitch.tv/SomeClip",
     "https://www.twitch.tv/user_001/clip/SomeClip",
     "https://www.youtube.com/@user_001",

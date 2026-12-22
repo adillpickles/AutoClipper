@@ -42,13 +42,13 @@ import {
 } from "@/lib/automatic-outputs";
 import { sameClipExport, type ClipExport } from "@/lib/clip-export";
 import { posterTime } from "@/lib/clip-poster";
+import { effectiveClipCount } from "@/lib/clip-count";
 import {
   rememberExport,
   rememberedExport,
   rememberedTrim,
 } from "@/lib/job-state";
 import { createPollWaiter } from "@/lib/poll";
-import { TOP_CLIPS } from "@/lib/top-clips";
 
 // Back off on network errors (2, 4, 8 s, capped at 10 s) and give up after about a minute (§ 9.1).
 const FIRST_BACKOFF_MS = 2000;
@@ -119,6 +119,7 @@ export function useClipExports(
   );
   const highlights = jobOptions?.outputs?.highlights ?? false;
   const clipsOff = jobOptions?.outputs?.clips === false;
+  const clipCount = effectiveClipCount(result, jobOptions);
   // Lets Retry and the timeline run the same flow as the automatic requests.
   const renderRef = useRef<
     ((candidate: Candidate, fresh: boolean) => Promise<void>) | null
@@ -404,42 +405,64 @@ export function useClipExports(
         setClips((current) =>
           current[id]?.kind === "idle" ? { ...current, [id]: clip } : current,
         );
-      try {
-        const media = await client.getCandidateMedia(jobId, id);
-        if (cancelled) return;
-        setExportBounds((current) => ({ ...current, [id]: media.export }));
-        if (media.export.status !== "available") {
-          stillIdle({
-            kind: "unavailable",
-            message: media.export.message ?? "This clip can't be exported.",
-          });
-          return;
+      // A clip asked to render is no longer ours to poll; it has its own export loop.
+      const isIdleClip = () => {
+        const clip = clipsRef.current[id];
+        return clip === undefined || clip.kind === "idle";
+      };
+      let failingSince: number | null = null;
+      let backoff = FIRST_BACKOFF_MS;
+      while (!cancelled && isIdleClip()) {
+        try {
+          const media = await client.getCandidateMedia(jobId, id);
+          if (cancelled || !isIdleClip()) return;
+          failingSince = null;
+          backoff = FIRST_BACKOFF_MS;
+          setExportBounds((current) => ({ ...current, [id]: media.export }));
+          if (media.export.status !== "available") {
+            stillIdle({
+              kind: "unavailable",
+              message: media.export.message ?? "This clip can't be exported.",
+            });
+            return;
+          }
+          const { preview } = media;
+          if (
+            preview.status === "available" &&
+            preview.kind === "video_file" &&
+            preview.url &&
+            preview.media_start_s !== null
+          ) {
+            stillIdle({
+              kind: "idle",
+              preview: {
+                url: client.resolveUrl(preview.url),
+                atS:
+                  candidate.start_s -
+                  preview.media_start_s +
+                  posterTime(candidate.end_s - candidate.start_s),
+              },
+            });
+            return;
+          }
+          if (preview.status !== "preparing") return;
+          // The server is still preparing the preview video: ask again in a moment (§ 9.1).
+          await polls.wait(POLL_INTERVAL_MS);
+        } catch (error) {
+          if (cancelled) return;
+          if (error instanceof ApiRequestError) return;
+          // Network trouble: back off like the export polls, then ask again. Give up after
+          // about a minute; the cover keeps the VOD's thumbnail and Render still works.
+          failingSince ??= Date.now();
+          if (Date.now() - failingSince > GIVE_UP_AFTER_MS) return;
+          await polls.wait(backoff, { backoff: true });
+          backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
         }
-        const { preview } = media;
-        if (
-          preview.status === "available" &&
-          preview.kind === "video_file" &&
-          preview.url &&
-          preview.media_start_s !== null
-        ) {
-          stillIdle({
-            kind: "idle",
-            preview: {
-              url: client.resolveUrl(preview.url),
-              atS:
-                candidate.start_s -
-                preview.media_start_s +
-                posterTime(candidate.end_s - candidate.start_s),
-            },
-          });
-        }
-      } catch {
-        // No media now: the cover keeps the VOD's thumbnail, and Render still works.
       }
     }
 
     renderRef.current = render;
-    for (const candidate of result.candidates.slice(0, TOP_CLIPS)) {
+    for (const candidate of result.candidates.slice(0, clipCount)) {
       // A clip of a job without automatic clips that was asked for before still shows.
       if (clipsOff && !rememberedExport(jobId, candidate.candidate_id)) {
         void idle(candidate);
@@ -462,6 +485,7 @@ export function useClipExports(
     captionOptionsKey,
     highlights,
     clipsOff,
+    clipCount,
   ]);
 
   const retry = useCallback((candidate: Candidate) => {
@@ -486,12 +510,12 @@ export function useClipExports(
 
   const ensure = useCallback(
     (candidate: Candidate) => {
-      // The top 10 are requested automatically; only moments beyond them render on demand,
-      // and nothing does for a job that made no clips.
-      if (clipsOff || candidate.rank <= TOP_CLIPS) return;
+      // The job's clips are requested automatically; only moments beyond them render on
+      // demand, and nothing does for a job that made no clips.
+      if (clipsOff || candidate.rank <= clipCount) return;
       request(candidate);
     },
-    [clipsOff, request],
+    [clipsOff, request, clipCount],
   );
 
   return {

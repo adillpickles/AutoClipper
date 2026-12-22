@@ -21,6 +21,8 @@ export type JobResultView =
   /** `job` is the finished job, for its options (the automatic outputs follow them, #268). */
   | { kind: "result"; result: AnalysisResult; job: Job }
   | { kind: "missing"; message: string }
+  /** The job exists, but its saved result file is gone (`result_file_missing`). */
+  | { kind: "result_missing"; message: string }
   | { kind: "error"; message: string }
   | { kind: "offline" };
 
@@ -88,7 +90,11 @@ export function useJobResult(jobId: string, attempt: number) {
       } catch (error) {
         if (cancelled) return;
         if (error instanceof ApiRequestError && error.status === 404) {
-          setView({ kind: "missing", message: error.error.message });
+          if (error.error.code === "result_file_missing") {
+            setView({ kind: "result_missing", message: error.error.message });
+          } else {
+            setView({ kind: "missing", message: error.error.message });
+          }
           return;
         }
         if (error instanceof ApiRequestError) {

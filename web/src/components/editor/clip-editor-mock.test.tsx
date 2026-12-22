@@ -4,12 +4,19 @@
 // layout, the crop boxes the user moved and the caption style, and the mock accepts and echoes
 // them. An untouched clip sends no boxes, so it reuses the clip's automatic export.
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ClipEditor } from "@/components/editor/clip-editor";
 import type { ApiClient } from "@/lib/api/client";
+import { rememberedTrim } from "@/lib/job-state";
 import {
   createMockClient,
   MOCK_FACE,
@@ -26,10 +33,12 @@ import { facecamPaneAspect, paneVideoPlacement, toRatio } from "@/lib/crop";
 const state = vi.hoisted(() => ({
   client: null as ApiClient | null,
   params: { jobId: "", candidateId: "" },
+  search: "",
 }));
 
 vi.mock("next/navigation", () => ({
   useParams: () => state.params,
+  useSearchParams: () => new URLSearchParams(state.search),
 }));
 
 vi.mock("next/link", () => ({
@@ -62,9 +71,11 @@ let now = Date.UTC(2026, 10, 29, 12, 0, 0);
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
   resetMockStore();
   now = Date.UTC(2026, 10, 29, 12, 0, 0);
   state.client = createMockClient(() => now);
+  state.search = "";
 });
 
 afterEach(() => {
@@ -322,5 +333,60 @@ it("exports an untouched clip of a job with caption colours as its automatic ren
   };
   expect(reply.created).toBe(false);
   expect(reply.export.export_id).toBe(automatic.export_id);
-  expect(reply.export.caption_options).toEqual(captionOptions);
+  expect(reply.export.caption_options).toEqual({
+    ...captionOptions,
+    placement_y: null,
+  });
+});
+
+it("opens from highlights with Back to highlights and the picked clips switcher, saving trims", async () => {
+  const client = state.client!;
+  const { job } = await client.createJob({ vod: "9000000001" });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const first = result.candidates[0];
+  const second = result.candidates[1];
+  state.params = { jobId: job.job_id, candidateId: first.candidate_id };
+  state.search = `from=highlights&clips=${second.candidate_id},${first.candidate_id},${second.candidate_id}`;
+
+  render(<ClipEditor />);
+  await screen.findByLabelText(`Preview of clip ${first.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  expect(
+    screen
+      .getByRole("link", { name: "Back to highlights" })
+      .getAttribute("href"),
+  ).toBe(`/jobs/${job.job_id}/results?highlights=1`);
+
+  const nav = screen.getByRole("navigation", { name: "Picked clips" });
+  expect(within(nav).getByText("Picked clips")).toBeTruthy();
+  const links = within(nav).getAllByRole("link");
+  // The picked list is kept in order, duplicate entries and positions included.
+  expect(links).toHaveLength(3);
+  expect(links[0].getAttribute("aria-label")).toContain(
+    `Edit picked clip #${second.rank}:`,
+  );
+  const href = new URL(links[0].getAttribute("href") ?? "", "http://localhost");
+  expect(href.pathname).toBe(
+    `/jobs/${job.job_id}/results/${second.candidate_id}`,
+  );
+  expect(href.searchParams.get("from")).toBe("highlights");
+  expect(href.searchParams.get("clips")).toBe(
+    `${second.candidate_id},${first.candidate_id},${second.candidate_id}`,
+  );
+  expect(links[1].getAttribute("aria-current")).toBe("page");
+  expect(links[2].getAttribute("aria-label")).toContain(
+    `Edit picked clip #${second.rank}:`,
+  );
+
+  await waitForTrimLimits();
+  const end = screen.getByRole("slider", { name: "Clip end" });
+  const before = Number(end.getAttribute("aria-valuenow"));
+  fireEvent.keyDown(end, { key: "ArrowRight", shiftKey: true });
+  expect(rememberedTrim(job.job_id, first.candidate_id)).not.toBeNull();
+  expect(rememberedTrim(job.job_id, first.candidate_id)?.end_s).toBeGreaterThan(
+    before,
+  );
 });

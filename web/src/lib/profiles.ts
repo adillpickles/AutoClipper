@@ -96,7 +96,9 @@ export async function loadProfiles(): Promise<ProfileSettings> {
   await profileSavesSettled();
   try {
     const settings = await getApiClient().getProfiles();
-    return settings.profiles.length > 0 ? settings : DEFAULT_PROFILE_SETTINGS;
+    return Array.isArray(settings?.profiles) && settings.profiles.length > 0
+      ? settings
+      : DEFAULT_PROFILE_SETTINGS;
   } catch {
     return DEFAULT_PROFILE_SETTINGS;
   }

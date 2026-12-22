@@ -1,9 +1,11 @@
 "use client";
 
-// Settings' groups as a column beside them (a row above them on phones). A link jumps to its
-// group, and the group in view is marked, so Help is one tap away however long the page is.
+// Settings' sections as a navigation column beside them (a labelled strip above them on phones).
+// The column has its own caption and hairline, so it reads as the page's menu rather than as part
+// of the Profiles list. A link jumps to its section, and the section in view is marked with the
+// accent, so Help is one tap away however long the page is.
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
@@ -28,8 +30,18 @@ export function groupInView(tops: readonly number[], atEnd: boolean): number {
   return current;
 }
 
+/** A section link: the current one gets the nav accent and a bar on its left edge. */
+function linkClass(on: boolean): string {
+  return `relative flex min-h-9 items-center rounded-control px-3 text-sm whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none ${
+    on
+      ? "bg-accent-soft font-medium text-ink-primary before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-pill before:bg-accent"
+      : "text-ink-secondary hover:bg-surface-control hover:text-ink-primary"
+  } ${FOCUS_RING}`;
+}
+
 export function SettingsNav({ groups }: { groups: readonly SettingsGroup[] }) {
   const reduced = usePrefersReducedMotion();
+  const headingId = useId();
   const [active, setActive] = useState(groups[0]?.id ?? "");
 
   useEffect(() => {
@@ -58,17 +70,20 @@ export function SettingsNav({ groups }: { groups: readonly SettingsGroup[] }) {
 
   return (
     <nav
-      aria-label="Settings groups"
-      className="-mx-1 overflow-x-auto px-1 md:sticky md:top-16 md:mx-0 md:overflow-visible md:px-0"
+      aria-labelledby={headingId}
+      className="flex min-w-0 flex-col gap-2 border-b border-border-subtle pb-3 md:sticky md:top-16 md:border-r md:border-b-0 md:pr-4 md:pb-0"
     >
-      <ul className="flex gap-1 md:flex-col">
+      <p id={headingId} className="px-3 text-2xs font-medium text-ink-tertiary">
+        On this page
+      </p>
+      <ul className="-mx-1 flex gap-1 overflow-x-auto px-1 md:mx-0 md:flex-col md:overflow-visible md:px-0">
         {groups.map((g) => {
           const on = g.id === active;
           return (
             <li key={g.id} className="shrink-0">
               <a
                 href={`#${g.id}`}
-                aria-current={on ? "true" : undefined}
+                aria-current={on ? "location" : undefined}
                 onClick={(event) => {
                   const target = document.getElementById(g.id);
                   if (!target) return;
@@ -81,11 +96,7 @@ export function SettingsNav({ groups }: { groups: readonly SettingsGroup[] }) {
                   });
                   target.focus({ preventScroll: true });
                 }}
-                className={`flex min-h-9 items-center rounded-full px-3.5 text-sm whitespace-nowrap transition-colors ${
-                  on
-                    ? "bg-surface-control font-medium text-ink-primary"
-                    : "text-ink-secondary hover:bg-surface-control hover:text-ink-primary"
-                } ${FOCUS_RING}`}
+                className={linkClass(on)}
               >
                 {g.label}
               </a>

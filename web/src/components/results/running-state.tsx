@@ -39,9 +39,10 @@ type Summary = HeroSummary;
 export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
   const animated = !usePrefersReducedMotion();
   const queued = job.state === "queued";
+  const youtube = isYouTubeJob(job);
   const at = locate(job.progress, {
     ownVideo: hasOwnVideo(job),
-    youtube: isYouTubeJob(job),
+    youtube,
   });
   // One reading per poll: each poll hands over a new job object.
   const etaS = useSteadyEstimate(
@@ -67,9 +68,10 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
         fraction={stepFraction(job.progress)}
         warnings={job.warnings}
         about={{
-          ...(isYouTubeJob(job) ? YOUTUBE_ABOUT : {}),
-          render: renderAbout(job.options),
+          ...(youtube ? YOUTUBE_ABOUT : {}),
+          render: renderAbout(job.options, summary?.duration_s),
         }}
+        youtube={youtube}
         animated={animated}
       />
       {queued ? (
@@ -146,9 +148,10 @@ export function FailedState({
   const animated = !usePrefersReducedMotion();
   const headingId = useId();
   const retryFirst = retryMayHelp(job);
+  const youtube = isYouTubeJob(job);
   const at = locate(job.progress, {
     ownVideo: hasOwnVideo(job),
-    youtube: isYouTubeJob(job),
+    youtube,
   });
   const tryAgain = (
     <Button
@@ -161,7 +164,7 @@ export function FailedState({
   );
   const another = (
     <ButtonLink href="/" variant={retryFirst ? "ghost" : "primary"}>
-      Analyze another VOD
+      {youtube ? "Analyze another video" : "Analyze another VOD"}
     </ButtonLink>
   );
   return (
@@ -172,9 +175,10 @@ export function FailedState({
         fraction={null}
         warnings={job.warnings}
         about={{
-          ...(isYouTubeJob(job) ? YOUTUBE_ABOUT : {}),
-          render: renderAbout(job.options),
+          ...(youtube ? YOUTUBE_ABOUT : {}),
+          render: renderAbout(job.options, summary?.duration_s),
         }}
+        youtube={youtube}
         animated={animated}
       />
       {/* What went wrong and what to do: the server's message, then the action that can help
@@ -192,7 +196,9 @@ export function FailedState({
             </h2>
             <p className="text-sm text-pretty break-words text-ink-secondary">
               {job.error?.message ??
-                "Something went wrong while analyzing this VOD."}
+                (youtube
+                  ? "Something went wrong while analyzing this video."
+                  : "Something went wrong while analyzing this VOD.")}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

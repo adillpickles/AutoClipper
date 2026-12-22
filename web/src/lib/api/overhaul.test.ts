@@ -182,6 +182,7 @@ describe("mock job options, queue positions and estimates", () => {
       range_start_s: null,
       range_end_s: 300,
       clip_length: "medium",
+      clip_count: null,
       outputs: { clips: true, highlights: true },
       layout: "screenshare",
       caption_style: "karaoke",
@@ -191,6 +192,31 @@ describe("mock job options, queue positions and estimates", () => {
     expect(
       listed.items.find((i) => i.job_id === custom.job.job_id)?.options,
     ).toEqual(custom.job.options);
+  });
+
+  it("reuses a job for another clip count and keeps the latest choice; validates it", async () => {
+    const now = T0;
+    const client = createMockClient(() => now);
+    const first = await client.createJob({ vod: "9000000001", clip_count: 2 });
+    expect(first.job.options?.clip_count).toBe(2);
+    const same = await client.createJob({ vod: "9000000001", clip_count: 5 });
+    expect(same.created).toBe(false);
+    expect(same.job.job_id).toBe(first.job.job_id);
+    expect(same.job.options?.clip_count).toBe(5);
+    const auto = await client.createJob({ vod: "9000000001" });
+    expect(auto.created).toBe(false);
+    expect(auto.job.options?.clip_count).toBeNull();
+    for (const bad of [0, 21, 2.5, "3"]) {
+      await expect(
+        client.createJob({
+          vod: "9000000001",
+          clip_count: bad as number,
+        }),
+      ).rejects.toMatchObject({
+        status: 422,
+        error: { code: "invalid_request", details: { fields: ["clip_count"] } },
+      });
+    }
   });
 
   it("rejects short or backwards ranges and unknown option values", async () => {

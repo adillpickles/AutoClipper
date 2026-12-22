@@ -392,8 +392,8 @@ export function DeleteJobDialog({
         <p id={descriptionId} className="text-pretty">
           {removesText(single !== null, wholeRows)}
           {renderFiles > 0 &&
-            " The rendered videos stay in your output folder unless you tick the box."}{" "}
-          Downloaded chat and audio are kept, and the VOD on Twitch isn&apos;t
+            " The finished clips and highlights are kept unless you tick the box."}{" "}
+          Downloaded chat and audio are kept, and the original video isn&apos;t
           touched
           {fileName ? `, nor your video file ${fileName}.` : "."}
         </p>
@@ -516,7 +516,7 @@ export function ReanalyzeDialog({
     <Dialog labelledBy={titleId} describedBy={descriptionId} onClose={close}>
       <DialogHeader
         titleId={titleId}
-        title="Analyze this VOD again?"
+        title="Analyze this video again?"
         description={jobDisplayTitle(job)}
         onClose={close}
       />

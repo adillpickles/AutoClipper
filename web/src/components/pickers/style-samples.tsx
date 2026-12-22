@@ -168,6 +168,41 @@ export const PLACEMENT_SHARE = {
   top: 300 / 1920,
 } as const;
 
+/**
+ * Each style's caption block at the renderer's 1920 px reference height: the text's height
+ * (one row of the sample line; `boxed`'s box) and how far its outline, shadow and blur reach
+ * past it (overview § 4.6).
+ */
+const CAPTION_BLOCK: Readonly<
+  Record<CaptionStyle, { height: number; border: number }>
+> = {
+  classic: { height: 84, border: 7 + 2 },
+  bold: { height: 100, border: 10 + 3 },
+  karaoke: { height: 88, border: 6 + 2 },
+  boxed: { height: 104, border: 0 },
+  minimal: { height: 64, border: 3 + 2 + 3 },
+};
+const REFERENCE_HEIGHT = 1920;
+
+/** The shares a `placement_y` can sit at with its caption block inside the frame. */
+export function placementYBounds(style: CaptionStyle): {
+  min: number;
+  max: number;
+} {
+  const { height, border } = CAPTION_BLOCK[style];
+  const edge = (height / 2 + border) / REFERENCE_HEIGHT;
+  return { min: edge, max: 1 - edge };
+}
+
+/** `placement_y` clamped as the renderer clamps the block (`_position_y_anchor`). */
+export function clampedPlacementY(
+  style: CaptionStyle,
+  placementY: number,
+): number {
+  const { min, max } = placementYBounds(style);
+  return Math.min(max, Math.max(min, placementY));
+}
+
 /** Where the sample's box goes in its frame: its top, middle or bottom edge, in percent. */
 export type SamplePosition =
   | { edge: "top"; percent: number }
@@ -176,24 +211,37 @@ export type SamplePosition =
 
 /**
  * Where the renderer puts a caption in a frame. A `placement` puts every style in the same place
- * (top or middle, § 6.6a). Without one each style keeps its own height: centred on
+ * (top or middle, § 6.6a), and `placementY` (a share of the frame height from the top, 0–1)
+ * centres the block there; without either each style keeps its own height: centred on
  * `centerY` (a percentage from the top), and `minimal` with its bottom `minimalBottom` percent
  * up, or on `centerY` too when that's null (Screen share's seam).
  */
 export function captionSamplePosition({
   style,
   placement,
+  placementY = null,
   centerY,
   minimalBottom,
 }: {
   style: CaptionStyle;
   placement: CaptionPlacement | null | undefined;
+  /** The dragged vertical centre, as a share of the frame height from the top (0–1). */
+  placementY?: number | null;
   centerY: number;
   minimalBottom: number | null;
 }): SamplePosition {
   if (placement === "top")
     return { edge: "top", percent: PLACEMENT_SHARE.top * 100 };
   if (placement === "center") return { edge: "center", percent: 50 };
+  if (
+    placementY !== null &&
+    placementY !== undefined &&
+    Number.isFinite(placementY)
+  )
+    return {
+      edge: "center",
+      percent: Math.round(clampedPlacementY(style, placementY) * 100),
+    };
   if (style === "minimal" && minimalBottom !== null)
     return { edge: "bottom", percent: minimalBottom };
   return { edge: "center", percent: centerY };
@@ -224,6 +272,7 @@ export function CaptionSample({
   const position = captionSamplePosition({
     style,
     placement: options?.placement,
+    placementY: options?.placement_y ?? null,
     centerY,
     minimalBottom,
   });

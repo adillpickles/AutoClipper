@@ -27,13 +27,17 @@ import type {
   Health,
   Profile,
   ProfileSettings,
+  StorageUsage,
 } from "@/lib/api/types";
+import { ONBOARDING_OPEN_EVENT } from "@/lib/onboarding";
 import { BUILTIN_PROFILES } from "@/lib/profiles";
 import { SAMPLE_TOUR_EVENT } from "@/lib/sample-mode";
 
 const state = vi.hoisted(() => ({
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  getStorage: vi.fn(),
+  cleanupStorage: vi.fn(),
   getProfiles: vi.fn(),
   updateProfiles: vi.fn(),
   getHealth: vi.fn(),
@@ -56,6 +60,8 @@ vi.mock("@/lib/api/client", async () => {
     getApiClient: () => ({
       getSettings: state.getSettings,
       updateSettings: state.updateSettings,
+      getStorage: state.getStorage,
+      cleanupStorage: state.cleanupStorage,
       getProfiles: state.getProfiles,
       updateProfiles: state.updateProfiles,
       getHealth: state.getHealth,
@@ -83,6 +89,22 @@ const HEALTH: Health = {
 
 function settings(overrides: Partial<AppSettings> = {}): AppSettings {
   return { output_folder: null, last_copy: null, ...overrides };
+}
+
+function storageUsage(overrides: Partial<StorageUsage> = {}): StorageUsage {
+  return {
+    groups: [
+      { id: "source_media", bytes: 1024, deletable: true },
+      { id: "renders", bytes: 0, deletable: true },
+      { id: "working", bytes: 0, deletable: true },
+      { id: "kept", bytes: 0, deletable: false },
+      { id: "output_folder", bytes: 0, deletable: false },
+    ],
+    vods: [],
+    free_bytes: 1024 * 1024,
+    busy: false,
+    ...overrides,
+  };
 }
 
 function aiHelper(overrides: Partial<AiHelperSettings> = {}): AiHelperSettings {
@@ -157,6 +179,7 @@ function openMenu(name: string) {
 beforeEach(() => {
   state.mock = false;
   state.getSettings.mockResolvedValue(settings());
+  state.getStorage.mockResolvedValue(storageUsage());
   state.getProfiles.mockResolvedValue(profiles());
   state.getHealth.mockResolvedValue(HEALTH);
   state.getAiHelper.mockResolvedValue(aiHelper());
@@ -166,10 +189,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.history.replaceState(null, "", window.location.pathname); // a followed link's #section
   cleanup();
   vi.clearAllMocks();
   state.getSettings.mockReset();
   state.updateSettings.mockReset();
+  state.getStorage.mockReset();
+  state.cleanupStorage.mockReset();
   state.getProfiles.mockReset();
   state.updateProfiles.mockReset();
   state.getHealth.mockReset();
@@ -235,11 +261,14 @@ describe("SettingsView: loading", () => {
     await profileList();
     // The Twitch keys group (#355) loads its own state; let it settle first.
     await screen.findByTestId("twitch-keys-form");
-    const nav = screen.getByRole("navigation", { name: "Settings groups" });
-    const links = within(nav).getAllByRole("link");
+    const nav = screen.getByRole("navigation", { name: "On this page" });
+    const list = within(nav).getByRole("list");
+    expect(within(list).getAllByRole("listitem")).toHaveLength(6);
+    const links = within(list).getAllByRole("link");
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
       ["Profiles", "#profiles"],
       ["Output folder", "#output-folder"],
+      ["Storage", "#storage"],
       ["Twitch keys", "#twitch-keys"],
       ["AI helper", "#ai-helper"],
       ["Help", "#help"],
@@ -250,15 +279,80 @@ describe("SettingsView: loading", () => {
         document.getElementById(link.getAttribute("href")!.slice(1)),
       ).not.toBeNull();
     }
-    expect(links[0].getAttribute("aria-current")).toBe("true");
+    expect(links[0].getAttribute("aria-current")).toBe("location");
 
     const help = links.length - 1;
     fireEvent.click(links[help]);
     expect(scrolled).toHaveBeenCalledTimes(1);
     expect(scrolled.mock.contexts[0]).toBe(document.getElementById("help"));
-    expect(links[help].getAttribute("aria-current")).toBe("true");
+    expect(scrolled.mock.calls[0][0]).toMatchObject({
+      behavior: "smooth",
+      block: "start",
+    });
+    expect(links[help].getAttribute("aria-current")).toBe("location");
     expect(links[0].getAttribute("aria-current")).toBeNull();
     expect(document.activeElement).toBe(document.getElementById("help"));
+  });
+
+  it("labels its navigation menu and marks the current section with the nav accent", async () => {
+    // Hold the scroll spy's first frame so the starting section stays marked (jsdom has no
+    // layout, so every section's top would read 0).
+    const frame = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation(() => 0);
+    onTestFinished(() => frame.mockRestore());
+    render(<SettingsView />);
+    await profileList();
+    await screen.findByTestId("twitch-keys-form");
+
+    const nav = screen.getByRole("navigation", { name: "On this page" });
+    // The visible caption names the landmark.
+    const caption = within(nav).getByText("On this page");
+    expect(nav.getAttribute("aria-labelledby")).toBe(caption.id);
+    const links = within(nav).getAllByRole("link");
+    // The current section is tinted violet with a bar on its left edge; the others are quiet.
+    expect(links[0].getAttribute("aria-current")).toBe("location");
+    expect(links[0].className).toContain("bg-accent-soft");
+    expect(links[0].className).toContain("before:bg-accent");
+    expect(links[1].className).not.toContain("bg-accent-soft");
+    expect(links[1].className).toContain("text-ink-secondary");
+  });
+
+  it("jumps to a section at once under reduced motion", async () => {
+    const scrolled = vi.fn();
+    const originalScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrolled;
+    onTestFinished(() => {
+      Element.prototype.scrollIntoView = originalScroll;
+    });
+    const frame = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation(() => 0);
+    onTestFinished(() => frame.mockRestore());
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("reduce"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    onTestFinished(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    render(<SettingsView />);
+    await profileList();
+    await screen.findByTestId("twitch-keys-form");
+    const nav = screen.getByRole("navigation", { name: "On this page" });
+    const links = within(nav).getAllByRole("link");
+    const help = links.length - 1;
+    fireEvent.click(links[help]);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.calls[0][0]).toMatchObject({
+      behavior: "auto",
+      block: "start",
+    });
+    expect(links[help].getAttribute("aria-current")).toBe("location");
   });
 
   it("marks the group in view", () => {
@@ -300,12 +394,12 @@ describe("SettingsView: loading", () => {
       await screen.findByRole("textbox", { name: "Output folder" }),
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Profiles" })).toBeNull();
-    const nav = screen.getByRole("navigation", { name: "Settings groups" });
+    const nav = screen.getByRole("navigation", { name: "On this page" });
     expect(
       within(nav)
         .getAllByRole("link")
         .map((l) => l.textContent),
-    ).toEqual(["Output folder", "Twitch keys", "Help"]);
+    ).toEqual(["Output folder", "Storage", "Twitch keys", "Help"]);
   });
 });
 
@@ -1094,5 +1188,134 @@ describe("SettingsView: AI helper", () => {
     render(<SettingsView />);
     await profileList();
     expect(screen.queryByRole("region", { name: "AI helper" })).toBeNull();
+  });
+});
+
+describe("SettingsView: Twitch keys and welcome screen", () => {
+  it("scrolls to and focuses #twitch-keys once the page finishes loading", async () => {
+    const scrolled = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrolled;
+    window.history.pushState({}, "", "/settings#twitch-keys");
+    onTestFinished(() => {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+      window.history.pushState({}, "", "/");
+    });
+
+    render(<SettingsView />);
+    await screen.findByRole("region", { name: "Twitch keys" });
+
+    const section = document.getElementById("twitch-keys");
+    expect(section).not.toBeNull();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.contexts[0]).toBe(section);
+    expect(document.activeElement).toBe(section);
+  });
+
+  it("hides Twitch keys in browser mock mode and sample mode", async () => {
+    state.mock = true;
+    state.sample = false;
+    const mockView = render(<SettingsView />);
+    await profileList();
+    expect(screen.queryByRole("region", { name: "Twitch keys" })).toBeNull();
+    mockView.unmount();
+
+    state.sample = true;
+    onTestFinished(() => {
+      state.sample = false;
+    });
+    render(<SettingsView />);
+    await profileList();
+    expect(screen.queryByRole("region", { name: "Twitch keys" })).toBeNull();
+  });
+
+  it("shows the welcome screen button only on a real pipeline server and opens it", async () => {
+    const opened = vi.fn();
+    window.addEventListener(ONBOARDING_OPEN_EVENT, opened);
+    // lib/onboarding reads the API mode directly, so give it a real-server config too.
+    window.__AUTOCLIPPER_RUNTIME_CONFIG__ = {
+      apiOrigin: "http://127.0.0.1:8000",
+      apiMode: "http",
+    };
+    onTestFinished(() => {
+      window.removeEventListener(ONBOARDING_OPEN_EVENT, opened);
+      delete window.__AUTOCLIPPER_RUNTIME_CONFIG__;
+    });
+
+    const mockServer = render(<SettingsView />);
+    await profileList();
+    expect(
+      screen.queryByRole("button", { name: /show the welcome screen again/i }),
+    ).toBeNull();
+    mockServer.unmount();
+
+    state.getHealth.mockResolvedValue({ ...HEALTH, job_runner: "pipeline" });
+    render(<SettingsView />);
+    await profileList();
+    fireEvent.click(
+      screen.getByRole("button", { name: /show the welcome screen again/i }),
+    );
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SettingsView: storage", () => {
+  it("shows the Storage group with its sizes and free space", async () => {
+    state.getStorage.mockResolvedValue(storageUsage());
+    render(<SettingsView />);
+
+    const section = await screen.findByTestId("storage-section");
+    expect(
+      within(section).getByRole("heading", { name: "Storage" }),
+    ).toBeTruthy();
+    expect(
+      within(section).getByText("Downloaded videos and audio"),
+    ).toBeTruthy();
+    expect(within(section).getByText("1 KB")).toBeTruthy();
+    expect(within(section).getByText(/Free space on this drive:/)).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "On this page" });
+    expect(
+      within(nav).getByRole("link", { name: "Storage" }).getAttribute("href"),
+    ).toBe("#storage");
+  });
+
+  it("is left out on a server without /storage", async () => {
+    state.getStorage.mockRejectedValue(
+      new ApiRequestError(404, {
+        code: "not_found",
+        message: "There's nothing at this address.",
+        details: null,
+      }),
+    );
+    render(<SettingsView />);
+    await profileList();
+
+    expect(screen.queryByTestId("storage-section")).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "On this page" });
+    expect(within(nav).queryByRole("link", { name: "Storage" })).toBeNull();
+  });
+
+  it("shows a backend note in browser mock mode", async () => {
+    state.mock = true;
+    render(<SettingsView />);
+
+    const section = await screen.findByTestId("storage-section");
+    expect(
+      within(section).getByText(
+        "Connect to the local backend to see and free up disk space.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(section).queryByRole("button", { name: /Delete|Clear/ }),
+    ).toBeNull();
+  });
+
+  it("is omitted and not fetched in sample mode", async () => {
+    state.sample = true;
+    render(<SettingsView />);
+    await profileList();
+
+    expect(screen.queryByTestId("storage-section")).toBeNull();
+    expect(state.getStorage).not.toHaveBeenCalled();
   });
 });

@@ -55,7 +55,13 @@ export function pieceMath(
   index: number,
   durationS: number,
 ): PieceMath | null {
-  if (!trace || index < 0 || index >= trace.scores.length) return null;
+  if (
+    !trace ||
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= trace.scores.length
+  )
+    return null;
   const startS = trace.start_s + index * trace.stride_s;
   const endS = Math.min(startS + trace.window_s, durationS);
   const final = trace.scores[index];
@@ -99,7 +105,9 @@ export function hasSignals(math: PieceMath | null): math is PieceMath {
 
 /** A 0–1 full-scale RMS level in dBFS, or `null` for silence. */
 export function dbOf(rms: number | null): number | null {
-  return rms !== null && rms > 0 ? 20 * Math.log10(rms) : null;
+  return rms !== null && Number.isFinite(rms) && rms > 0
+    ? 20 * Math.log10(rms)
+    : null;
 }
 
 /**
@@ -163,15 +171,15 @@ export function roundedSum(
     diff -= step;
   }
   const show = (n: number) =>
-    // A negative zero ("-0.00") shows as "0.00"; "-0.40" keeps its sign.
-    (n / unit).toFixed(decimals).replace(/^-(0\.0*)$/, "$1");
+    // A negative zero ("-0.00", "-0") shows as "0.00"/"0"; "-0.40" keeps its sign.
+    (n / unit).toFixed(decimals).replace(/^-(0(?:\.0*)?)$/, "$1");
   return { parts: rounded.map(show), total: show(shownTotal) };
 }
 
 /** A number with `decimals` places, without a stray "-0". */
 export function fixed(n: number, decimals = 2): string {
   const text = n.toFixed(decimals);
-  return /^-0\.0*$/.test(text) ? text.slice(1) : text;
+  return /^-(0(?:\.0*)?)$/.test(text) ? text.slice(1) : text;
 }
 
 /** How far from usual (in usual spreads) a reading must be to count as above or below it. */

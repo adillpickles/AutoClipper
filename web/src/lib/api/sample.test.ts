@@ -424,6 +424,8 @@ describe("the sample client", () => {
       () => client.createHighlights({ job_id: "job_a" }),
       () => client.getArchiveStatus("job_a", "clips"),
       () => client.updateSettings({ output_folder: "C:/clips" }),
+      () => client.getStorage(),
+      () => client.cleanupStorage({ target: "working" }),
     ].map((call, i) => [
       call,
       [
@@ -433,6 +435,8 @@ describe("the sample client", () => {
         "channels",
         "highlights",
         "download-all",
+        "settings",
+        "settings",
         "settings",
       ][i],
     ]);

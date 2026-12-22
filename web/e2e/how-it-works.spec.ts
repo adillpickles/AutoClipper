@@ -15,7 +15,7 @@ test("explains a finished analysis at 375 px", async ({ page }) => {
   // jumps to Help.
   await page.goto("/settings");
   await page
-    .getByRole("navigation", { name: "Settings groups" })
+    .getByRole("navigation", { name: "On this page" })
     .getByRole("link", { name: "Help", exact: true })
     .click();
   const howItWorks = page

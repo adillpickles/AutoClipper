@@ -16,6 +16,12 @@ import {
   automaticLook,
 } from "@/lib/automatic-outputs";
 
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => router,
+}));
+
 const state = vi.hoisted(() => ({ client: null as ApiClient | null }));
 
 vi.mock("@/lib/api/client", async (importOriginal) => ({

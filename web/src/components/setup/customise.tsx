@@ -28,9 +28,13 @@ import {
   type ServerCapabilities,
 } from "@/lib/profiles";
 
+import { ClipCountControl } from "./clip-count-control";
 import {
+  autoClipCountFor,
   customiseSummary,
   draftTone,
+  withClipCount,
+  withClipCountStep,
   withTone,
   type SetupDraft,
 } from "./setup-options";
@@ -67,10 +71,12 @@ function Row({
  */
 export function Customise({
   draft,
+  durationS,
   capabilities,
   onChange,
 }: {
   draft: SetupDraft;
+  durationS: number;
   capabilities: ServerCapabilities;
   onChange: (next: SetupDraft) => void;
 }) {
@@ -120,7 +126,7 @@ export function Customise({
           // Two lines on a phone, so the length at its end isn't cut off.
           className="min-w-0 flex-1 truncate text-sm text-ink-tertiary max-sm:line-clamp-2 max-sm:whitespace-normal"
         >
-          {customiseSummary(draft)}
+          {customiseSummary(draft, durationS)}
         </span>
         <ChevronDownIcon
           className={`size-4 text-ink-secondary transition-transform duration-200 ease-out ${
@@ -177,6 +183,25 @@ export function Customise({
                   className="w-max"
                 />
               </div>
+            </Row>
+            <Row
+              label="Number of clips"
+              info={
+                <InfoTip label="About the number of clips">
+                  Auto gives longer videos more clips, from 5 to 20.
+                </InfoTip>
+              }
+            >
+              <ClipCountControl
+                value={draft.clipCount}
+                autoValue={autoClipCountFor(draft, durationS)}
+                onSelect={(clipCount) =>
+                  onChange(withClipCount(draft, clipCount))
+                }
+                onStep={(delta) =>
+                  onChange(withClipCountStep(draft, delta, durationS))
+                }
+              />
             </Row>
             <Row label="Layout">
               <LayoutThumbPicker

@@ -19,13 +19,17 @@ export function renderPercent(
   progress: Progress | null | undefined,
 ): number | null {
   if (!progress) return null;
-  const fraction = progress.overall_fraction;
-  if (typeof fraction === "number" && Number.isFinite(fraction)) {
-    return Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+  const overall = progress.overall_fraction;
+  if (typeof overall === "number" && Number.isFinite(overall)) {
+    return Math.round(Math.min(1, Math.max(0, overall)) * 100);
   }
   if (!(progress.stage_count > 0) || !(progress.stage_index > 0)) return null;
-  const done =
-    Math.max(0, progress.stage_index - 1) + (progress.stage_fraction ?? 0);
+  const fraction =
+    typeof progress.stage_fraction === "number" &&
+    Number.isFinite(progress.stage_fraction)
+      ? Math.min(1, Math.max(0, progress.stage_fraction))
+      : 0;
+  const done = Math.max(0, progress.stage_index - 1) + fraction;
   return Math.round(Math.min(1, done / progress.stage_count) * 100);
 }
 
