@@ -298,6 +298,8 @@ _RENDER_STOP: Final = (-1, -1, None)
 """Put on the render queue by `close()`, once per worker; sorts before any work."""
 # How long `close()` waits, in all, for the workers to finish the work in hand.
 _CLOSE_TIMEOUT_S: Final = 5.0
+# Between two saved results read in the background after a start, so requests come first.
+_READ_AHEAD_PAUSE_S: Final = 0.01
 
 
 def default_render_workers(cpu_count: int | None = None) -> int:
@@ -1147,6 +1149,8 @@ class MockService:
     _active_fetches: int = field(default=0, init=False)
     _active_copies: int = field(default=0, init=False)
     _threads: list[threading.Thread] = field(default_factory=list, init=False)
+    # Set first by close(): the background read of saved results stops at the next file.
+    _closing: threading.Event = field(default_factory=threading.Event, init=False)
 
     def __post_init__(self) -> None:
         if not 1 <= self.render_workers <= MAX_RENDER_WORKERS:
@@ -1212,6 +1216,7 @@ class MockService:
             ("fetch", self._run_fetches),
             # Copies get their own worker so a long copy never holds up the next render.
             ("copy", self._run_copies),
+            ("read-ahead", self._read_results_ahead),
         )
         for name, target in workers:
             thread = threading.Thread(target=target, name=f"autoclipper-{name}", daemon=True)
@@ -1357,10 +1362,8 @@ class MockService:
                 record.error = _JOB_INTERRUPTED
                 record.times.updated_at = record.times.finished_at = now
                 self._store.upsert_job(record.to_stored())
-            elif record.state == "done" and record.result_path is not None:
-                loaded = read_result_json(record.result_path)
-                if loaded is not None:
-                    self._attach_result_locked(record, loaded)
+            # A done job's result file is read when it's first needed (`_result_available`) or by
+            # `_read_results_ahead`: reading a big library's here would hold up the start.
             self._jobs[record.job_id] = record
             if record.upload_id is not None:
                 self._resolve_upload_path(record.upload_id)  # warm the cache before workers start
@@ -1427,6 +1430,36 @@ class MockService:
 
         self._next_seq = max_seq
 
+    def _read_results_ahead(self) -> None:
+        """Read the saved results nothing has needed yet, newest first, in the background.
+
+        Each file is read without the service lock, so requests never wait for this. A result
+        that was loaded, replaced or deleted meanwhile is left alone.
+        """
+        with self._lock:
+            done = [rec for rec in self._jobs.values() if rec.state == "done"]
+        for record in sorted(done, key=_job_sort_key, reverse=True):
+            if self._closing.wait(_READ_AHEAD_PAUSE_S):  # requests go first
+                return
+            path = record.result_path
+            if path is None or record.result is not None:
+                continue
+            loaded = read_result_json(path)
+            if loaded is None:
+                continue
+            with self._lock:
+                if (
+                    not self._closing.is_set()
+                    and self._jobs.get(record.job_id) is record
+                    and record.result is None
+                    and record.result_path == path
+                    and path.is_file()
+                ):
+                    try:
+                        self._attach_result_locked(record, loaded)
+                    except (sqlite3.Error, OSError):
+                        log.exception("couldn't save the warnings of job id=%s", record.job_id)
+
     def _persist_job(self, record: _JobRecord) -> None:
         """Persist `record` to the SQLite index (call with `self._lock` held)."""
         self._store.upsert_job(record.to_stored())
@@ -1487,6 +1520,7 @@ class MockService:
 
     def close(self) -> None:
         """Stop the workers: queued work is dropped, the work in hand finishes."""
+        self._closing.set()
         self._copy_stop.set()
         self.download_stop.set()  # no download starts another try after this
         if not self.synchronous:
@@ -2329,6 +2363,8 @@ class MockService:
 
     def _job_model(self, record: _JobRecord) -> Job:
         """The job as the API shows it, with its queue position (call with the lock held)."""
+        if record.state == "done" and record.result is None:
+            self._result_available(record)  # its warnings are the result's (§ 4.5)
         self._current_progress_locked(record)
         return record.model(
             queue_position=self._queue_position(record),
@@ -2462,8 +2498,9 @@ class MockService:
             if len(members) == 1:
                 rows.append(members[0])
                 continue
-            usable = [rec for rec in members if self._usable_job(rec)]
-            rows.append(max(usable or members, key=_running_job_first))
+            # Best first, so only the results that decide the row are checked (and read).
+            members.sort(key=_running_job_first, reverse=True)
+            rows.append(next((rec for rec in members if self._usable_job(rec)), members[0]))
         return rows
 
     def get_job(self, job_id: str) -> Job:
