@@ -184,7 +184,7 @@ describe("LayoutThumbPicker", () => {
         ?.textContent,
     ).toBe("The whole stream on a blurred backdrop");
     expect(fit.querySelector("img")?.getAttribute("src")).toBe(
-      "/layouts/previews.svg#fit",
+      "/layouts/fit.svg",
     );
   });
 });

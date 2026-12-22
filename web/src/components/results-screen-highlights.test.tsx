@@ -340,5 +340,6 @@ it("reopens the highlights dialog from ?highlights=1 or a saved picker draft", a
       { timeout: 5000 },
     ),
   ).toBeTruthy();
-  expect(highlightsDraft(state.jobId)).toBeNull();
+  // Cleared by an effect, which can run just after the dialog shows.
+  await waitFor(() => expect(highlightsDraft(state.jobId)).toBeNull());
 }, 20_000);

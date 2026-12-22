@@ -7,18 +7,16 @@ import type { SetupLayout } from "@/lib/profiles";
 
 import { CaptionSampleText } from "./style-samples";
 
-const LAYOUT_ART_SRC = "/layouts/previews.svg";
-
 /**
- * Each named SVG view shows a 9:16 composition of the same source frame, following the
- * renderer's framing.
+ * A 9:16 composition of the same source frame, following the renderer's framing. Each layout has
+ * its own file: Safari doesn't draw one named view of a shared SVG.
  */
 export function layoutPreviewSrc(layout: SetupLayout): string {
-  return `${LAYOUT_ART_SRC}#${layout}`;
+  return `/layouts/${layout}.svg`;
 }
 
-/** The 16:9 source has a separate URL so its intrinsic size is cached separately. */
-export const LAYOUT_EXAMPLE_FRAME_SRC = `${LAYOUT_ART_SRC}?view=frame`;
+/** The 16:9 source frame itself. */
+export const LAYOUT_EXAMPLE_FRAME_SRC = "/layouts/source.svg";
 
 /**
  * The example picture of `layout`, filling its frame. A frame of another shape shows the whole
