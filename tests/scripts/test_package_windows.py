@@ -765,7 +765,9 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
         ],
         test_exe,
     )
-    result = subprocess.run([str(test_exe)], capture_output=True, text=True, check=True)
+    result = subprocess.run([str(test_exe)], capture_output=True, text=True, check=False)
+    # The output names the test that failed.
+    assert result.returncode == 0, result.stdout + result.stderr
     assert "0 failed" in result.stdout
 
 
