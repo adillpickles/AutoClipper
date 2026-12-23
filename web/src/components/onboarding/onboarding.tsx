@@ -44,6 +44,7 @@ import {
 import { DownloadLine } from "./download-line";
 import { EXTRA_ONBOARDING_STEPS } from "./extra-steps";
 import { Greeting } from "./greeting";
+import { Rehearsal } from "./rehearsal";
 import type { AddedStreamer, OnboardingStep } from "./steps";
 
 /** A screen going out (`--animate-screen-out`), and the window at the end. */
@@ -51,6 +52,11 @@ const SCREEN_OUT_MS = 260;
 const WINDOW_OUT_MS = 600;
 /** How long "That's it." stays. */
 const DONE_MS = 1900;
+/**
+ * When the page behind it opens: once the words stand still. Drawing a page for the first time on
+ * a PC can stop everything on screen for a moment.
+ */
+const PAGE_MS = 1000;
 /** How long the tools step waits for the checks before it shows without them. */
 const CHECKS_MS = 3000;
 
@@ -205,9 +211,19 @@ export function Onboarding({
   useEffect(() => {
     if (current !== DONE_STEP.id) return;
     markOnboardingDone();
-    router.push(login ? channelHref(login) : "/");
+    let opened = false;
+    const openPage = () => {
+      if (!opened) router.push(login ? channelHref(login) : "/");
+      opened = true;
+    };
+    if (still()) openPage();
+    const open = window.setTimeout(openPage, PAGE_MS);
     const stay = window.setTimeout(() => finish.current(), DONE_MS);
-    return () => window.clearTimeout(stay);
+    return () => {
+      window.clearTimeout(open);
+      window.clearTimeout(stay);
+      openPage(); // Closed before its time.
+    };
   }, [current, login, router]);
 
   const greeting = current === "greeting";
@@ -227,7 +243,7 @@ export function Onboarding({
         className="welcome-glow pointer-events-none motion-safe:animate-glow-in"
       />
       <div
-        className="relative min-h-0 flex-1 overflow-y-auto"
+        className="below-window-buttons relative min-h-0 flex-1 overflow-y-auto"
         data-testid="onboarding"
         data-step={current}
       >
@@ -235,7 +251,7 @@ export function Onboarding({
           <Button
             variant="ghost"
             size="sm"
-            className="absolute top-5 right-5"
+            className="absolute top-[calc(var(--window-top)+1.25rem)] right-5"
             onClick={() => {
               if (greeting) {
                 setShort(true);
@@ -246,7 +262,7 @@ export function Onboarding({
             {greeting ? "Skip intro" : "Skip setup"}
           </Button>
         )}
-        <div className="grid min-h-full grid-cols-[minmax(0,1fr)] place-items-center px-5 pt-20 pb-28 sm:px-8 short:pt-10 short:pb-20">
+        <div className="grid min-h-full grid-cols-[minmax(0,1fr)] place-items-center px-5 pt-[clamp(2.5rem,9.4vh,5rem)] pb-[clamp(5rem,13.1vh,7rem)] sm:px-8 short:pt-10 short:pb-20">
           <div
             // Keyed, so each step starts fresh and comes in by itself.
             key={current}
@@ -279,6 +295,7 @@ export function Onboarding({
           </div>
         </div>
       </div>
+      {current === TOOLS_STEP.id && <Rehearsal />}
       <DownloadLine preflight={preflight} />
     </Dialog>
   );

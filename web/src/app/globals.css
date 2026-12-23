@@ -100,6 +100,13 @@
   --sidebar-width: 200px;
   --sidebar-rail: 56px;
   --topbar-height: 48px;
+  --editor-bar-height: 64px;
+
+  /* AutoClipper's own window: the row its buttons are in, and the room they take in it (left on
+     a Mac). Nothing in a browser. See lib/app-window.ts. */
+  --window-top: 0px;
+  --window-left: 0px;
+  --window-right: 0px;
 
   /* Motion durations (the curve, --ease-out, is in @theme below). Everything is off under
      prefers-reduced-motion. */
@@ -474,6 +481,177 @@ html[data-first-run] body::before {
     #100f12 78%,
     #0e0e10
   );
+}
+
+@media (width < 40rem) {
+  :root {
+    --editor-bar-height: 56px;
+  }
+}
+
+/* AutoClipper's own window has no title bar: the page's top row moves it, and the Windows one
+   gets its buttons from the page (components/window). `app-region` is inherited, so everything
+   in the row that does something says it doesn't move the window. Windows puts the areas together
+   in the page's order, whatever lies on top: a drag area takes back what an earlier element
+   under or over it had excluded. */
+html[data-window] {
+  --window-top: 32px;
+  --topbar-height: 32px;
+  --editor-bar-height: 48px;
+}
+html[data-window="windows"] {
+  --window-right: 138px;
+}
+html[data-window="mac"] {
+  --window-left: 78px;
+}
+html[data-window] .window-drag {
+  app-region: drag;
+}
+html[data-window]
+  :is(
+    .window-no-drag,
+    .window-controls,
+    .page-scrollbar,
+    [role="dialog"],
+    [data-floating-panel],
+    .window-drag :is(a, button, input, select, textarea, summary, [tabindex])
+  ) {
+  app-region: no-drag;
+}
+/* The narrow menu's X lies over its logo row and comes before it. */
+html[data-window="windows"] [role="dialog"] .app-logo-row {
+  app-region: no-drag;
+}
+/* The editor's buttons, a size smaller so the row stays one with the window's. */
+html[data-window] .editor-bar :is(a, button) {
+  height: 32px;
+}
+/* The Mac's buttons are at the top left: the logo moves below them, the top bar of a narrow page
+   beside them, and a collapsed sidebar is narrower than they are. */
+html[data-window="mac"] .app-logo-row {
+  height: calc(var(--window-top) + 48px);
+  padding-top: var(--window-top);
+}
+@media (width < 48rem) {
+  html[data-window="mac"] .app-topbar {
+    padding-left: calc(var(--window-left) + 0.75rem);
+  }
+}
+@media (width >= 48rem) {
+  html[data-window="mac"]:not([data-sidebar="expanded"]) .app-topbar {
+    padding-left: calc(var(--window-left) - var(--sidebar-rail) + 0.75rem);
+  }
+}
+
+.window-controls {
+  display: none;
+  position: fixed;
+  z-index: 100;
+  top: 0;
+  right: 0;
+  height: 32px;
+}
+html[data-window="windows"] .window-controls {
+  display: flex;
+}
+.window-controls button {
+  display: grid;
+  width: 46px;
+  place-items: center;
+  color: var(--ink-primary);
+  cursor: default;
+  transition: background-color var(--duration-fast);
+}
+.window-controls button:hover {
+  background: rgb(255 255 255 / 0.09);
+}
+.window-controls button:active {
+  background: rgb(255 255 255 / 0.05);
+}
+.window-controls button[data-window-button="close"]:hover {
+  background: #c42b1c;
+}
+.window-controls button[data-window-button="close"]:active {
+  background: #b22a1c;
+}
+html:not([data-maximized]) .window-maximized,
+html[data-maximized] .window-normal {
+  display: none;
+}
+
+/* Scroll bars: thin and rounded, with no arrows or track. Not where the system's own float over
+   the page (APP_WINDOW_SCRIPT). The transparent edge is there to grab. */
+html[data-scrollbars="own"]::-webkit-scrollbar,
+html[data-scrollbars="own"] ::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+html[data-scrollbars="own"]::-webkit-scrollbar-button,
+html[data-scrollbars="own"] ::-webkit-scrollbar-button {
+  display: none;
+}
+html[data-scrollbars="own"]::-webkit-scrollbar-track,
+html[data-scrollbars="own"] ::-webkit-scrollbar-track,
+html[data-scrollbars="own"] ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+/* For something that fills the window: its bar starts below the window's buttons. */
+html[data-scrollbars="own"] .below-window-buttons::-webkit-scrollbar-track {
+  margin-top: var(--window-top);
+}
+html[data-scrollbars="own"]::-webkit-scrollbar-thumb,
+html[data-scrollbars="own"] ::-webkit-scrollbar-thumb {
+  min-width: 40px;
+  min-height: 40px;
+  border: 3px solid transparent;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 0.18) content-box;
+}
+html[data-scrollbars="own"]::-webkit-scrollbar-thumb:hover,
+html[data-scrollbars="own"] ::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(255 255 255 / 0.32);
+}
+html[data-scrollbars="own"]::-webkit-scrollbar-thumb:active,
+html[data-scrollbars="own"] ::-webkit-scrollbar-thumb:active {
+  background-color: rgb(255 255 255 / 0.42);
+}
+/* Firefox. In the base layer, so a row that hides its scroll bar still does. */
+@layer base {
+  @supports not selector(::-webkit-scrollbar) {
+    html[data-scrollbars="own"],
+    html[data-scrollbars="own"] * {
+      scrollbar-color: rgb(255 255 255 / 0.22) transparent;
+      scrollbar-width: thin;
+    }
+  }
+}
+
+/* The page's own scroll bar in the Windows window (components/window/page-scrollbar.tsx). */
+html[data-window="windows"] {
+  scrollbar-width: none;
+}
+.page-scrollbar {
+  position: fixed;
+  z-index: 40;
+  top: var(--window-top);
+  right: 0;
+  bottom: 0;
+  width: 12px;
+  visibility: hidden;
+}
+.page-scrollbar > div {
+  height: 40px;
+  border: 0 solid transparent;
+  border-width: 0 3px;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 0.18) content-box;
+}
+.page-scrollbar > div:hover {
+  background-color: rgb(255 255 255 / 0.32);
+}
+.page-scrollbar[data-held] > div {
+  background-color: rgb(255 255 255 / 0.42);
 }
 
 /* The sidebar's width follows the remembered state from the first paint. */

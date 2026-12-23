@@ -83,7 +83,7 @@ export function TrackedChannelsBar({
         ref={fadeTarget}
         role="list"
         style={fadeStyle}
-        className="flex snap-x [scrollbar-width:thin] gap-2 overflow-x-auto px-1 pt-1 pb-2"
+        className="flex snap-x gap-2 overflow-x-auto px-1 pt-1 pb-2"
       >
         <li className={ITEM}>
           <Link

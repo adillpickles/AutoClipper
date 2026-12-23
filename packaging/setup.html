@@ -11,7 +11,8 @@
       ready     everything runs: the page finishes what it's saying, fades out and sends "continue"
       copied    the details are on the clipboard
     The page sends one word back: skip, seen (the welcome played to its end), continue, retry, repair,
-    copy, logs, close, yes or no.
+    copy, logs, close, yes or no. With <html data-window="windows"> it draws the window's buttons and
+    sends minimize, maximize and close for them; with "mac" it leaves room for the system's.
 
     Timers move it along, never the end of an animation: a hidden window doesn't run those.
   -->
@@ -61,6 +62,50 @@
         height: 1px;
         overflow: hidden;
         clip-path: inset(50%);
+      }
+
+      /* AutoClipper's window has no title bar (data-window, set by the launcher): the top row moves
+         it and holds its buttons, as in the app (web/src/components/window). */
+      #window {
+        display: none;
+      }
+      [data-window] {
+        --top: 32px;
+      }
+      [data-window] #window {
+        position: fixed;
+        z-index: 1;
+        inset: 0 0 auto;
+        display: flex;
+        height: 32px;
+        justify-content: flex-end;
+        app-region: drag;
+      }
+      [data-window="mac"] #window button {
+        display: none;
+      }
+      #window button {
+        display: grid;
+        width: 46px;
+        height: 32px;
+        padding: 0;
+        border-radius: 0;
+        background: none;
+        place-items: center;
+        app-region: no-drag;
+      }
+      #window button:hover {
+        background: rgb(255 255 255 / 0.09);
+      }
+      #window button:active {
+        background: rgb(255 255 255 / 0.05);
+      }
+      #window [data-window-button="close"]:hover {
+        background: #c42b1c;
+      }
+      html:not([data-maximized]) .maximized,
+      [data-maximized] .normal {
+        display: none;
       }
 
       /* The quiet purple light behind everything. */
@@ -355,7 +400,7 @@
       #skip {
         position: fixed;
         z-index: 1; /* The words' layers fill the window and come later in the page. */
-        top: 20px;
+        top: calc(var(--top, 0px) + 20px);
         right: 20px;
         opacity: 0;
         visibility: hidden;
@@ -411,6 +456,34 @@
         text-align: center;
       }
 
+      /* On their own layers all the time: otherwise they're drawn anew whenever a fade ends. */
+      :is(#glow, #stream, .clip, #cover) {
+        will-change: opacity;
+      }
+
+      /* Hides the rehearsal: see rehearse() below. Not quite solid, or nothing under it is drawn. */
+      #cover {
+        position: fixed;
+        inset: 0;
+        display: none;
+        background: var(--canvas);
+        opacity: 0.999;
+      }
+      .rehearsal #cover {
+        display: block;
+      }
+      .rehearsal :not(#skip),
+      .rehearsal ::before,
+      .rehearsal ::after {
+        transition-delay: 0s !important;
+        transition-duration: 0.03s !important;
+      }
+      .rehearsal.reset :not(#skip),
+      .rehearsal.reset ::before,
+      .rehearsal.reset ::after {
+        transition: none !important;
+      }
+
       @media (prefers-reduced-motion: reduce) {
         *,
         *::before,
@@ -424,6 +497,25 @@
   </head>
   <body data-scene="">
     <div id="glow" aria-hidden="true"></div>
+    <div id="window" class="window-drag" data-window-controls>
+      <button type="button" tabindex="-1" data-window-button="minimize" aria-label="Minimize">
+        <svg width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true"><path d="M0 5.5h10" /></svg>
+      </button>
+      <button type="button" tabindex="-1" data-window-button="maximize" aria-label="Maximize">
+        <svg width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true">
+          <rect class="normal" x=".5" y=".5" width="9" height="9" rx="1.5" />
+          <g class="maximized">
+            <rect x=".5" y="2.5" width="7" height="7" rx="1.25" />
+            <path d="M2.7 .5h5.05A1.75 1.75 0 0 1 9.5 2.25V7.3" />
+          </g>
+        </svg>
+      </button>
+      <button type="button" tabindex="-1" data-window-button="close" aria-label="Close">
+        <svg width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true">
+          <path d="M.4 .4l9.2 9.2M9.6 .4L.4 9.6" />
+        </svg>
+      </button>
+    </div>
     <button id="skip" class="quiet" type="button">Skip intro</button>
 
     <main>
@@ -504,6 +596,7 @@
       </div>
       <p id="status"></p>
     </div>
+    <div id="cover" aria-hidden="true"></div>
     <p id="announce" class="sr" role="status"></p>
 
     <script>
@@ -520,6 +613,13 @@
         ["come-out", 3600, "Short clips come out."],
       ];
       const FADE_MS = 650;
+      const BREATH_MS = 500; // The empty window before it starts.
+      const REHEARSED = ["hi", "welcome", "goes-in", "come-out"]; // What's new in the others is little.
+      const REHEARSED_MS = 80; // A scene in fast-forward...
+      const REHEARSED_FRAMES = 3; // ...then this many frames in a row without a stop...
+      const LAST_FRAMES = 10; // ...and more after the last one, for what it left to draw...
+      const STOP_MS = 50;
+      const REHEARSED_MAX_MS = 800; // ...or this long: a hidden window has no frames.
 
       let timer = 0;
       let started = false;
@@ -557,6 +657,50 @@
         byId("announce").textContent = text;
       }
 
+      /**
+       * A graphics card builds what it needs for a new kind of picture the first time it draws one,
+       * which stops everything on screen for up to 0.3 s, and on a first launch everything is new.
+       * So the scenes first play in fast-forward behind #cover, while there's nothing to see yet.
+       */
+      function rehearse(step = 0, start = Date.now()) {
+        if (step === REHEARSED.length) {
+          endRehearsal();
+          timer = setTimeout(() => play(0), Math.max(0, start + BREATH_MS - Date.now()));
+          return;
+        }
+        document.body.classList.add("rehearsal");
+        scene(REHEARSED[step]);
+        const since = Date.now();
+        let frames = 0;
+        const next = () => {
+          clearTimeout(timer);
+          frames = -1;
+          if (rehearsing()) rehearse(step + 1, start);
+        };
+        const wanted = step === REHEARSED.length - 1 ? LAST_FRAMES : REHEARSED_FRAMES;
+        let last = since;
+        const frame = () => {
+          if (frames < 0 || !rehearsing()) return; // Skip or an error ended it: `timer` is theirs now.
+          const now = Date.now();
+          frames = now - since < REHEARSED_MS || now - last > STOP_MS ? 0 : frames + 1;
+          last = now;
+          if (frames >= wanted) next();
+          else requestAnimationFrame(frame);
+        };
+        timer = setTimeout(next, REHEARSED_MAX_MS);
+        requestAnimationFrame(frame);
+      }
+
+      const rehearsing = () => document.body.classList.contains("rehearsal");
+
+      /** Back to the empty window at once, so nothing fades out in sight. */
+      function endRehearsal() {
+        document.body.classList.add("reset");
+        scene("");
+        void document.body.offsetWidth;
+        document.body.classList.remove("rehearsal", "reset");
+      }
+
       function play(step) {
         const [name, ms, text] = INTRO[step];
         scene(name);
@@ -571,6 +715,7 @@
         clearTimeout(timer);
         playing = false;
         document.body.classList.remove("intro");
+        if (rehearsing()) endRehearsal();
       }
 
       function endIntro(word) {
@@ -595,8 +740,7 @@
             started = true;
             playing = event.intro === true;
             document.body.classList.toggle("intro", playing);
-            // A breath on the empty window first.
-            if (playing) timer = setTimeout(() => play(0), 500);
+            if (playing) rehearse();
           }
           byId("heading").textContent = event.heading;
           byId("status").textContent = event.status;
@@ -648,6 +792,10 @@
         scene("wait");
         send(byId("action").dataset.word);
       });
+      for (const button of document.querySelectorAll("[data-window-button]")) {
+        button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("click", () => send(button.dataset.windowButton));
+      }
       for (const id of ["yes", "no"]) {
         byId(id).addEventListener("click", () => {
           scene("wait");

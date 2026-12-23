@@ -56,6 +56,11 @@ namespace AutoClipper.Launcher
             Run("ChildProcessJob aborts suspended child on assignment failure", TestJobAssignmentFailure);
             Run("Window tracking survives minimize and restore until destroyed", TestWindowTrackingMinimizeAndClose);
             Run("App window is preferred unless AUTOCLIPPER_WINDOW=browser", TestPreferAppWindow);
+            Run("Window buttons take three words, from the app's own address", TestWindowWords);
+            Run("The page comes back once for processes that end together", TestPageRecovery);
+            Run("The page stops coming back when it keeps failing", TestPageRecoveryLimit);
+            Run("The maximize picture is noted for a page that starts over", TestMaximizedScript);
+            Run("Top edge resizes, with a corner at each end", TestTopEdgeHit);
             Run("App window keeps AutoClipper's pages and sends web links outside", TestAppWindowNavigation);
             Run("App window title falls back to AutoClipper", TestAppWindowTitle);
             Run("App window placement round-trips and stays on a screen", TestAppWindowPlacement);
@@ -810,6 +815,103 @@ namespace AutoClipper.Launcher
                 decoy.Dispose();
                 try { Directory.Delete(dir, true); } catch { }
             }
+        }
+
+        private static void TestWindowWords()
+        {
+            foreach (string word in new string[] { "minimize", "maximize", "close" })
+            {
+                Assert(AppWindowLogic.IsWindowWord(word), word);
+            }
+            foreach (string word in new string[] { null, "", "Close", "close ", "retry", "logs", "minimize;close" })
+            {
+                Assert(!AppWindowLogic.IsWindowWord(word), "not a window word: " + word);
+            }
+
+            const string App = "http://127.0.0.1:47300";
+            Assert(AppWindowLogic.AppOrigin(App + "/channels?channel=x#top") == App, "an app page's server");
+            Assert(AppWindowLogic.AppOrigin("http://127.0.0.1:47301/") != App, "another local server isn't the app");
+            Assert(AppWindowLogic.AppOrigin("https://example.com/") == null, "a website");
+            Assert(AppWindowLogic.AppOrigin("http://127.0.0.1.example.com:47300/") == null, "a look-alike");
+            Assert(AppWindowLogic.AppOrigin("file:///C:/x.html") == null, "a file");
+            Assert(AppWindowLogic.AppOrigin(null) == null, "no address");
+        }
+
+        private static void TestPageRecovery()
+        {
+            Assert(PageRecovery.Meaning("BrowserProcessExited") == ProcessFailure.EverythingGone, "all of WebView2");
+            Assert(PageRecovery.Meaning("RenderProcessExited") == ProcessFailure.PageGone, "the page");
+            Assert(PageRecovery.Meaning("RenderProcessUnresponsive") == ProcessFailure.PageHangs, "a page that hangs");
+            Assert(PageRecovery.Meaning("UtilityProcessExited") == ProcessFailure.MaybeSignedOut, "the network process is one of these");
+            foreach (string other in new string[] { "GpuProcessExited", "FrameRenderProcessExited", "SandboxHelperProcessExited", "SomethingNew", null })
+            {
+                Assert(PageRecovery.Meaning(other) == ProcessFailure.Harmless, "nothing to do: " + other);
+            }
+
+            DateTime now = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            PageRecovery page = new PageRecovery();
+            Assert(page.Add(ProcessFailure.PageGone), "wait after the first");
+            Assert(page.PageGone, "gone until it's reloaded");
+            Assert(page.Next(false, now) == RecoveryStep.Reload, "the page alone: the same page again");
+            Assert(!page.PageGone, "it's back");
+
+            // An audio or storage process: the cookie is still there, so the page is left alone.
+            PageRecovery helper = new PageRecovery();
+            Assert(helper.Add(ProcessFailure.MaybeSignedOut), "wait after a helper too");
+            Assert(helper.Next(false, now) == RecoveryStep.Nothing, "nothing was lost");
+            Assert(helper.Add(ProcessFailure.MaybeSignedOut), "the next one is looked at again");
+            Assert(helper.Next(true, now) == RecoveryStep.Reload, "the network process: signed out");
+
+            // Together, in either order: one reload.
+            ProcessFailure[][] orders = new ProcessFailure[][]
+            {
+                new ProcessFailure[] { ProcessFailure.PageGone, ProcessFailure.MaybeSignedOut, ProcessFailure.MaybeSignedOut },
+                new ProcessFailure[] { ProcessFailure.MaybeSignedOut, ProcessFailure.MaybeSignedOut, ProcessFailure.PageGone }
+            };
+            foreach (ProcessFailure[] order in orders)
+            {
+                PageRecovery burst = new PageRecovery();
+                Assert(burst.Add(order[0]), "the first starts the wait");
+                Assert(!burst.Add(order[1]) && !burst.Add(order[2]), "the others are part of it");
+                Assert(burst.PageGone, "the page is one of them");
+                Assert(burst.Next(true, now) == RecoveryStep.Reload, "one reload for all");
+            }
+        }
+
+        private static void TestPageRecoveryLimit()
+        {
+            DateTime start = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            PageRecovery recovery = new PageRecovery();
+            for (int i = 0; i < PageRecovery.Limit; i++)
+            {
+                // A helper that took nothing with it doesn't count.
+                recovery.Add(ProcessFailure.MaybeSignedOut);
+                Assert(recovery.Next(false, start.AddSeconds(i)) == RecoveryStep.Nothing, "nothing lost");
+                recovery.Add(ProcessFailure.PageGone);
+                Assert(recovery.Next(true, start.AddSeconds(i)) == RecoveryStep.Reload, "reload " + (i + 1));
+            }
+            recovery.Add(ProcessFailure.PageGone);
+            Assert(recovery.Next(false, start.AddSeconds(10)) == RecoveryStep.GiveUp, "one too many");
+            Assert(recovery.PageGone, "the page is still gone");
+
+            recovery.Add(ProcessFailure.PageGone);
+            Assert(recovery.Next(false, start.AddSeconds(61)) == RecoveryStep.Reload, "fine again after a quiet minute");
+        }
+
+        private static void TestMaximizedScript()
+        {
+            // web/src/lib/app-window.ts reads this name after an error.
+            Assert(AppWindowLogic.MaximizedScript(true).Contains("window.autoclipperMaximized=true"), "maximized");
+            Assert(AppWindowLogic.MaximizedScript(false).Contains("window.autoclipperMaximized=false"), "not maximized");
+        }
+
+        private static void TestTopEdgeHit()
+        {
+            Assert(AppWindowLogic.TopEdgeHit(0, 1000, 15) == 13, "top left");
+            Assert(AppWindowLogic.TopEdgeHit(14, 1000, 15) == 13, "still the left corner");
+            Assert(AppWindowLogic.TopEdgeHit(15, 1000, 15) == 12, "the edge");
+            Assert(AppWindowLogic.TopEdgeHit(984, 1000, 15) == 12, "still the edge");
+            Assert(AppWindowLogic.TopEdgeHit(985, 1000, 15) == 14, "top right");
         }
 
         private static void TestPreferAppWindow()

@@ -235,11 +235,13 @@ export function Dialog({
       aria-describedby={describedBy}
       tabIndex={-1}
       className={`fixed inset-0 z-50 flex justify-center focus:outline-none ${
-        bare || screen
+        screen
           ? "items-center"
-          : media
-            ? "items-center lg:p-6"
-            : "items-end sm:items-center sm:p-6"
+          : bare
+            ? "items-center pt-(--window-top)"
+            : media
+              ? "items-center pt-(--window-top) lg:px-6 lg:pt-[max(1.5rem,var(--window-top))] lg:pb-6"
+              : "items-end pt-(--window-top) sm:items-center sm:px-6 sm:pt-[max(1.5rem,var(--window-top))] sm:pb-6"
       }`}
     >
       {!screen && (
@@ -252,7 +254,7 @@ export function Dialog({
       )}
       <div
         ref={panelRef}
-        className={`relative flex flex-col ${
+        className={`window-no-drag relative flex flex-col ${
           screen
             ? "size-full overflow-hidden bg-surface-canvas"
             : media
@@ -264,6 +266,11 @@ export function Dialog({
       >
         {children}
       </div>
+      {/* AutoClipper's own window still moves by its top row, above the panel. */}
+      <div
+        aria-hidden="true"
+        className="window-drag absolute inset-x-0 top-0 h-(--window-top)"
+      />
       {/* Portaled overlays belonging to the active modal (like walkthrough coach cards) mount
           here: inside `aria-modal="true"` and its Tab trap, outside the panel's `overflow-hidden`
           and entrance `transform`. */}
@@ -273,14 +280,14 @@ export function Dialog({
 }
 
 const PANEL_CLASS: Record<"panel" | "bare", string> = {
-  bare: "h-dvh overflow-y-auto bg-surface-canvas p-4 sm:h-auto sm:max-h-[min(94dvh,56rem)] sm:bg-transparent sm:p-6",
+  bare: "h-[calc(100dvh-var(--window-top))] overflow-y-auto bg-surface-canvas p-4 sm:h-auto sm:max-h-[min(94dvh,100dvh-var(--window-top)-1.5rem,56rem)] sm:bg-transparent sm:p-6",
   panel:
-    "max-h-[92dvh] overflow-hidden rounded-t-large border border-border-strong bg-surface-panel sm:max-h-[min(88dvh,52rem)] sm:rounded-large",
+    "max-h-[92dvh] overflow-hidden rounded-t-large border border-border-strong bg-surface-panel sm:max-h-[min(88dvh,100dvh-var(--window-top)-1.5rem,52rem)] sm:rounded-large",
 };
 
 /** The `media` card: the whole screen below 1024px, a card as wide as its content from there. */
 export const DIALOG_MEDIA_CLASS =
-  "h-dvh w-full overflow-y-auto bg-surface-canvas lg:h-auto lg:max-h-[min(94dvh,56rem)] lg:w-auto lg:max-w-full lg:overflow-hidden lg:rounded-large lg:border lg:border-border-strong lg:bg-surface-panel";
+  "h-[calc(100dvh-var(--window-top))] w-full overflow-y-auto bg-surface-canvas lg:h-auto lg:max-h-[min(94dvh,100dvh-var(--window-top)-1.5rem,56rem)] lg:w-auto lg:max-w-full lg:overflow-hidden lg:rounded-large lg:border lg:border-border-strong lg:bg-surface-panel";
 
 /** Title bar of a dialog, with the close control on the right. */
 export function DialogHeader({

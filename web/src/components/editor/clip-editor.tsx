@@ -1676,7 +1676,7 @@ export function ClipEditor() {
       <MainContent
         // A phone and a desktop fit the screen: the canvas takes what the tools, the notes and
         // the timeline leave, so nothing hides under the phone's bottom bar.
-        className={`flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-4rem)] ${highlightsMode ? "" : "max-sm:pb-14"}`}
+        className={`flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-var(--editor-bar-height))] lg:h-[calc(100dvh-var(--editor-bar-height))] ${highlightsMode ? "" : "max-sm:pb-14"}`}
       >
         {highlightsMode && pickedIds.length > 0 && (
           <PickedClipsNav

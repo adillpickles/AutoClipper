@@ -80,7 +80,7 @@ const GRID =
  * a row that swipes sideways on a phone, with a fade on the side with more.
  */
 const ROW =
-  "grid gap-x-4 gap-y-7 max-sm:snap-x max-sm:auto-cols-[78%] max-sm:grid-flow-col max-sm:overflow-x-auto max-sm:pb-2 max-sm:[scrollbar-width:thin] sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 min-[1920px]:grid-cols-6";
+  "grid gap-x-4 gap-y-7 max-sm:snap-x max-sm:auto-cols-[78%] max-sm:grid-flow-col max-sm:overflow-x-auto max-sm:pb-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 min-[1920px]:grid-cols-6";
 const ROW_ITEM = "min-w-0 max-sm:snap-start";
 
 /** How many tiles make two rows of `ROW` at this window's width (a phone swipes through all). */

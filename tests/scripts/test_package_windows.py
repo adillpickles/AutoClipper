@@ -547,6 +547,7 @@ def test_release_workflow_guards_draft_release_marks_prereleases_and_limits_pr_r
         "packaging/**",
         "scripts/package_windows.py",
         "scripts/smoke_windows_installer.py",
+        "scripts/check_windows_page.py",
         ".env.example",
         ".python-version",
         "pyproject.toml",

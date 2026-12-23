@@ -51,7 +51,7 @@ export function StepFrame({
           variant="ghost"
           size="sm"
           onClick={back}
-          className="absolute top-5 left-5"
+          className="absolute top-[calc(var(--window-top)+1.25rem)] left-5"
         >
           <ChevronLeftIcon className="size-4" />
           Back
