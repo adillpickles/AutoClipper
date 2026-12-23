@@ -4391,7 +4391,9 @@ class MockService:
             ):
                 continue
             finished = record.times.finished_at or record.times.updated_at
-            if best is not None and finished <= (best.times.finished_at or best.times.updated_at):
+            # `_renders` is in the order they were asked for: of two that finished in the same
+            # moment, the later one is the newer.
+            if best is not None and finished < (best.times.finished_at or best.times.updated_at):
                 continue
             if record.file.is_file():
                 best = record
@@ -4425,7 +4427,7 @@ class MockService:
             ):
                 continue
             finished = record.times.finished_at or record.times.updated_at
-            if best is not None and finished <= (best.times.finished_at or best.times.updated_at):
+            if best is not None and finished < (best.times.finished_at or best.times.updated_at):
                 continue
             best = record
         if best is None or best.request is None or best.file is None:
