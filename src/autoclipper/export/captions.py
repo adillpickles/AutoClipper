@@ -90,11 +90,13 @@ from autoclipper.export.reframe import (
 from autoclipper.export.text_width import bold_text_width
 from autoclipper.export.timeline import timeline_window
 from autoclipper.ffmpeg import (
+    FFMPEG,
     TIMELINE_AUDIO_FILTER,
     TIMELINE_OPTIONS,
     FFmpegError,
     Runner,
     ffmpeg_command,
+    find_program,
     probe,
     run_command,
 )
@@ -1223,13 +1225,22 @@ def transcriber_for(model_size: str) -> FasterWhisperTranscriber:
         return transcriber
 
 
-@functools.cache
 def ffmpeg_supports_subtitles() -> bool:
-    """Whether the installed FFmpeg build includes the libass ``subtitles`` filter."""
+    """Whether the installed FFmpeg build includes the libass ``subtitles`` filter.
+
+    The answer is kept per FFmpeg, and only once that FFmpeg gave one: on a first launch the app
+    asks before its tools are downloaded, and captions must come on when they are.
+    """
     try:
-        result = run_command(ffmpeg_command("-hide_banner", "-filters"), timeout_s=10.0)
+        return _lists_subtitles_filter(find_program(FFMPEG))
     except FFmpegError:
         return False
+
+
+@functools.cache
+def _lists_subtitles_filter(ffmpeg: Path) -> bool:
+    """Ask the FFmpeg at `ffmpeg` (`find_program`'s answer, so the one `run_command` starts)."""
+    result = run_command(ffmpeg_command("-hide_banner", "-filters"), timeout_s=10.0)
     stdout = result.stdout.decode("utf-8", errors="replace")
     # Match the filter-name column (e.g. " .. subtitles         V->V ..."), not descriptions.
     return re.search(r"^\s*[A-Z.]{2,}\s+subtitles\s+", stdout, re.MULTILINE) is not None
