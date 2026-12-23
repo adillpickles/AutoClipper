@@ -146,6 +146,22 @@ test("the rehearsal of the scenes can't be seen, and Skip or an error ends it", 
   }
 });
 
+test("Skip during the rehearsal still hands over when setup is already done", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(
+    (progress) => {
+      const { show } = window as unknown as { show(event: object): void };
+      show(progress);
+      show({ event: "ready" });
+      document.getElementById("skip")!.click();
+    },
+    { ...PROGRESS, intro: true },
+  );
+  await expect.poll(() => words(page)).toEqual(["skip", "continue"]);
+});
+
 for (const size of SIZES) {
   test.describe(`at ${size.width}x${size.height}`, () => {
     test.use({ viewport: size });

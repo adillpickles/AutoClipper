@@ -680,7 +680,7 @@
         const wanted = step === REHEARSED.length - 1 ? LAST_FRAMES : REHEARSED_FRAMES;
         let last = since;
         const frame = () => {
-          if (frames < 0) return;
+          if (frames < 0 || !rehearsing()) return; // Skip or an error ended it: `timer` is theirs now.
           const now = Date.now();
           frames = now - since < REHEARSED_MS || now - last > STOP_MS ? 0 : frames + 1;
           last = now;

@@ -877,11 +877,20 @@ namespace AutoClipper.Launcher
         {
             try
             {
-                bool signedOut = _session != null && await FindSession() == null;
-                if (signedOut && !_closing && !IsDisposed)
+                bool signedOut = false;
+                try
                 {
-                    _webView.CoreWebView2.CookieManager.AddOrUpdateCookie(_session);
-                    await FindSession(); // It's there once this answers.
+                    signedOut = _session != null && await FindSession() == null;
+                    if (signedOut && !_closing && !IsDisposed)
+                    {
+                        _webView.CoreWebView2.CookieManager.AddOrUpdateCookie(_session);
+                        await FindSession(); // It's there once this answers.
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // A page that's gone still has to come back.
+                    _log("Couldn't check the window's session: " + ex.GetType().Name);
                 }
                 if (_closing || _failed || IsDisposed)
                 {
