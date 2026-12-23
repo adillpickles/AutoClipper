@@ -104,7 +104,9 @@ log = logging.getLogger(__name__)
 # on-disk cache entries are ignored and the API doesn't reuse a stacked render framed the old way.
 # 3: the stacked pane is trimmed around the detected face.
 # 4: YuNet, the facecam memory, per-frame states and per-part framing (#301).
-DETECTOR_VERSION: Final = 4
+# 5: frames are read at the right moment in every video, a small face on a stage isn't a facecam
+#    (`_is_webcam`), and a camera that cuts often keeps every face whole.
+DETECTOR_VERSION: Final = 5
 # Bump when only the per-frame states change: cached detections are made again, but the API's
 # render reuse isn't reset, since it already compares the layout a render would encode now
 # (#313), so only the clips whose framing moved render again.
@@ -220,6 +222,16 @@ _FRAME_BORDER_STEP: Final = 10
 _FRAME_BORDER_COVERAGE: Final = 0.5
 # A clip's own facecam is remembered when it showed in at least this many frames.
 MIN_LEARN_FRAMES: Final = 3
+# A facecam seen in only part of a clip (`_is_webcam`): one with borders sits at most this far (a
+# share of the frame's width) from the frame's left or right edge; one estimated around a face
+# shows that face in at least this many frames, within these many face sizes of one spot in half
+# and in four fifths of them. On 110 clips of 11 streams the webcams' boxes were at most 0.11 from
+# an edge, and the estimated ones' faces moved up to 0.31 and 0.85 face sizes (all but one clip's);
+# on five filmed talks the speakers taken for a webcam were at least 0.19 from an edge, or in at
+# most 4 frames, or moved at least 0.73 and 0.94.
+_PART_SIDE_GAP: Final = 0.15
+_PART_MIN_FACES: Final = 6
+_PART_MAX_WANDER: Final = (0.45, 0.9)
 # The motion grid each sample carries: rows and columns of mean absolute change.
 MOTION_ROWS: Final = 9
 MOTION_COLUMNS: Final = 16
@@ -407,14 +419,16 @@ def read_gray_frame(
     source: Path, time_s: float, *, width: int = SAMPLE_WIDTH, runner: Runner | None = None
 ) -> GrayFrame | None:
     """The frame of `source` at `time_s`, scaled to `width` and grayscale; None past the end."""
-    # Keyframes only, and the keyframe at or before `time_s` (within a couple of seconds on
-    # Twitch): decoding stops after one frame instead of running up to the exact time.
+    # The keyframe at or before `time_s` (within a couple of seconds on Twitch): decoding stops
+    # after one frame instead of running up to the exact time. The decoder isn't told to skip the
+    # frames between keyframes (`-skip_frame nokey`): in H.264 with open GOPs it then hands out
+    # another keyframe, seconds away.
     command = ffmpeg_command(
         *TIMELINE_OPTIONS,
-        *("-skip_frame", "nokey", "-noaccurate_seek"),
+        "-noaccurate_seek",
         *("-ss", f"{max(0.0, time_s):.3f}"),
         *("-i", source),
-        *("-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-dn"),
+        *("-map", "0:v:0", "-fps_mode", "passthrough", "-frames:v", "1", "-an", "-sn", "-dn"),
         *("-vf", f"scale={width}:-2:flags=area,format=gray"),
         *("-f", "rawvideo", "-"),
     )
@@ -450,10 +464,10 @@ def read_frame(
     """
     command = ffmpeg_command(
         *TIMELINE_OPTIONS,
-        *("-skip_frame", "nokey", "-noaccurate_seek"),
+        "-noaccurate_seek",
         *("-ss", f"{max(0.0, time_s):.3f}"),
         *("-i", source),
-        *("-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-dn"),
+        *("-map", "0:v:0", "-fps_mode", "passthrough", "-frames:v", "1", "-an", "-sn", "-dn"),
         *("-vf", f"scale={width}:-2:flags=area,format=bgr24"),
         *("-f", "rawvideo", "-"),
     )
@@ -1170,7 +1184,8 @@ def _own_overlay(clip: _Clip, whole: FacecamDetection) -> tuple[_Candidate, int]
     A facecam shown for only part of the clip (the streamer then full-screens the camera or
     switches scenes) is too rare for `locate_facecam`'s share of the frames, so the overlay is
     looked for again in just the frames where a steady small face appears (at least
-    `MIN_FACE_FRAMES`), where its borders stay put.
+    `MIN_FACE_FRAMES`), where its borders stay put. So few frames prove less, so what's found
+    must also look like a webcam (`_is_webcam`).
     """
     if whole.status in _FOUND and whole.region is not None:
         kind: Literal["found", "found_padded"] = (
@@ -1194,8 +1209,32 @@ def _own_overlay(clip: _Clip, whole: FacecamDetection) -> tuple[_Candidate, int]
         part = _locate_in([clip.grays[i] for i in indexes], [clip.faces[i] for i in indexes])
         if part.status in _FOUND and part.region is not None:
             kind = "found" if part.status == "found" else "found_padded"
-            return _Candidate(part.region, part.face, kind, "clip"), part.face_frames
+            candidate = _Candidate(part.region, part.face, kind, "clip")
+            if _is_webcam(clip, candidate):
+                return candidate, part.face_frames
     return None
+
+
+def _is_webcam(clip: _Clip, candidate: _Candidate) -> bool:
+    """Whether a box found in part of a clip is a webcam, not a person in a wide shot.
+
+    A shot of someone small on a stage can pass for one: while the camera holds still, the lines
+    of the room stay put around them like an overlay's borders. But a webcam sits by the side of
+    the frame (`_PART_SIDE_GAP`), and a person on a stage usually doesn't. A box without borders
+    is only an estimate, always drawn into a corner, so its face has to be there for a while
+    (`_PART_MIN_FACES`) and stay in its spot (`_PART_MAX_WANDER`): people on a stage walk about.
+    """
+    if candidate.kind == "found":
+        x, _, w, _ = candidate.region
+        return min(x, 1.0 - (x + w)) <= _PART_SIDE_GAP
+    faces = np.array([box for _, box in _region_faces(clip, candidate)], dtype=np.float64)
+    if len(faces) < _PART_MIN_FACES:
+        return False
+    size = np.median(faces[:, 2:], axis=0)
+    centers = faces[:, :2] + faces[:, 2:] / 2
+    wander = np.linalg.norm((centers - np.median(centers, axis=0)) / size, axis=1)
+    half, most = np.percentile(wander, (50, 80))
+    return bool(half <= _PART_MAX_WANDER[0] and most <= _PART_MAX_WANDER[1])
 
 
 def _classify(

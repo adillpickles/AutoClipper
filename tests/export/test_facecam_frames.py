@@ -1055,3 +1055,67 @@ def test_border_in_frame_checks_all_inner_sides_and_rejects_tiny_regions() -> No
 
     assert _border_in_frame(frame, region)
     assert not _border_in_frame(frame, (0.5, 0.5, 0.002, 0.2))
+
+
+# --- People on a stage aren't webcams ------------------------------------------------------------
+
+
+def _found_alone(scenes: Scenes, frames: Sequence[GrayFrame]) -> FacecamDetection:
+    """What a clip of `frames` shows by itself, with nothing remembered."""
+    faces = [scenes.detector(frame) for frame in frames]
+    clip = _Clip([2.5 * i for i in range(len(frames))], frames, faces)
+    return _resolve(clip, locate_facecam(frames, face_detector=scenes.detector), None)[0]
+
+
+def _stage(scenes: Scenes, face: Region, *, screen: Region | None = None) -> GrayFrame:
+    """A wide shot of a stage from a still camera: a person, small, maybe before a screen."""
+    room = np.full((HEIGHT, WIDTH), 60, dtype=np.uint8)
+    if screen is not None:
+        room = scenes._with_box(room, screen, 130)  # pyright: ignore[reportPrivateUsage]
+    return scenes._frame([face], base=room)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_speaker_before_a_screen_in_part_of_a_clip_isnt_a_facecam() -> None:
+    """The wide shot's lines stay put around the speaker like an overlay's borders."""
+    scenes = Scenes()
+    screen: Region = (0.42, 0.1, 0.16, 0.34)
+    speaker: Region = (0.475, 0.16, 0.05, 0.1)
+    wide = [_stage(scenes, speaker, screen=screen) for _ in range(6)]
+    close = [scenes.full_camera() for _ in range(6)]
+    # The wide shot alone would give the screen as the webcam.
+    assert locate_facecam(wide, face_detector=scenes.detector).status == "found"
+
+    found = _found_alone(scenes, [*wide, *close])
+
+    assert found.region is None
+    assert "facecam" not in {sample.state for sample in found.samples}
+
+
+def test_a_speaker_walking_near_a_corner_isnt_a_facecam() -> None:
+    scenes = Scenes()
+    here, there = (0.8, 0.1, 0.08, 0.14), (0.88, 0.1, 0.08, 0.14)
+    wide = [_stage(scenes, here if i < 5 else there) for i in range(9)]
+    close = [scenes.full_camera() for _ in range(6)]
+
+    found = _found_alone(scenes, [*wide, *close])
+
+    assert found.region is None
+    assert "facecam" not in {sample.state for sample in found.samples}
+
+
+@pytest.mark.parametrize("border", [True, False], ids=["bordered", "borderless"])
+def test_a_webcam_on_screen_for_part_of_a_clip_is_still_a_facecam(border: bool) -> None:
+    scenes = Scenes()
+
+    def cutout(level: int) -> GrayFrame:
+        """A webcam without a border, over a game that changes."""
+        game = np.full((HEIGHT, WIDTH), level, dtype=np.uint8)
+        return scenes._frame([FACE], base=game)  # pyright: ignore[reportPrivateUsage]
+
+    shown = [scenes.overlay() if border else cutout(10 * i) for i in range(7)]
+    close = [scenes.full_camera() for _ in range(7)]
+
+    found = _found_alone(scenes, [*shown, *close])
+
+    assert found.status == ("found" if border else "found_padded")
+    assert _states(found) == "F" * 7 + "C" * 7
