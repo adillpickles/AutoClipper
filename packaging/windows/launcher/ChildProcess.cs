@@ -49,6 +49,23 @@ namespace AutoClipper.Launcher
             Action<string> onLine,
             bool isolatePython = false)
         {
+            Func<ChildProcess> start = delegate
+            {
+                return StartNow(name, exe, arguments, workingDir, envOverrides, job, onLine, isolatePython);
+            };
+            return job == null ? start() : job.Start(start);
+        }
+
+        private static ChildProcess StartNow(
+            string name,
+            string exe,
+            string arguments,
+            string workingDir,
+            IDictionary<string, string> envOverrides,
+            NativeMethods.ChildProcessJob job,
+            Action<string> onLine,
+            bool isolatePython)
+        {
             StringBuilder commandLine = new StringBuilder(LauncherLogic.QuoteArg(exe));
             if (!string.IsNullOrEmpty(arguments))
             {

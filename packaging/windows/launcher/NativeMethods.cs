@@ -727,6 +727,33 @@ namespace AutoClipper.Launcher
         {
             private IntPtr _handle;
             private bool _disposed;
+            private readonly object _startLock = new object();
+            private bool _closed;
+
+            /// <summary>
+            /// Start a process and tie it to this job, unless the job is closed. Closing waits for
+            /// it, so the launcher never exits in between and leaves a process that isn't tied.
+            /// </summary>
+            public T Start<T>(Func<T> start)
+            {
+                lock (_startLock)
+                {
+                    if (_closed)
+                    {
+                        throw new OperationCanceledException("AutoClipper is closing.");
+                    }
+                    return start();
+                }
+            }
+
+            /// <summary>Start nothing more: AutoClipper is closing.</summary>
+            public void Close()
+            {
+                lock (_startLock)
+                {
+                    _closed = true;
+                }
+            }
 
             public ChildProcessJob()
             {

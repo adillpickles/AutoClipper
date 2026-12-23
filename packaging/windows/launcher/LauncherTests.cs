@@ -63,6 +63,8 @@ namespace AutoClipper.Launcher
             Run("Page data is kept while antivirus reads the copy", TestCopyBrowserStorageHeld);
             Run("A failed uv run is tried again unless the network never answered", TestWorthAnotherRun);
             Run("App window thread is per-monitor DPI aware and the launcher's windows aren't", TestAppWindowDpiScope);
+            Run("Setup page events are safe JSON", TestSetupEvent);
+            Run("Only a PC that never showed the app gets the welcome", TestHasOpenedBefore);
             Run("DevTools stay off unless AUTOCLIPPER_WINDOW=devtools", TestDevToolsAllowed);
 
             Console.WriteLine(string.Format("LauncherTests: {0} passed, {1} failed", _passed, _failed));
@@ -438,7 +440,7 @@ namespace AutoClipper.Launcher
             Assert(captions.DownloadPercent(captionsTotal, captionsTotal) == captions.EndPercent, "captions end");
 
             Assert(LauncherLogic.FormatDownloadStatus(120L * 1024 * 1024, total)
-                == "Downloading AutoClipper's components: 120 of 276 MB", "plain MB line");
+                == "Downloading AutoClipper: 120 of 276 MB", "plain MB line");
             Assert(LauncherLogic.FormatDownloadStatus(total * 3, total).EndsWith("276 of 276 MB", StringComparison.Ordinal), "clamped to total");
             Assert(LauncherLogic.EstimateDownloadedBytes(300L * 1024 * 1024) == 100L * 1024 * 1024, "unpacked bytes / 3");
             Assert(LauncherLogic.EstimateDownloadedBytes(-5) == 0, "no negative growth");
@@ -839,6 +841,12 @@ namespace AutoClipper.Launcher
             Assert(AppWindowLogic.ClassifyNavigation("") == NavigationAction.Block, "empty");
             Assert(AppWindowLogic.ClassifyNavigation("not a url") == NavigationAction.Block, "garbage");
 
+            // The start page is one local file, however its address is escaped.
+            Assert(AppWindowLogic.IsSameFile("file:///C:/It%27s%20here/setup.html", "file:///c:/It's here/setup.html"), "same file");
+            Assert(!AppWindowLogic.IsSameFile("file:///C:/other/setup.html", "file:///C:/app/setup.html"), "another file");
+            Assert(!AppWindowLogic.IsSameFile("https://example.com/setup.html", "file:///C:/app/setup.html"), "a web page");
+            Assert(!AppWindowLogic.IsSameFile("", "file:///C:/app/setup.html"), "no address");
+
             // Ready means signed in and on one of AutoClipper's own pages.
             Assert(AppWindowLogic.IsAppPageLoaded("http://127.0.0.1:47300/", 200), "app page loaded");
             Assert(AppWindowLogic.IsAppPageLoaded("http://127.0.0.1:47300/library", 0), "status unknown");
@@ -945,6 +953,48 @@ namespace AutoClipper.Launcher
             Assert(!SetupLogic.WorthAnotherRun(SetupFailure.Network, Slow, 1), "never answered");
             Assert(SetupLogic.WorthAnotherRun(SetupFailure.Locked, Slow, 0), "a held file after a slow install");
             Assert(!SetupLogic.WorthAnotherRun(SetupFailure.Other, Quick, Megabytes), "anything else");
+        }
+
+        private static void TestSetupEvent()
+        {
+            Assert(SetupLogic.SetupEvent("ready") == "{\"event\":\"ready\"}", "an event alone");
+            Assert(
+                SetupLogic.SetupEvent("progress", "percent", 42, "intro", true, "action", null)
+                    == "{\"event\":\"progress\",\"percent\":42,\"intro\":true,\"action\":null}",
+                "numbers, flags and nothing");
+            string json = SetupLogic.SetupEvent("error", "message", "\"b\" \\ </script>\n\u00e9");
+            Assert(
+                json == @"{""event"":""error"",""message"":""\u0022b\u0022 \u005c \u003c/script>\u000a\u00e9""}",
+                "text can't end the string or the page: " + json);
+        }
+
+        private static void TestHasOpenedBefore()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ac-opened-" + Guid.NewGuid().ToString("N"));
+            string browser = Path.Combine(root, "edge-profile");
+            string window = Path.Combine(root, "app-window");
+            try
+            {
+                Assert(!LauncherLogic.HasOpenedBefore(browser, window), "nothing there yet");
+                // A setup closed halfway leaves a WebView2 profile that never showed the app.
+                Directory.CreateDirectory(window);
+                LauncherLogic.CopyBrowserStorageOnce(browser, window);
+                Directory.CreateDirectory(Path.Combine(window, "EBWebView"));
+                Assert(!LauncherLogic.HasOpenedBefore(browser, window), "only setup was shown");
+                Assert(LauncherLogic.IntroToTell(window) == null, "the welcome isn't over");
+                File.WriteAllText(Path.Combine(window, LauncherLogic.IntroFileName), SetupLogic.IntroSkipped);
+                Assert(LauncherLogic.IntroToTell(window) == SetupLogic.IntroSkipped, "skipped, and the app never showed");
+                LauncherLogic.AppWindowOpened(window);
+                Assert(LauncherLogic.IntroToTell(window) == null, "the app knows by itself now");
+                Assert(LauncherLogic.HasOpenedBefore(browser, window), "opened in its own window");
+                Directory.Delete(window, true);
+                Directory.CreateDirectory(Path.Combine(browser, "Default"));
+                Assert(LauncherLogic.HasOpenedBefore(browser, window), "opened in the browser's window");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
         }
 
         private static void TestCopyBrowserStorageOnce()
@@ -1552,6 +1602,23 @@ namespace AutoClipper.Launcher
                         disposedJob,
                         null);
                 }, "disposed job aborts suspended child");
+
+                // A job closed because AutoClipper is closing starts nothing at all.
+                using (NativeMethods.ChildProcessJob closedJob = new NativeMethods.ChildProcessJob())
+                {
+                    closedJob.Close();
+                    AssertThrows<OperationCanceledException>(delegate
+                    {
+                        ChildProcess.Start(
+                            "late-child",
+                            cmdExe,
+                            "/c echo ran > " + LauncherLogic.QuoteArg(sentinel),
+                            null,
+                            null,
+                            closedJob,
+                            null);
+                    }, "a closed job starts nothing");
+                }
                 Thread.Sleep(250);
                 Assert(!File.Exists(sentinel), "suspended child must never run when job assignment fails");
             }

@@ -88,6 +88,9 @@ export function activeDialogPanel(): HTMLElement | null {
  * as its content (so the card you see is the box that's centred, at any size) on the darker
  * scrim, capped to the screen with its content left to scroll inside; below that it fills the
  * screen. `size` doesn't apply to it.
+ *
+ * `variant="screen"` is the whole window (the welcome screen): no scrim and no entrance of its
+ * own, so the page behind never shows through. `size` doesn't apply to it either.
  */
 export function Dialog({
   labelledBy,
@@ -104,12 +107,13 @@ export function Dialog({
   onClose: () => void;
   initialFocus?: RefObject<HTMLElement | null>;
   size?: "md" | "lg";
-  variant?: "panel" | "bare" | "media";
+  variant?: "panel" | "bare" | "media" | "screen";
   className?: string;
   children: ReactNode;
 }) {
   const bare = variant === "bare";
   const media = variant === "media";
+  const screen = variant === "screen";
   const modalRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const overlayHostRef = useRef<HTMLDivElement | null>(null);
@@ -231,26 +235,32 @@ export function Dialog({
       aria-describedby={describedBy}
       tabIndex={-1}
       className={`fixed inset-0 z-50 flex justify-center focus:outline-none ${
-        bare
+        bare || screen
           ? "items-center"
           : media
             ? "items-center lg:p-6"
             : "items-end sm:items-center sm:p-6"
       }`}
     >
-      <div
-        aria-hidden="true"
-        className={`absolute inset-0 motion-safe:animate-scrim-in ${
-          bare || media ? "bg-scrim-strong" : "bg-scrim"
-        }`}
-      />
+      {!screen && (
+        <div
+          aria-hidden="true"
+          className={`absolute inset-0 motion-safe:animate-scrim-in ${
+            bare || media ? "bg-scrim-strong" : "bg-scrim"
+          }`}
+        />
+      )}
       <div
         ref={panelRef}
-        className={`relative flex flex-col motion-safe:animate-dialog-in ${
-          media
-            ? DIALOG_MEDIA_CLASS
-            : `w-full ${PANEL_CLASS[bare ? "bare" : "panel"]}`
-        } ${media ? "" : size === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg"} ${className}`}
+        className={`relative flex flex-col ${
+          screen
+            ? "size-full overflow-hidden bg-surface-canvas"
+            : media
+              ? `motion-safe:animate-dialog-in ${DIALOG_MEDIA_CLASS}`
+              : `w-full motion-safe:animate-dialog-in ${PANEL_CLASS[bare ? "bare" : "panel"]} ${
+                  size === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg"
+                }`
+        } ${className}`}
       >
         {children}
       </div>

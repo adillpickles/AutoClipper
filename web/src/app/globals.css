@@ -18,6 +18,9 @@
 /* Legacy `dark:` classes in older screens always apply: the app has one, dark theme. */
 @custom-variant dark (&:where(:root, :root *));
 
+/* A window about as low as it goes: the welcome screen moves closer together. */
+@custom-variant short (@media (max-height: 600px));
+
 /* The sidebar's remembered state, set on <html> before first paint (see layout.tsx). */
 @custom-variant sidebar-expanded (&:where([data-sidebar="expanded"], [data-sidebar="expanded"] *));
 
@@ -294,6 +297,11 @@
   --animate-dialog-in: dialog-in 200ms var(--ease-out) both;
   --animate-scrim-in: scrim-in 150ms ease-out both;
   --animate-pop-in: pop-in 150ms var(--ease-out) both;
+  /* The welcome screen, slower than the app: a part coming in, a screen or the window going out. */
+  --animate-screen-in: screen-in 850ms var(--ease-out) both;
+  --animate-screen-out: scrim-in 260ms ease-in reverse both;
+  --animate-window-in: scrim-in 450ms ease-out both;
+  --animate-glow-in: scrim-in 1400ms ease-out both;
   --animate-drawer-in: drawer-in 250ms var(--ease-out) both;
   --animate-sheen: sheen 1.6s ease-in-out infinite;
   --animate-signal-rise: signal-rise 700ms var(--ease-out) both;
@@ -340,6 +348,17 @@
   @keyframes dialog-in {
     from {
       transform: translateY(8px) scale(0.985);
+      opacity: 0;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+
+  @keyframes screen-in {
+    from {
+      transform: translateY(14px);
       opacity: 0;
     }
     to {
@@ -420,6 +439,41 @@ body {
 ::selection {
   background: var(--accent-soft);
   color: var(--accent-soft-ink);
+}
+
+/* Nothing of Home shows before the welcome screen (FIRST_RUN_COVER_SCRIPT). It lifts by itself
+   after a while, in case the page never got to decide. */
+html[data-first-run] body::before {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  background: var(--surface-canvas);
+  content: "";
+  animation: first-run-cover 0s 8s forwards;
+}
+@keyframes first-run-cover {
+  to {
+    visibility: hidden;
+  }
+}
+
+/* The welcome screen's quiet purple light, the same as behind the setup page that comes before
+   it (packaging/setup.html). Solid colors: a nearly clear edge rounds to a dark ring. */
+.welcome-glow {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 130vmax;
+  height: 84vmax;
+  margin: -42vmax 0 0 -65vmax;
+  background: radial-gradient(
+    closest-side,
+    #252133,
+    #1b1924 28%,
+    #131218 55%,
+    #100f12 78%,
+    #0e0e10
+  );
 }
 
 /* The sidebar's width follows the remembered state from the first paint. */

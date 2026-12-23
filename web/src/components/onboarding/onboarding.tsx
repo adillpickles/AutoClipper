@@ -1,132 +1,285 @@
 "use client";
 
-// The welcome screen (#355): a short, step-by-step dialog a fresh install shows once (see
-// `@/lib/onboarding` for when). Closing it any way (the last step, "Skip setup", the X or
-// Escape) is remembered; Settings → Help → "Show the welcome screen again" reopens it.
+// The welcome screen (#355): the whole window, one idea per screen, shown once on a fresh
+// install (see `@/lib/onboarding` for when). In AutoClipper's own window the greeting was
+// already said while it downloaded (packaging/setup.html), so this carries on from there with
+// the same light and type. Leaving it any way is remembered; Settings → Help → "Show the welcome
+// screen again" plays it from the start.
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
+import { channelHref } from "@/components/channels/tracked-channels-bar";
 import {
   PREFLIGHT_CHANGED_EVENT,
   usePreflightSetup,
 } from "@/components/shell/use-preflight-setup";
+import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { IconButton } from "@/components/ui/icon-button";
-import { CloseIcon } from "@/components/ui/icons";
 import { getApiClient } from "@/lib/api/client";
+import { requestLinkFocus } from "@/lib/link-focus";
 import {
   markOnboardingDone,
   ONBOARDING_OPEN_EVENT,
   onboardingPossible,
   shouldAutoShowOnboarding,
+  showPage,
+  welcomeSeen,
+  type WelcomeSeen,
 } from "@/lib/onboarding";
 
 import {
-  FIRST_CLIPS_STEP,
+  DONE_STEP,
+  STREAMER_STEP,
   TOOLS_STEP,
   TWITCH_STEP,
-  WELCOME_STEP,
 } from "./builtin-steps";
+import { DownloadLine } from "./download-line";
 import { EXTRA_ONBOARDING_STEPS } from "./extra-steps";
-import type { OnboardingStep } from "./steps";
+import { Greeting } from "./greeting";
+import type { AddedStreamer, OnboardingStep } from "./steps";
 
-/** Every step, in order: optional steps (`./extra-steps`) go before the last one. */
-export function onboardingSteps(
-  extra: readonly OnboardingStep[] = EXTRA_ONBOARDING_STEPS,
-): readonly OnboardingStep[] {
-  return [WELCOME_STEP, TOOLS_STEP, TWITCH_STEP, ...extra, FIRST_CLIPS_STEP];
+/** A screen going out (`--animate-screen-out`), and the window at the end. */
+const SCREEN_OUT_MS = 260;
+const WINDOW_OUT_MS = 600;
+/** How long "That's it." stays. */
+const DONE_MS = 1900;
+/** How long the tools step waits for the checks before it shows without them. */
+const CHECKS_MS = 3000;
+
+/** No fades to wait for: reduced motion, or a browser that can't say. */
+function still(): boolean {
+  return (
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? true
+  );
 }
 
-/** The dots above the step: where you are, out of how many. */
-function StepDots({
-  steps,
-  index,
-}: {
-  steps: readonly OnboardingStep[];
-  index: number;
-}) {
-  return (
-    <ol aria-label="Setup steps" className="flex items-center gap-1.5">
-      {steps.map((step, i) => (
-        <li
-          key={step.id}
-          aria-current={i === index ? "step" : undefined}
-          className={`h-1.5 rounded-pill transition-all duration-300 ${
-            i === index
-              ? "w-6 bg-accent"
-              : i < index
-                ? "w-1.5 bg-accent/60"
-                : "w-1.5 bg-surface-elevated"
-          }`}
-        >
-          <span className="sr-only">
-            {`Step ${i + 1} of ${steps.length}: ${step.label}`}
-          </span>
-        </li>
-      ))}
-    </ol>
-  );
+/**
+ * Every step on the way, in order. The short way, for someone who skipped the greeting, asks for
+ * the essentials only. Otherwise the Twitch keys come up only for a streamer who needs them.
+ */
+export function onboardingSteps(
+  short: boolean,
+  extra: readonly OnboardingStep[] = EXTRA_ONBOARDING_STEPS,
+): readonly OnboardingStep[] {
+  return [TOOLS_STEP, short ? TWITCH_STEP : STREAMER_STEP, ...extra, DONE_STEP];
 }
 
 /** The welcome screen itself. */
 export function Onboarding({
   onClose,
-  steps = onboardingSteps(),
+  seen = null,
+  fadeIn = false,
+  extra,
 }: {
   onClose: () => void;
-  steps?: readonly OnboardingStep[];
+  /** What was already played before the app opened: null starts with the greeting. */
+  seen?: WelcomeSeen;
+  /** Opened over a page someone was looking at, instead of over nothing. */
+  fadeIn?: boolean;
+  extra?: readonly OnboardingStep[];
 }) {
   const titleId = useId();
-  const [index, setIndex] = useState(0);
+  const router = useRouter();
   const preflight = usePreflightSetup();
-  const step = steps[Math.min(index, steps.length - 1)];
-  const { Component } = step;
-  const previousStepRef = useRef(step.id);
+  const [short, setShort] = useState(seen === "skipped");
+  const [current, setCurrent] = useState<string>(
+    seen === null ? "greeting" : TOOLS_STEP.id,
+  );
+  const [leaving, setLeaving] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [streamer, setStreamer] = useState<AddedStreamer | null>(null);
+  const [waitingChannel, setWaitingChannel] = useState("");
+  const [checksLate, setChecksLate] = useState(false);
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  // Home's link box gets the focus once the window has really gone: while it's still there, its
+  // dialog takes the focus back.
+  const focusLink = useRef(false);
+  useEffect(
+    () => () => {
+      if (focusLink.current) window.setTimeout(requestLinkFocus, 0);
+    },
+    [],
+  );
+  useLayoutEffect(showPage, []);
 
-  // Changing steps unmounts the clicked button, so move focus to the new step heading instead
-  // of letting it fall back to <body>.
-  useEffect(() => {
-    if (previousStepRef.current === step.id) return;
-    previousStepRef.current = step.id;
-    const heading = document.getElementById(titleId);
-    if (!heading) return;
-    if (!heading.hasAttribute("tabindex")) {
-      heading.setAttribute("tabindex", "-1");
+  const steps = onboardingSteps(short, extra);
+  const step =
+    steps.find((each) => each.id === current) ??
+    (current === TWITCH_STEP.id ? TWITCH_STEP : null);
+
+  const { report, loadFailed, missingTools, running } = preflight;
+  const toolsMissing =
+    missingTools.length > 0 ||
+    (report?.checks.some(
+      (check) => check.status === "fail" && check.source === "config",
+    ) ??
+      false);
+  const twitchWorks =
+    report?.checks.some(
+      (check) => check.name === "twitch_credentials" && check.status === "ok",
+    ) ?? false;
+
+  /** Fade the screen out, then show another one. */
+  const go = useCallback((id: string) => {
+    window.clearTimeout(timer.current);
+    if (still()) {
+      setCurrent(id);
+      return;
     }
-    heading.focus({ preventScroll: true });
-  }, [step.id, titleId]);
+    setLeaving(true);
+    timer.current = window.setTimeout(() => {
+      setLeaving(false);
+      setCurrent(id);
+    }, SCREEN_OUT_MS);
+  }, []);
 
-  const close = () => onClose();
-  const next = () => {
-    if (index >= steps.length - 1) close();
-    else setIndex(index + 1);
+  /** The step after `id`: the Twitch keys only when they're missing. */
+  const following = (id: string): string => {
+    const after = steps[steps.findIndex((each) => each.id === id) + 1];
+    if (!after) return DONE_STEP.id;
+    return after.id === TWITCH_STEP.id && twitchWorks
+      ? following(after.id)
+      : after.id;
   };
-  const back = () => setIndex(Math.max(0, index - 1));
+  /** The keys a streamer needs are a detour from that streamer's step. */
+  const detour = current === TWITCH_STEP.id && !short;
+  const next = () => go(following(detour ? STREAMER_STEP.id : current));
 
+  // Tools that are there, or on their way after a reload, need no screen: nothing was shown
+  // yet, so there's nothing to fade.
+  if (
+    current === TOOLS_STEP.id &&
+    !leaving &&
+    report !== null &&
+    (!toolsMissing || running)
+  ) {
+    setCurrent(following(TOOLS_STEP.id));
+  }
+  const waitingForChecks =
+    current === TOOLS_STEP.id && report === null && !loadFailed;
+  useEffect(() => {
+    if (!waitingForChecks) return;
+    const late = window.setTimeout(() => setChecksLate(true), CHECKS_MS);
+    return () => window.clearTimeout(late);
+  }, [waitingForChecks]);
+
+  let back: (() => void) | null = null;
+  if (detour) back = () => go(STREAMER_STEP.id);
+  else if (step !== null && current !== TOOLS_STEP.id) {
+    const before = steps[steps.indexOf(step) - 1];
+    if (before && (before.id !== TOOLS_STEP.id || (toolsMissing && !running)))
+      back = () => go(before.id);
+  }
+
+  /** Fade the whole window out. From here on it doesn't open by itself again. */
+  const close = () => {
+    markOnboardingDone();
+    if (closing) return;
+    window.clearTimeout(timer.current);
+    if (still()) {
+      onClose();
+      return;
+    }
+    setClosing(true);
+    timer.current = window.setTimeout(onClose, WINDOW_OUT_MS);
+  };
+
+  // "That's it.": the app gets ready behind it, then it fades to where to go on.
+  const finish = useRef<() => void>(() => {});
+  useEffect(() => {
+    finish.current = () => {
+      focusLink.current = streamer === null;
+      close();
+    };
+  });
+  const login = streamer?.login ?? null;
+  useEffect(() => {
+    if (current !== DONE_STEP.id) return;
+    markOnboardingDone();
+    router.push(login ? channelHref(login) : "/");
+    const stay = window.setTimeout(() => finish.current(), DONE_MS);
+    return () => window.clearTimeout(stay);
+  }, [current, login, router]);
+
+  const greeting = current === "greeting";
   return (
-    <Dialog labelledBy={titleId} onClose={close} size="lg">
+    <Dialog
+      labelledBy={titleId}
+      onClose={() => close()}
+      variant="screen"
+      className={
+        closing
+          ? "pointer-events-none opacity-0 transition-opacity duration-[600ms] ease-in-out"
+          : `transition-opacity ${fadeIn ? "motion-safe:animate-window-in" : ""}`
+      }
+    >
       <div
-        className="flex min-h-0 flex-col gap-5 overflow-y-auto p-5 sm:p-6"
+        aria-hidden="true"
+        className="welcome-glow pointer-events-none motion-safe:animate-glow-in"
+      />
+      <div
+        className="relative min-h-0 flex-1 overflow-y-auto"
         data-testid="onboarding"
-        data-step={step.id}
+        data-step={current}
       >
-        <div className="flex items-center justify-between gap-3">
-          <StepDots steps={steps} index={index} />
-          <IconButton label="Close" tooltip={false} onClick={close}>
-            <CloseIcon className="size-4" />
-          </IconButton>
-        </div>
-        {/* Keyed, so each step starts fresh and plays its own entrance. */}
-        <div key={step.id} className="motion-safe:animate-rise-in">
-          <Component
-            next={next}
-            back={back}
-            close={close}
-            preflight={preflight}
-            titleId={titleId}
-          />
+        {current !== DONE_STEP.id && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="absolute top-5 right-5"
+            onClick={() => {
+              if (greeting) {
+                setShort(true);
+                go(TOOLS_STEP.id);
+              } else close();
+            }}
+          >
+            {greeting ? "Skip intro" : "Skip setup"}
+          </Button>
+        )}
+        <div className="grid min-h-full grid-cols-[minmax(0,1fr)] place-items-center px-5 pt-20 pb-28 sm:px-8 short:pt-10 short:pb-20">
+          <div
+            // Keyed, so each step starts fresh and comes in by itself.
+            key={current}
+            className={`w-full ${leaving ? "pointer-events-none motion-safe:animate-screen-out" : ""}`}
+          >
+            {greeting ? (
+              <Greeting titleId={titleId} onDone={() => go(TOOLS_STEP.id)} />
+            ) : (
+              step &&
+              !(waitingForChecks && !checksLate) && (
+                <step.Component
+                  next={next}
+                  back={back}
+                  keysSaved={detour ? () => go(STREAMER_STEP.id) : next}
+                  preflight={preflight}
+                  titleId={titleId}
+                  streamer={streamer}
+                  setStreamer={(added) => {
+                    setWaitingChannel("");
+                    setStreamer(added);
+                  }}
+                  waitingChannel={waitingChannel}
+                  askForKeys={(channel) => {
+                    setWaitingChannel(channel);
+                    go(TWITCH_STEP.id);
+                  }}
+                />
+              )
+            )}
+          </div>
         </div>
       </div>
+      <DownloadLine preflight={preflight} />
     </Dialog>
   );
 }
@@ -136,47 +289,50 @@ export function Onboarding({
  * the app shell; renders nothing in the browser mock or the sample.
  */
 export function OnboardingLayer() {
-  // Each opening gets a new key, so it starts from the first step.
-  const [session, setSession] = useState<number | null>(null);
-  const nextSessionRef = useRef(0);
+  // Each opening gets a new key, so it starts from the beginning.
+  const [session, setSession] = useState<{
+    key: number;
+    seen: WelcomeSeen;
+    replay: boolean;
+  } | null>(null);
+  const nextKey = useRef(0);
 
   useEffect(() => {
     if (!onboardingPossible()) return;
     let cancelled = false;
     const api = getApiClient();
-    const open = () => {
-      nextSessionRef.current += 1;
-      setSession(nextSessionRef.current);
+    const open = (seen: WelcomeSeen, replay: boolean) => {
+      nextKey.current += 1;
+      setSession({ key: nextKey.current, seen, replay });
     };
     Promise.all([api.getHealth(), api.listJobs({ limit: 1 })])
       .then(([health, library]) => {
-        if (
-          !cancelled &&
-          shouldAutoShowOnboarding({ health, libraryTotal: library.total })
-        ) {
-          setSession((current) => {
-            if (current !== null) return current;
-            nextSessionRef.current += 1;
-            return nextSessionRef.current;
-          });
+        if (cancelled) return;
+        if (shouldAutoShowOnboarding({ health, libraryTotal: library.total })) {
+          if (nextKey.current === 0) open(welcomeSeen(), false);
+          return;
         }
+        showPage();
+        // Someone with a library knows the app: don't hold Home back for this again.
+        if (library.total > 0) markOnboardingDone();
       })
-      .catch(() => {
-        // The server is down or old: the pages say so; the welcome screen just doesn't open.
-      });
-    window.addEventListener(ONBOARDING_OPEN_EVENT, open);
+      // The server is down or old: the pages say so; the welcome screen just doesn't open.
+      .catch(showPage);
+    const replay = () => open(null, true);
+    window.addEventListener(ONBOARDING_OPEN_EVENT, replay);
     return () => {
       cancelled = true;
-      window.removeEventListener(ONBOARDING_OPEN_EVENT, open);
+      window.removeEventListener(ONBOARDING_OPEN_EVENT, replay);
     };
   }, []);
 
   if (session === null) return null;
   return (
     <Onboarding
-      key={session}
+      key={session.key}
+      seen={session.seen}
+      fadeIn={session.replay}
       onClose={() => {
-        markOnboardingDone();
         setSession(null);
         // Tools or keys may have changed: the top bar's setup status checks again.
         window.dispatchEvent(new Event(PREFLIGHT_CHANGED_EVENT));

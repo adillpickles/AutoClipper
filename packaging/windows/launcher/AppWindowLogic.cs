@@ -41,6 +41,16 @@ namespace AutoClipper.Launcher
         public const int LoadTimeoutMs = 75000;
 
         /// <summary>
+        /// How long WebView2 gets to show the setup page before the small setup box takes over and
+        /// the app opens in the browser. The page needs no server, but a slow PC's first WebView2
+        /// needs its time here too.
+        /// </summary>
+        public const int SetupPageTimeoutMs = LoadTimeoutMs;
+
+        /// <summary>How long the window may be empty before it says that it's opening.</summary>
+        public const int QuietOpeningMs = 3000;
+
+        /// <summary>
         /// DevTools (F12, Inspect) only with <c>AUTOCLIPPER_WINDOW=devtools</c>: the page holds the
         /// signed-in session, and people using the app never need them.
         /// </summary>
@@ -51,6 +61,24 @@ namespace AutoClipper.Launcher
 
         /// <summary>How much of a saved window must be on a screen to put it back there.</summary>
         public static readonly Size MinimumVisible = new Size(160, 80);
+
+        /// <summary>
+        /// Whether two addresses are the same local file, however each one escapes its characters.
+        /// </summary>
+        public static bool IsSameFile(string url, string fileUrl)
+        {
+            if (string.Equals(url, fileUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            Uri a;
+            Uri b;
+            return Uri.TryCreate(url, UriKind.Absolute, out a)
+                && Uri.TryCreate(fileUrl, UriKind.Absolute, out b)
+                && a.IsFile
+                && b.IsFile
+                && string.Equals(a.LocalPath, b.LocalPath, StringComparison.OrdinalIgnoreCase);
+        }
 
         public static NavigationAction ClassifyNavigation(string url)
         {

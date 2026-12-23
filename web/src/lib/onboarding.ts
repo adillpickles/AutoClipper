@@ -10,6 +10,16 @@ import type { Health } from "@/lib/api/types";
 /** Where the browser remembers that the welcome screen was closed. */
 export const ONBOARDING_STORAGE_KEY = "autoclipper.onboarding";
 
+/**
+ * Where AutoClipper's window leaves word of the welcome it played while it was downloading:
+ * "intro" (watched) or "skipped". Read here and nowhere else, so it survives a reload and never
+ * leaves this browser; removed once the welcome screen is over.
+ */
+export const FIRST_RUN_STORAGE_KEY = "autoclipper.first-run";
+
+/** What happened to the welcome before the app opened, or null when there was none. */
+export type WelcomeSeen = "intro" | "skipped" | null;
+
 /** Fired on `window` to open the welcome screen again (Settings → Help). */
 export const ONBOARDING_OPEN_EVENT = "autoclipper:onboarding";
 
@@ -22,10 +32,21 @@ export function onboardingDone(): boolean {
   }
 }
 
+/** What AutoClipper's window played before the app opened. */
+export function welcomeSeen(): WelcomeSeen {
+  try {
+    const value = window.localStorage.getItem(FIRST_RUN_STORAGE_KEY);
+    return value === "intro" || value === "skipped" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Remember that the welcome screen was closed, so it doesn't show by itself again. */
 export function markOnboardingDone(): void {
   try {
     window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "done");
+    window.localStorage.removeItem(FIRST_RUN_STORAGE_KEY);
   } catch {
     // Storage blocked: it may show again next time, which is harmless.
   }
@@ -59,4 +80,18 @@ export function shouldAutoShowOnboarding({
   done?: boolean;
 }): boolean {
   return !done && libraryTotal === 0 && onboardingAvailable(health);
+}
+
+/**
+ * Runs in <head> before the first paint (see app/layout.tsx): while the welcome screen may still
+ * open on Home, the page stays behind the plain background, so it never flashes by first.
+ * `showPage` takes the cover off; globals.css does by itself if nothing else could.
+ */
+export const FIRST_RUN_COVER_SCRIPT = `try{if(location.pathname==="/"&&localStorage.getItem(${JSON.stringify(
+  ONBOARDING_STORAGE_KEY,
+)})!=="done")document.documentElement.dataset.firstRun=""}catch(e){}`;
+
+/** Take the cover off the page: the welcome screen is up, or isn't going to be. */
+export function showPage(): void {
+  delete document.documentElement.dataset.firstRun;
 }

@@ -91,9 +91,12 @@ function StepNumber({ n }: { n: number }) {
 export function TwitchKeysForm({
   onSaved,
   submitLabel = "Save and check",
+  centered = false,
 }: {
   onSaved: (report: PreflightReport) => void;
   submitLabel?: string;
+  /** The button as the one main action of a screen (the welcome screen). */
+  centered?: boolean;
 }) {
   const idField = useId();
   const secretField = useId();
@@ -158,8 +161,18 @@ export function TwitchKeysForm({
           />
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" size="sm" disabled={!ready || saving}>
+      <div
+        className={
+          centered
+            ? "mt-4 flex flex-col items-center gap-3 text-center"
+            : "flex flex-wrap items-center gap-3"
+        }
+      >
+        <Button
+          type="submit"
+          size={centered ? "lg" : "sm"}
+          disabled={!ready || saving}
+        >
           {saving && <Spinner className="size-3.5" />}
           {saving ? "Checking with Twitch…" : submitLabel}
         </Button>
