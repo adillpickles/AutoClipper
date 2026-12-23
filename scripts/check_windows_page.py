@@ -13,9 +13,11 @@ import os
 import signal
 import socket
 import struct
+import sys
 import time
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from ctypes import wintypes
 from typing import Any
 
@@ -27,6 +29,35 @@ SWP_NOMOVE_NOZORDER_NOACTIVATE = 0x0016
 PER_MONITOR_V2 = -4
 NARROW_PAGE = "/settings"
 """A page that scrolls at the window's smallest size."""
+BROWSER_ARGUMENTS_VARIABLE = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+BROWSER_ARGUMENTS_POLICY = r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+
+
+@contextmanager
+def devtools_port(exe_name: str, env: dict[str, str]) -> Iterator[int]:
+    """Yield a port where WebView2 answers DevTools when ``exe_name`` starts with ``env``.
+
+    From version 150 on, WebView2 ignores the environment variable when the app runs as an admin,
+    as everything does on GitHub's runners. There only the machine's policy counts, so this sets
+    it, and removes it at the end.
+    """
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port: int = free.getsockname()[1]
+    argument = f"--remote-debugging-port={port}"
+    if sys.platform != "win32" or not ctypes.windll.shell32.IsUserAnAdmin():
+        env[BROWSER_ARGUMENTS_VARIABLE] = argument
+        yield port
+        return
+    import winreg
+
+    env.pop(BROWSER_ARGUMENTS_VARIABLE, None)  # WebView2 skips the policy when it's set.
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, BROWSER_ARGUMENTS_POLICY) as key:
+        winreg.SetValueEx(key, exe_name, 0, winreg.REG_SZ, argument)
+        try:
+            yield port
+        finally:
+            winreg.DeleteValue(key, exe_name)
 
 
 class DevTools:
