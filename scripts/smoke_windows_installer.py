@@ -16,6 +16,8 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
+from check_windows_page import check_comes_back, check_narrow_page
+
 DEFAULT_WEB_PORT = 47300
 DEFAULT_API_PORT = 47301
 SYNCHRONIZE = 0x00100000
@@ -476,7 +478,7 @@ def check_app_window(
     api_port: int,
     timeout_s: float = 120.0,
 ) -> None:
-    """Open AutoClipper's own WebView2 window, wait until it shows the app, then close it.
+    """Open AutoClipper's own WebView2 window, check it once it shows the app, then close it.
 
     Closing it the way its close button does (``WM_CLOSE``) must stop the launcher with exit
     code 0 and free both ports. Falling back to the browser's window fails the check.
@@ -496,6 +498,10 @@ def check_app_window(
 
     window_env = dict(env)
     window_env.pop("AUTOCLIPPER_WINDOW", None)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        debug_port = free.getsockname()[1]
+    window_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={debug_port}"
     cmd = [
         str(launcher_exe),
         "--strict-ports",
@@ -532,6 +538,10 @@ def check_app_window(
                 f"AutoClipper's window never showed the app.\n{_format_logs(logs_dir)}"
             )
         check_window_frame(hwnd)
+        check_narrow_page(hwnd, debug_port, web_port)
+        check_comes_back(debug_port, web_port, api_port)
+        if "signed the window in again" not in new_log():
+            raise RuntimeError(f"Signing in again wasn't logged.\n{_format_logs(logs_dir)}")
         print(f"Window ready (hwnd={hwnd}); closing it.")
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         user32.PostMessageW(ctypes.c_void_p(hwnd), WM_CLOSE, 0, 0)

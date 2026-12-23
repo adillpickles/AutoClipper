@@ -10,6 +10,7 @@ on:
       - "packaging/**"
       - "scripts/package_windows.py"
       - "scripts/smoke_windows_installer.py"
+      - "scripts/check_windows_page.py"
       - "scripts/check_windows_runtime.py"
       - "src/autoclipper/__init__.py"
       - "tests/scripts/test_package_windows.py"
