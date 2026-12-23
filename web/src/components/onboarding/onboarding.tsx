@@ -44,6 +44,7 @@ import {
 import { DownloadLine } from "./download-line";
 import { EXTRA_ONBOARDING_STEPS } from "./extra-steps";
 import { Greeting } from "./greeting";
+import { Rehearsal } from "./rehearsal";
 import type { AddedStreamer, OnboardingStep } from "./steps";
 
 /** A screen going out (`--animate-screen-out`), and the window at the end. */
@@ -51,6 +52,11 @@ const SCREEN_OUT_MS = 260;
 const WINDOW_OUT_MS = 600;
 /** How long "That's it." stays. */
 const DONE_MS = 1900;
+/**
+ * When the page behind it opens: once the words stand still. Drawing a page for the first time on
+ * a PC can stop everything on screen for a moment.
+ */
+const PAGE_MS = 1000;
 /** How long the tools step waits for the checks before it shows without them. */
 const CHECKS_MS = 3000;
 
@@ -205,9 +211,19 @@ export function Onboarding({
   useEffect(() => {
     if (current !== DONE_STEP.id) return;
     markOnboardingDone();
-    router.push(login ? channelHref(login) : "/");
+    let opened = false;
+    const openPage = () => {
+      if (!opened) router.push(login ? channelHref(login) : "/");
+      opened = true;
+    };
+    if (still()) openPage();
+    const open = window.setTimeout(openPage, PAGE_MS);
     const stay = window.setTimeout(() => finish.current(), DONE_MS);
-    return () => window.clearTimeout(stay);
+    return () => {
+      window.clearTimeout(open);
+      window.clearTimeout(stay);
+      openPage(); // Closed before its time.
+    };
   }, [current, login, router]);
 
   const greeting = current === "greeting";
@@ -279,6 +295,7 @@ export function Onboarding({
           </div>
         </div>
       </div>
+      {current === TOOLS_STEP.id && <Rehearsal />}
       <DownloadLine preflight={preflight} />
     </Dialog>
   );

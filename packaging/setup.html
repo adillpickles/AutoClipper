@@ -611,9 +611,11 @@
       const FADE_MS = 650;
       const BREATH_MS = 500; // The empty window before it starts.
       const REHEARSED = ["hi", "welcome", "goes-in", "come-out"]; // What's new in the others is little.
-      const REHEARSED_MS = 40; // A scene in fast-forward...
-      const REHEARSED_FRAMES = 3; // ...then standing still for this many frames, drawn anew...
-      const REHEARSED_MAX_MS = 400; // ...or this long: a hidden window has no frames.
+      const REHEARSED_MS = 80; // A scene in fast-forward...
+      const REHEARSED_FRAMES = 3; // ...then this many frames in a row without a stop...
+      const LAST_FRAMES = 10; // ...and more after the last one, for what it left to draw...
+      const STOP_MS = 50;
+      const REHEARSED_MAX_MS = 800; // ...or this long: a hidden window has no frames.
 
       let timer = 0;
       let started = false;
@@ -675,10 +677,14 @@
           frames = -1;
           if (body.classList.contains("rehearsal")) rehearse(step + 1, start);
         };
+        const wanted = step === REHEARSED.length - 1 ? LAST_FRAMES : REHEARSED_FRAMES;
+        let last = since;
         const frame = () => {
           if (frames < 0) return;
-          if (Date.now() - since >= REHEARSED_MS) frames += 1;
-          if (frames > REHEARSED_FRAMES) next();
+          const now = Date.now();
+          frames = now - since < REHEARSED_MS || now - last > STOP_MS ? 0 : frames + 1;
+          last = now;
+          if (frames >= wanted) next();
           else requestAnimationFrame(frame);
         };
         timer = setTimeout(next, REHEARSED_MAX_MS);

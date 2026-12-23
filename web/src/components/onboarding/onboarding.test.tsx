@@ -429,6 +429,46 @@ describe("Onboarding", () => {
     expect(step()).toBe("twitch");
   });
 
+  it("opens the page behind it once \"That's it.\" stands still, or when it's closed before", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    vi.useFakeTimers();
+    for (const closedAfter of [null, 300]) {
+      state.push.mockClear();
+      const { unmount } = render(
+        <Onboarding onClose={vi.fn()} seen="skipped" />,
+      );
+      await wait(50);
+      click("Later");
+      await wait(300);
+      click("Skip");
+      await wait(300);
+      expect(step()).toBe("done");
+      await wait(closedAfter ?? 900);
+      expect(state.push).not.toHaveBeenCalled();
+      if (closedAfter) unmount();
+      else await wait(200);
+      expect(state.push).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(state.push).toHaveBeenCalledTimes(1);
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it("draws a streamer's pictures once while the tools step stands still, for nobody to see", async () => {
+    vi.useFakeTimers();
+    const { container } = render(<Onboarding onClose={vi.fn()} seen="intro" />);
+    const hidden = () =>
+      (container.ownerDocument.querySelector("[inert] img") ?? null) !== null;
+    await wait(1500);
+    expect(step()).toBe("tools");
+    expect(hidden()).toBe(false);
+    await wait(500);
+    expect(hidden()).toBe(true);
+    expect(screen.queryAllByRole("img")).toHaveLength(0);
+    await wait(1000);
+    expect(hidden()).toBe(false);
+  });
+
   it("asks someone who skipped the intro for the essentials only, both skippable", async () => {
     const onClose = vi.fn();
     const { unmount } = render(<Onboarding onClose={onClose} seen="skipped" />);
