@@ -85,14 +85,14 @@ extension NSWindow {
     }
 }
 
-/// A line of text over an empty or broken page. It can be dragged anywhere, like a title bar.
+/// Covers an empty or broken page, with a line of text when there's something to say. It can be
+/// dragged anywhere, like a title bar.
 @MainActor
 final class NoticeView: NSView {
     private let label = NSTextField(labelWithString: "")
 
     init() {
         super.init(frame: .zero)
-        isHidden = true
         wantsLayer = true
         layer?.backgroundColor = canvas.cgColor
         label.font = .systemFont(ofSize: 13)
@@ -162,6 +162,8 @@ struct PageRecovery {
 extension AppDelegate {
     /// How long the window may stay empty before it says why.
     private static let quietOpening = 3.0
+    /// How long a loaded page gets to draw itself behind the cover.
+    private static let firstPicture = 0.1
     /// How often to look whether the window is still signed in.
     private static let sessionCheck = 5.0
 
@@ -266,12 +268,16 @@ extension AppDelegate {
     }
 
     private func sayOpeningIfSlow() {
-        let page = webView.url
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.quietOpening) { [weak self] in
-            guard let self, !self.showsSetupPage, !self.isAppPage(self.webView.url),
-                self.webView.url == page
-            else { return }
+            guard let self, !self.showsSetupPage, !self.isAppPage(self.webView.url) else { return }
             self.notice.show("Opening AutoClipper...")
+        }
+    }
+
+    /// Show the page that has just loaded. Until its first picture the web view is light gray.
+    func uncover() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstPicture) { [weak self] in
+            self?.notice.isHidden = true
         }
     }
 

@@ -107,7 +107,7 @@ extension AppDelegate: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if showsSetupPage || isAppPage(webView.url) {
-            notice.isHidden = true
+            uncover()
         }
     }
 
