@@ -61,6 +61,91 @@ const show = (page: Page, event: object) =>
 const words = (page: Page) =>
   page.evaluate(() => (window as unknown as { words: string[] }).words);
 
+/** Until a scene plays for real: they're all rehearsed first, unseen. */
+const scene = (page: Page, name: string) =>
+  expect(page.locator("body:not(.rehearsal)")).toHaveAttribute(
+    "data-scene",
+    name,
+    { timeout: 15_000 },
+  );
+
+/** The biggest difference of any pixel from the empty window's color. */
+async function brightest(page: Page): Promise<number> {
+  const picture = (await page.screenshot()).toString("base64");
+  // Read on an empty page: the setup page's own rules allow no such picture.
+  const reader = await page.context().newPage();
+  const most = await reader.evaluate(async (data) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, image.width, image.height).data;
+    let most = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      most = Math.max(
+        most,
+        Math.abs(pixels[i]! - 0x0e),
+        Math.abs(pixels[i + 1]! - 0x0e),
+        Math.abs(pixels[i + 2]! - 0x10),
+      );
+    }
+    return most;
+  }, picture);
+  await reader.close();
+  return most;
+}
+
+test("the rehearsal of the scenes can't be seen, and Skip or an error ends it", async ({
+  page,
+}) => {
+  await open(page);
+  // Hold it on the brightest scene.
+  await page.evaluate(() => {
+    document.body.classList.add("rehearsal");
+    document.body.dataset.scene = "come-out";
+  });
+  await page.waitForTimeout(300);
+  expect(await brightest(page)).toBeLessThanOrEqual(1);
+  await page.evaluate(() => document.body.classList.remove("rehearsal"));
+  await page.waitForTimeout(300);
+  expect(await brightest(page)).toBeGreaterThan(100);
+
+  for (const end of ["skip", "error"]) {
+    await open(page);
+    await page.evaluate(
+      ([progress, error, end]) => {
+        const { show } = window as unknown as { show(event: object): void };
+        show(progress);
+        document.body.dataset.scene = "come-out"; // As far as it goes.
+        void document.body.offsetWidth;
+        if (end === "skip") document.getElementById("skip")!.click();
+        else show(error);
+      },
+      [
+        { ...PROGRESS, intro: true },
+        { ...ERROR, action: "retry" },
+        end,
+      ] as const,
+    );
+    await expect(page.locator("body")).not.toHaveClass(/rehearsal|reset|intro/);
+    // Nothing of the rehearsed scene fades out in sight.
+    expect(
+      await page
+        .locator(".clip")
+        .first()
+        .evaluate((it) => getComputedStyle(it).opacity),
+    ).toBe("0");
+    await expect(page.locator("body")).toHaveAttribute(
+      "data-scene",
+      end === "skip" ? "wait" : "error",
+    );
+  }
+});
+
 for (const size of SIZES) {
   test.describe(`at ${size.width}x${size.height}`, () => {
     test.use({ viewport: size });
@@ -72,11 +157,7 @@ for (const size of SIZES) {
         await open(page);
         await show(page, { ...PROGRESS, intro: true });
         if (name) {
-          await expect(page.locator("body")).toHaveAttribute(
-            "data-scene",
-            name,
-            { timeout: 15_000 },
-          );
+          await scene(page, name);
         }
         await page.getByRole("button", { name: "Skip intro" }).click();
         expect(await words(page)).toEqual(["skip"]);
@@ -108,9 +189,7 @@ for (const size of SIZES) {
       await press();
       await show(page, { ...PROGRESS, intro: true });
       for (const name of ["hi", "welcome", "goes-in", "light-up", "wait"]) {
-        await expect(page.locator("body")).toHaveAttribute("data-scene", name, {
-          timeout: 15_000,
-        });
+        await scene(page, name);
         await press();
       }
       await show(page, { ...ERROR, action: "retry" });

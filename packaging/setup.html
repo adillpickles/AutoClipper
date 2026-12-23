@@ -472,11 +472,15 @@
       .rehearsal #cover {
         display: block;
       }
-      .rehearsal * {
+      .rehearsal :not(#skip),
+      .rehearsal ::before,
+      .rehearsal ::after {
         transition-delay: 0s !important;
         transition-duration: 0.03s !important;
       }
-      .rehearsal.reset * {
+      .rehearsal.reset :not(#skip),
+      .rehearsal.reset ::before,
+      .rehearsal.reset ::after {
         transition: none !important;
       }
 
@@ -659,23 +663,19 @@
        * So the scenes first play in fast-forward behind #cover, while there's nothing to see yet.
        */
       function rehearse(step = 0, start = Date.now()) {
-        const body = document.body;
-        body.classList.add("rehearsal");
         if (step === REHEARSED.length) {
-          body.classList.add("reset");
-          scene("");
-          void body.offsetWidth; // Back to the start before anything may fade again.
-          body.classList.remove("rehearsal", "reset");
+          endRehearsal();
           timer = setTimeout(() => play(0), Math.max(0, start + BREATH_MS - Date.now()));
           return;
         }
+        document.body.classList.add("rehearsal");
         scene(REHEARSED[step]);
         const since = Date.now();
         let frames = 0;
         const next = () => {
           clearTimeout(timer);
           frames = -1;
-          if (body.classList.contains("rehearsal")) rehearse(step + 1, start);
+          if (rehearsing()) rehearse(step + 1, start);
         };
         const wanted = step === REHEARSED.length - 1 ? LAST_FRAMES : REHEARSED_FRAMES;
         let last = since;
@@ -691,6 +691,16 @@
         requestAnimationFrame(frame);
       }
 
+      const rehearsing = () => document.body.classList.contains("rehearsal");
+
+      /** Back to the empty window at once, so nothing fades out in sight. */
+      function endRehearsal() {
+        document.body.classList.add("reset");
+        scene("");
+        void document.body.offsetWidth;
+        document.body.classList.remove("rehearsal", "reset");
+      }
+
       function play(step) {
         const [name, ms, text] = INTRO[step];
         scene(name);
@@ -704,7 +714,8 @@
       function stopIntro() {
         clearTimeout(timer);
         playing = false;
-        document.body.classList.remove("intro", "rehearsal");
+        document.body.classList.remove("intro");
+        if (rehearsing()) endRehearsal();
       }
 
       function endIntro(word) {

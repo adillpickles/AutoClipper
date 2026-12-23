@@ -73,6 +73,8 @@ The page answers with one word: `skip` or `seen` (the welcome was skipped or is 
 
 WebView2 gets 75 seconds to show the page, as long as the app gets. After 3 seconds the window says "Opening AutoClipper..." by itself. When the time is up the small setup box takes over, and the app opens in the browser this time.
 
+Before "Hi", the page plays the welcome's scenes once behind a cover in the window's own color. On a first launch the graphics card builds each new kind of drawing when it first meets it, which can stop the picture for a third of a second; this way it stops while there's nothing to see. It takes about two seconds at most, and Skip or an error ends it at once. The app does the same for its welcome's later steps (`components/onboarding/rehearsal.tsx`).
+
 The window allows the setup page's own `file:` address and nothing else until the app opens, and listens to its words only while it's showing. Whether the welcome was seen or skipped is kept in `app-window/intro.txt`, so someone who closes the window after it isn't greeted twice, not even when setup was over and only the app hadn't shown yet. The first app page then finds it as `autoclipper.first-run` (`intro` or `skipped`) in its `localStorage`: the web app's welcome screen (`web/src/components/onboarding/`) starts at its first step instead of greeting again, and holds Home back until it has decided (`web/src/lib/onboarding.ts`). It's removed when the welcome screen is over and never leaves the PC. Only a first setup greets: anything that was opened before says "Updating AutoClipper".
 
 ### Flags
