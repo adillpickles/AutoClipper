@@ -104,6 +104,16 @@ describe("the head script", () => {
     delete html.dataset.window;
     restoreAppWindow();
     expect(html.dataset.window).toBe("windows");
+    expect(html.hasAttribute("data-maximized")).toBe(false);
+  });
+
+  it("keeps whether the window is maximized too", () => {
+    vi.stubGlobal("autoclipperMaximized", true);
+    restoreAppWindow();
+    expect(html.hasAttribute("data-maximized")).toBe(true);
+    vi.stubGlobal("autoclipperMaximized", false);
+    restoreAppWindow();
+    expect(html.hasAttribute("data-maximized")).toBe(false);
   });
 });
 

@@ -491,7 +491,9 @@ html[data-first-run] body::before {
 
 /* AutoClipper's own window has no title bar: the page's top row moves it, and the Windows one
    gets its buttons from the page (components/window). `app-region` is inherited, so everything
-   in the row that does something says it doesn't move the window. */
+   in the row that does something says it doesn't move the window. Windows puts the areas together
+   in the page's order, whatever lies on top: a drag area takes back what an earlier element
+   under or over it had excluded. */
 html[data-window] {
   --window-top: 32px;
   --topbar-height: 32px;
@@ -510,21 +512,31 @@ html[data-window]
   :is(
     .window-no-drag,
     .window-controls,
+    .page-scrollbar,
     [role="dialog"],
     [data-floating-panel],
     .window-drag :is(a, button, input, select, textarea, summary, [tabindex])
   ) {
   app-region: no-drag;
 }
+/* The narrow menu's X lies over its logo row and comes before it. */
+html[data-window="windows"] [role="dialog"] .app-logo-row {
+  app-region: no-drag;
+}
 /* The editor's buttons, a size smaller so the row stays one with the window's. */
 html[data-window] .editor-bar :is(a, button) {
   height: 32px;
 }
-/* The Mac's buttons are at the top left: the logo moves below them, and a collapsed sidebar is
-   narrower than they are. */
+/* The Mac's buttons are at the top left: the logo moves below them, the top bar of a narrow page
+   beside them, and a collapsed sidebar is narrower than they are. */
 html[data-window="mac"] .app-logo-row {
   height: calc(var(--window-top) + 48px);
   padding-top: var(--window-top);
+}
+@media (width < 48rem) {
+  html[data-window="mac"] .app-topbar {
+    padding-left: calc(var(--window-left) + 0.75rem);
+  }
 }
 @media (width >= 48rem) {
   html[data-window="mac"]:not([data-sidebar="expanded"]) .app-topbar {
@@ -604,11 +616,14 @@ html[data-scrollbars="own"]::-webkit-scrollbar-thumb:active,
 html[data-scrollbars="own"] ::-webkit-scrollbar-thumb:active {
   background-color: rgb(255 255 255 / 0.42);
 }
-@supports not selector(::-webkit-scrollbar) {
-  html[data-scrollbars="own"],
-  html[data-scrollbars="own"] * {
-    scrollbar-color: rgb(255 255 255 / 0.22) transparent;
-    scrollbar-width: thin;
+/* Firefox. In the base layer, so a row that hides its scroll bar still does. */
+@layer base {
+  @supports not selector(::-webkit-scrollbar) {
+    html[data-scrollbars="own"],
+    html[data-scrollbars="own"] * {
+      scrollbar-color: rgb(255 255 255 / 0.22) transparent;
+      scrollbar-width: thin;
+    }
   }
 }
 

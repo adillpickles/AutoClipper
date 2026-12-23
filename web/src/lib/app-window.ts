@@ -16,8 +16,16 @@ export type WindowWord = "minimize" | "maximize" | "close";
  */
 export const APP_WINDOW_SCRIPT = `(function(){try{var h=document.documentElement;window.autoclipperWindow=h.dataset.window;if(!/Mac|iPhone|iPad|iPod|Android/.test(navigator.userAgent))h.dataset.scrollbars="own";var b=function(e){return e.target instanceof Element&&e.target.closest("[data-window-button]")};document.addEventListener("mousedown",function(e){if(b(e))e.preventDefault()},true);document.addEventListener("click",function(e){var x=b(e),w=window.chrome&&window.chrome.webview;if(x&&w)w.postMessage(x.dataset.windowButton)},true)}catch(e){}})()`;
 
-/** What `APP_WINDOW_SCRIPT` noted, for a page that lost its <html> attributes to an error. */
+/**
+ * What `APP_WINDOW_SCRIPT` and the window itself (`autoclipperMaximized`, on Windows) noted, for a
+ * page that lost its <html> attributes to an error.
+ */
 export function restoreAppWindow(): void {
-  const kept = (window as { autoclipperWindow?: string }).autoclipperWindow;
-  if (kept) document.documentElement.dataset.window = kept;
+  const { autoclipperWindow, autoclipperMaximized } = window as {
+    autoclipperWindow?: string;
+    autoclipperMaximized?: boolean;
+  };
+  const html = document.documentElement;
+  if (autoclipperWindow) html.dataset.window = autoclipperWindow;
+  html.toggleAttribute("data-maximized", autoclipperMaximized === true);
 }
