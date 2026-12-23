@@ -29,6 +29,8 @@ SWP_NOMOVE_NOZORDER_NOACTIVATE = 0x0016
 PER_MONITOR_V2 = -4
 NARROW_PAGE = "/settings"
 """A page that scrolls at the window's smallest size."""
+WELCOME_DONE = "localStorage.setItem('autoclipper.onboarding', 'done')"
+"""The welcome screen was closed (web/src/lib/onboarding.ts): a new library's covers every page."""
 BROWSER_ARGUMENTS_VARIABLE = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
 BROWSER_ARGUMENTS_POLICY = r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
 
@@ -170,6 +172,7 @@ def check_narrow_page(hwnd: int, debug_port: int, web_port: int) -> None:
         # Smaller than the window lets itself be: that's its smallest size.
         user32.SetWindowPos(hwnd, None, 0, 0, 100, 100, SWP_NOMOVE_NOZORDER_NOACTIVATE)
         with DevTools(debug_port) as page:
+            page.run(WELCOME_DONE)
             page.call("Page.navigate", url=f"http://127.0.0.1:{web_port}{NARROW_PAGE}")
 
         def expect(what: str, place: str, hit: int) -> None:
