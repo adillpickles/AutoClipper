@@ -1280,7 +1280,17 @@ Candidates whose export isn't available, or that are longer than `export.max_dur
 | `updated_at` | timestamp | |
 | `finished_at` | timestamp \| null | |
 
-`FramedPart` (#313): `start_s` and `end_s` (float, VOD seconds; a part ends where the next starts) and `kind` (open enum): `facecam` (the facecam stacked over the gameplay), `full_camera` (a 9:16 crop centered on the streamer, whose camera fills the frame) or `gameplay` (a 9:16 crop centered on the action). Parts last at least 4 s, and a clip has at most 6.
+`FramedPart` (#313): `start_s` and `end_s` (float, VOD seconds; a part ends where the next starts) and `kind` (open enum): `facecam` (the facecam stacked over the gameplay), `full_camera` (a 9:16 crop centered on the streamer, whose camera fills the frame) or `gameplay` (a 9:16 crop centered on the action). Parts last at least 4 s. A clip has at most 6, or up to 12 when the streamer's camera cuts or moves too far for one crop.
+
+A part also says what it shows of the source frame, exactly as the render cuts it, as regions like `Framing.facecam` (§ 6.7):
+
+| Field | Type | Notes |
+|---|---|---|
+| `crop` | region \| null | The whole 9:16 picture, or the gameplay pane of a `facecam` part |
+| `facecam_crop` | region \| null | The facecam pane of a `facecam` part; `null` for the others |
+| `facecam_fraction` | float \| null | The facecam pane's share of the output's height; set iff `facecam_crop` is |
+
+All three are `null` in a clip that follows people (its crop is `Framing.crop_path`), when the frame couldn't be measured, and for an export made before they were added. Optional: older servers omit them.
 
 ### 6.3 Export stages and failures
 
@@ -1481,7 +1491,7 @@ Like the style, the options matter only when captions are on: reuse (§ 6.1, § 
 | `default_layout` | str | The layout that suits this moment: `stacked` with a facecam, else `center_crop`. The editor starts on the clip's automatic layout instead (§ 6.1a, #268), so an untouched export reuses the automatic render. |
 | `stacked_facecam_fraction` | float | Share of the 1920 px output height the facecam pane gets in a `stacked` export with crop overrides (§ 6.1), between 0 and 1; always present. 0.35 today (a 672 px facecam over 1248 px of gameplay). |
 | `message` | str \| null | Why it's `unavailable`, safe to show; `null` otherwise |
-| `parts` | list<`FramedPart`> \| null | How a `stacked` export of the candidate (or of the trim asked for) is framed, part by part, in VOD seconds (§ 6.2, #313). `null` when the facecam is `configured`, when detection raised, and while not `ready`. Optional: older servers omit it. |
+| `parts` | list<`FramedPart`> \| null | How a `stacked` export of the candidate (or of the trim asked for) is framed, part by part, in VOD seconds (§ 6.2, #313). `null` when the facecam is `configured`, when detection raised, and while not `ready`. A client previews `stacked` by showing the part at the playhead with its `crop` and `facecam_crop` (the first part before the clip, the last after it), until the user moves a box, which frames the whole clip one way; when a part has no `crop` it lays out `facecam` instead. A trim can change the parts, so ask again for a trim once it has settled. Optional: older servers omit it. |
 | `facecam_remembered` | `vod` \| `channel` \| null | Whether that facecam is the one remembered from the VOD's other clips or the channel's other VODs (§ 6.2, #313). Optional: older servers omit it. |
 | `crop_path` | list<`CropPathPoint`> \| null | Where the 9:16 crop of that `stacked` export is over the clip when it's one of people talking to a camera (§ 6.1), in order; the first point is the clip's start. One point when the crop stands still. `null` for every other clip and while not `ready`. A client draws `stacked` as this moving crop, without a facecam pane, until the user sets a box. Optional: older servers omit it. |
 
@@ -1500,7 +1510,16 @@ Like the style, the options matter only when captions are on: reuse (§ 6.1, § 
   "default_layout": "stacked",
   "stacked_facecam_fraction": 0.35,
   "message": null,
-  "parts": [{ "start_s": 118.0, "end_s": 148.0, "kind": "facecam" }],
+  "parts": [
+    {
+      "start_s": 118.0,
+      "end_s": 148.0,
+      "kind": "facecam",
+      "crop": { "x": 0.275, "y": 0.0, "w": 0.4865, "h": 1.0 },
+      "facecam_crop": { "x": 0.02, "y": 0.64, "w": 0.25, "h": 0.2759 },
+      "facecam_fraction": 0.35
+    }
+  ],
   "facecam_remembered": null,
   "crop_path": null
 }

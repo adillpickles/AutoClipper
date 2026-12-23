@@ -194,7 +194,9 @@ def test_a_clip_of_people_is_followed_and_the_editor_gets_the_same_path(
     ]
     assert _path(before) == [(0.5, 0.3, 0), (1.0, 0.7, 0.1)]  # VOD seconds
     assert before["facecam"] is None
-    assert before["parts"] == [{"start_s": 0.5, "end_s": 1.5, "kind": "full_camera"}]
+    (part,) = before["parts"]
+    assert (part["start_s"], part["end_s"], part["kind"]) == (0.5, 1.5, "full_camera")
+    assert part["crop"] is None  # the path says where the crop is
     assert after == before
     assert (export["effective_layout"], export["layout_note_kind"]) == (
         "center_crop",

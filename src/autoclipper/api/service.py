@@ -119,7 +119,8 @@ from autoclipper.export.filenames import (
     collision_key,
     deduplicate_filename,
 )
-from autoclipper.export.framing import ClipFraming, still_moves
+from autoclipper.export.framing import ClipFraming, part_crops, still_moves
+from autoclipper.export.framing import FramedPart as ClipPart
 from autoclipper.export.highlights import (
     HighlightsRequest,
     HighlightsResult,
@@ -8386,15 +8387,29 @@ def _preset_facecam_key(preset: StackedLayout | None) -> str:
 
 
 def _framed_parts(framing: ClipFraming, offset_s: float) -> tuple[FramedPart, ...]:
-    """A framing's parts in VOD seconds: file seconds plus the file's VOD `offset_s`."""
-    return tuple(
-        FramedPart(
+    """A framing's parts in VOD seconds: file seconds plus the file's VOD `offset_s`.
+
+    Each with the crops its render cuts, unless the clip follows people (``crop_path``).
+    """
+
+    def framed(part: ClipPart) -> FramedPart:
+        crops = (
+            None
+            if framing.follow is not None or framing.frame_size is None
+            else part_crops(part, framing.frame_size)
+        )
+        return FramedPart(
             start_s=round(part.start_s + offset_s, 3),
             end_s=round(part.end_s + offset_s, 3),
             kind=part.kind,
+            crop=None if crops is None else FrameRegion.clamped(*crops.main),
+            facecam_crop=None
+            if crops is None or crops.facecam is None
+            else FrameRegion.clamped(*crops.facecam),
+            facecam_fraction=None if crops is None else crops.facecam_fraction,
         )
-        for part in framing.parts
-    )
+
+    return tuple(framed(part) for part in framing.parts)
 
 
 def _framing_without(
