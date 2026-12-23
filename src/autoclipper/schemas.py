@@ -826,8 +826,8 @@ class FramedPart(_Response):
     ``crop`` is the part of the source frame the render cuts out for the gameplay pane or the
     whole picture, and ``facecam_crop`` the one for the facecam pane, which takes
     ``facecam_fraction`` of the height; the last two are set only for ``facecam``. All three are
-    null when the clip follows people (``Framing.crop_path`` has its crop) and for a clip framed
-    before they were added.
+    null when the clip follows people (``Framing.crop_path`` has its crop), for an export with a
+    ``crop`` of its own, and for a clip framed before they were added.
     """
 
     start_s: float

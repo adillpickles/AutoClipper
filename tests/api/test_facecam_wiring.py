@@ -5,6 +5,8 @@ docs/architecture/api-contract.md § 6.1 (reuse), § 6.2 (`parts`, `facecam_reme
 test says otherwise; the media is generated test patterns, never stream footage.
 """
 
+import contextlib
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -800,6 +802,12 @@ def test_the_editor_is_told_exactly_what_each_part_of_the_render_shows(
     assert full["crop"] == shown(camera)
     assert (full["facecam_crop"], full["facecam_fraction"]) == (None, None)
 
+    # An export with a crop of its own shows that crop, not the parts'.
+    box = {"x": 0.0, "y": 0.0, "w": 0.3, "h": 0.9}
+    _, own = _post(client, _export(job_id, start_s=0.0, end_s=12.0, crop=box))
+    (part,) = own["parts"]
+    assert (part["crop"], part["facecam_crop"], part["facecam_fraction"]) == (None, None, None)
+
     # A restarted server answers from the finished clip, without looking again.
     again = make(render=clip_module.render_clip)
     monkeypatch.setattr(clip_module, "detect_facecam", None)
@@ -1170,6 +1178,41 @@ def test_a_split_that_showed_the_full_camera_renders_again_but_not_on_a_guess(
     assert camera["export_id"] != split["export_id"]
     assert [part["kind"] for part in camera["parts"]] == ["full_camera"]
     assert (again_status, again["export_id"]) == (200, camera["export_id"])
+
+
+def test_a_clip_from_an_older_detector_comes_back_only_when_framed_the_same(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+    fake_encode: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """After an update, asking for the same clip makes no second copy of the same video. An old
+    clip that would be framed another way now is never handed out: it stays, beside a new one."""
+    del short_preview_scenario, fake_encode
+    import autoclipper.export.clip as clip_module
+
+    media = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    answer = {"detection": _detection("found", TOP_RIGHT, FACE)}
+    monkeypatch.setattr(clip_module, "detect_facecam", lambda *_, **__: answer["detection"])
+    client = make(render=render_clip)
+    job_id = _job(client, media)
+    _, old = _post(client, _export(job_id))
+    with contextlib.closing(sqlite3.connect(tmp_path / "artifacts" / DEFAULT_DB_NAME)) as db, db:
+        key = db.execute("SELECT layout_key FROM renders").fetchone()[0]
+        # The detector before frames were read at the right moment and people on a stage left out.
+        db.execute("UPDATE renders SET layout_key = ?", (re.sub(":v\\d+:", ":v4:", key, count=1),))
+
+    updated = make(render=render_clip)
+    same_status, same = _post(updated, _export(job_id))
+    answer["detection"] = _detection("not_found")  # a clip of this version would stand
+    moved_status, moved = _post(updated, _export(job_id))
+
+    assert (same_status, same["export_id"]) == (200, old["export_id"])
+    assert moved_status == 201
+    assert moved["export_id"] != old["export_id"]
+    assert updated.get(f"{API}/exports/{old['export_id']}").json()["export_id"] == old["export_id"]
 
 
 def test_a_facecam_gives_way_only_to_the_camera_over_most_of_its_time() -> None:

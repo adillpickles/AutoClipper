@@ -1841,6 +1841,14 @@ describe("ClipEditor", () => {
       ]);
     });
 
+    it("plays the whole frame for a highlights video, whatever the clip's parts", async () => {
+      params.search = "from=highlights&clips=c001";
+      render(<ClipEditor />);
+      const canvas = await readyCanvas();
+      expect(canvas.dataset.layout).toBe("source");
+      expect(canvas.dataset.part).toBeUndefined();
+    });
+
     it("keeps to the boxes with a server that doesn't say what each part shows", async () => {
       api.getFraming.mockResolvedValue({
         ...IN_PARTS,
