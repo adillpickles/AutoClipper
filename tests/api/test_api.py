@@ -6874,3 +6874,50 @@ def test_closing_the_service_stops_the_downloads_its_jobs_would_try_again(
     service.close()
 
     assert stop.is_set()
+
+
+def test_a_render_reports_how_much_of_it_is_encoded(
+    make_client: Callable[..., tuple[TestClient, MockService]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§ 6.3 and § 7.3: the last stage is the longest, so it says how far it is."""
+    seen: list[tuple[str, float | None]] = []
+
+    def look(service: MockService) -> None:
+        progress = next(iter(service._renders.values())).progress
+        assert progress is not None
+        seen.append((progress.stage, progress.stage_fraction))
+
+    class Clip(FakeRenderer):
+        def __call__(self, spec: ClipSpec, /, **options: Any) -> object:  # noqa: ANN401
+            on_fraction = options.pop("on_fraction")
+            assert "facecam_detector" in options
+            del options["facecam_detector"]
+            result = super().__call__(spec, **options)
+            look(service)
+            on_fraction(0.4)
+            look(service)
+            return result
+
+    class Highlights(FakeHighlightsRenderer):
+        def __call__(self, request: HighlightsRequest, /, **options: Any) -> HighlightsResult:  # noqa: ANN401
+            on_fraction = options.pop("on_fraction")
+            result = super().__call__(request, **options)
+            on_fraction(1.2)
+            look(service)
+            return result
+
+    clip, highlights = Clip(), Highlights()
+    # Only the real renderers know how far they are, so these stand in for them.
+    monkeypatch.setattr(service_mod, "render_clip", clip)
+    monkeypatch.setattr(service_mod, "render_highlights", highlights)
+    client, service = make_client(render=clip, highlights_render=highlights)
+    job = done_job(client)
+
+    export = client.post(f"{API}/exports", json=export_body(job["job_id"])).json()
+    assert client.get(f"{API}/exports/{export['export_id']}").json()["state"] == "done"
+    assert seen == [("rendering", None), ("rendering", 0.4)]
+
+    seen.clear()
+    service._renders.clear()
+    client.post(f"{API}/highlights", json={"job_id": job["job_id"]})
+    assert seen == [("rendering", 1.0)]

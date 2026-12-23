@@ -1277,6 +1277,7 @@ def export_clip_with_captions(
     caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE,
     caption_options: CaptionOptions | None = None,
     on_caption_lines: Callable[[Sequence[CaptionLine]], None] | None = None,
+    on_fraction: Callable[[float], None] | None = None,
 ) -> ExportResult:
     """Export `request` with burned-in captions of its speech.
 
@@ -1300,6 +1301,7 @@ def export_clip_with_captions(
         on_caption_lines: Called with the caption lines (clip time) exactly as they are
             burned in, before encoding; an empty list when the clip has no speech or no audio.
             A caller that saves them can show the clip's own words later (#349).
+        on_fraction: As for `export_clip`.
 
     Raises:
         UnknownCaptionStyleError: `caption_style` isn't one of `CAPTION_STYLES`; raised before
@@ -1358,7 +1360,13 @@ def export_clip_with_captions(
             ass.write_text(document, encoding="utf-8")
             return [subtitles_filter(ass)]
 
-        result = export_clip(request, settings=settings, filters_for_cut=filters, runner=runner)
+        result = export_clip(
+            request,
+            settings=settings,
+            filters_for_cut=filters,
+            runner=runner,
+            on_fraction=on_fraction,
+        )
         with contextlib.suppress(OSError):  # TemporaryDirectory removes the rest
             (work / "clip.wav").unlink(missing_ok=True)
     return result

@@ -652,3 +652,20 @@ def test_export_from_the_very_start_of_an_mpegts_whose_audio_starts_first(
     assert result.start_s == pytest.approx(video.start_s)
     assert result.cut.clamped_start
     assert_vertical_h264_aac(result.output, 2.0 - video.start_s)
+
+
+def test_ffmpeg_says_how_far_it_is(
+    tmp_path: Path, make_test_media: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(encode, "ENCODE_REPORT_EVERY_S", 0.01)
+    source = make_test_media("vod.mp4", duration_s=12.0, video_size=(1280, 720))
+    seen: list[float] = []
+    # Slow enough to report more than once, which FFmpeg does twice a second.
+    export_clip(
+        ExportRequest(source, Interval(1.0, 11.0), tmp_path / "clip.mp4", CenterCrop()),
+        settings=EncodeSettings(preset="slow"),
+        on_fraction=seen.append,
+    )
+    assert seen == sorted(seen)
+    assert 0 < seen[0] < 1
+    assert seen[-1] == 1.0

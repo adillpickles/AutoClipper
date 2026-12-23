@@ -7024,8 +7024,14 @@ class MockService:
                 caption_style=caption_style_named(record.caption_style),
                 caption_options=_render_caption_options(record.caption_options),
             )
+            render = self.highlights_render
+            if render is render_highlights:
+                render = functools.partial(
+                    render_highlights,
+                    on_fraction=functools.partial(self._set_render_fraction, record),
+                )
             try:
-                result = self.highlights_render(
+                result = render(
                     request,
                     transcriber=self.transcriber,
                     on_stage=lambda stage: self._set_render_stage(record, stage),
@@ -7095,6 +7101,17 @@ class MockService:
         )
         record.times.updated_at = now
         self._persist_render(record)
+
+    def _set_render_fraction(self, record: _RenderRecord, fraction: float) -> None:
+        """Report how much of the current stage is done (§ 3.4), as FFmpeg encodes."""
+        with self._lock:
+            if record.render_id not in self._renders or record.progress is None:
+                return
+            # In memory only: a restart starts the render over anyway.
+            record.progress = record.progress.model_copy(
+                update={"stage_fraction": round(min(max(fraction, 0.0), 1.0), 4)}
+            )
+            record.times.updated_at = self.clock()
 
     def _finish_render(
         self,
@@ -7447,9 +7464,13 @@ class MockService:
             framings: list[ClipFraming] = []
             caption_lines: list[Sequence[CaptionLine]] = []
             render = self.render
-            if self.facecam_detector is not None and render is render_clip:
-                # The framing's detector finds the facecam for renders too, so both agree.
-                render = functools.partial(render_clip, facecam_detector=self.facecam_detector)
+            if render is render_clip:
+                render = functools.partial(
+                    render_clip,
+                    on_fraction=functools.partial(self._set_render_fraction, record),
+                    # The framing's detector finds the facecam for renders too, so both agree.
+                    facecam_detector=self.facecam_detector,
+                )
             try:
                 result = render(
                     spec,
