@@ -31,9 +31,10 @@ built in one of two ways, chosen per request from the packet list (read without 
   are those keyframes' times.
 - ``decoded``: otherwise (keyframes sparser than the tiles, as in some local recordings, or that
   don't decode on their own, below), every frame is decoded and each tile shows the first frame at
-  or after its slot's centre that an earlier tile hasn't taken. After a gap in the video's timestamps (a Twitch stream that
-  reconnected) the tiles whose centres fall in the gap show the frames just after it, and
-  tiles past the end of the video repeat the last frame shown. `Filmstrip.frame_times_s` are
+  or after its slot's centre that an earlier tile hasn't taken. After a gap in the video's
+  timestamps (a Twitch stream that reconnected) the tiles whose centres fall in the gap show the
+  frames just after it, and tiles past the end of the video repeat the last frame shown.
+  `Filmstrip.frame_times_s` are
   the frames the tiles hold, found by applying the same rule to the packet list.
 
 Either way the frames are picked by an FFmpeg ``select`` expression on their timestamps, scaled,
