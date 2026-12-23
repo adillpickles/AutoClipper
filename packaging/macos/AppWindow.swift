@@ -324,6 +324,8 @@ extension AppDelegate {
             case .nothing:
                 break
             case .giveUp:
+                sessionTimer?.invalidate()
+                sessionTimer = nil
                 notice.show("This page keeps closing.\nClose the window and open AutoClipper again.")
             case .reload:
                 if signedOut, let session {
