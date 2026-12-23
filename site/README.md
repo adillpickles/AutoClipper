@@ -23,9 +23,9 @@ Opening `index.html` directly also works, but some browsers block the font over 
 | Path | What it is |
 | --- | --- |
 | `index.html` | The page, including the Open Graph tags and the inline "ranked moments" chart |
-| `config.js` | The three outside URLs (the hosted sample app, the Windows installer and the repository) and the clip loops; see [Links](#links) |
+| `config.js` | The outside URLs (the hosted sample app, the Windows and Mac downloads and the repository) and the clip loops; see [Links](#links) |
 | `styles.css` | Styles; tokens copied from `web/src/app/globals.css` |
-| `main.js` | Applies `config.js` to the links, the hero's rotating phrase, the scroll motion, the clip loops, the Try it yourself walkthrough loop and the demo video's play-when-visible (the page works without it) |
+| `main.js` | Applies `config.js` to the links, the Mac download's pop-up, the hero's rotating phrase, the scroll motion, the clip loops, the Try it yourself walkthrough loop and the demo video's play-when-visible (the page works without it) |
 | `assets/shot-*.webp` | App screenshots, most from a 1440×900 window at 2× (`shot-results-crop.webp` is the phone crop of the hero; `shot-try.webp` is the sample app with its tour on the "Why it was picked" step, the poster of **Try it yourself**) |
 | `assets/clip-*.webp` | The three clip tiles' stills: the first frame of each tile's loop in `sample-data-v2`, 600×1067 WebP, under 50 KB each |
 | `assets/step-clip.webp` | A frame from a rendered 9:16 clip |
@@ -50,11 +50,18 @@ Subtle and opt-in. The inline script in `<head>` adds `motion` to `<html>` only 
 Every outside URL lives in [`config.js`](config.js):
 
 - `sampleApp`: the hosted sample app. Every "Try it" / "Try the sample" link opens `<sampleApp>/?tour=1`, which starts the sample's tour on its first stream (no job IDs in the link). "See the math on a real stream" (How it works) opens `<sampleApp>/how-it-works` (`data-link="math"`).
-- `download`: the Windows installer, `releases/latest/download/AutoClipper-Setup.exe`. "Download", "Get AutoClipper" and "Download for Windows" start the download, so a published release with that asset must exist before the page goes live.
-- `repo`: the GitHub repository. The header GitHub icon and footer "Source on GitHub" open it; "Releases" and "All releases" open `<repo>/releases` (`data-link="releases"`), "run it from source" opens `<repo>#getting-started` (`data-link="source"`), and "Windows guide" opens `<repo>/blob/main/docs/user/windows-app.md` (`data-link="guide"`).
+- `downloadWindows`: the Windows installer, `releases/latest/download/AutoClipper-Setup.exe`. Both "Download for Windows" buttons start the download, so a published release with that asset must exist before the page goes live.
+- `downloadMac`: the Mac app, `releases/download/<tag>/AutoClipper.dmg`. It's [built and uploaded by hand](../docs/development/mac-app.md#5-release-it), so the link names the release that has it instead of the latest one.
+- `repo`: the GitHub repository. The header GitHub icon and footer "Source on GitHub" open it; "Releases" and "All releases" open `<repo>/releases` (`data-link="releases"`), "run it from source" opens `<repo>#getting-started` (`data-link="source"`), and the two guides open `<repo>/blob/main/docs/user/windows-app.md` and `mac-app.md` (`data-link="guideWindows"` and `"guideMac"`).
 - `loops`: the three clip tiles, in page order, as paths inside the sample app (`sample/media/<job_id>/<candidate>.mp4`) and the seconds to loop. No video goes into git.
 
+The header's "Download" goes to the "Get AutoClipper" card on the page, which has both downloads.
+
 `main.js` applies these to every link marked `data-link`. The same URLs sit in those links' `href`s for visitors without JavaScript. `uv run pytest tests/test_site.py` finds every call to action by section and name and fails if one lost its marker or its `href` drifted from `config.js`. [`site.yml`](../.github/workflows/site.yml) runs it, and a syntax check of the two scripts, on every pull request that touches `site/`.
+
+## Mac steps
+
+macOS stops AutoClipper the first time, because it isn't registered with Apple. So "Download for Mac" also opens a pop-up (`#mac-steps`) with the three steps, and "See the steps" on the download card opens it again. Its small pictures are drawn in `styles.css`. Without JavaScript the link still downloads, and the Mac guide next to it has the steps. When the steps change, change them in [the guide](../docs/user/mac-app.md) too.
 
 ## Updating
 

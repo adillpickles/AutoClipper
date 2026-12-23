@@ -15,6 +15,9 @@ import { startPage } from "../selectors/start";
 const JOB_A = "job_sample_a";
 const JOB_B = "job_sample_b";
 
+/** The website's card with the Windows and Mac downloads (`DOWNLOAD_URL`). */
+const DOWNLOADS = "https://getautoclipper.vercel.app/#get";
+
 /** Console errors, `/api/v1/` requests, and requests to other origins while `page` is used. */
 function watch(page: Page, baseURL: string) {
   const errors: string[] = [];
@@ -252,7 +255,7 @@ test("opening the sample offers the tour, and each action step waits for the act
   // The end card: Download the app is the main action, Explore the sample the quiet one, no Back.
   await sample.tourNext.click();
   await expect(sample.tourStep("done")).toBeVisible();
-  await expect(sample.tourDownload).toHaveAttribute("href", /releases/);
+  await expect(sample.tourDownload).toHaveAttribute("href", DOWNLOADS);
   await expect(sample.tourBack).toHaveCount(0);
   await expect(page.getByText(/couldn't be rendered|try again/i)).toHaveCount(
     0,
@@ -525,7 +528,7 @@ test("both jobs work, direct-link reloads stay healthy, and unsupported setup/se
   await start.vodInput.fill("https://www.twitch.tv/videos/123456789");
   await start.submit.click();
   await expect(sample.noteTitle).toHaveText(/analyze your own streams/i);
-  await expect(sample.noteDownload).toHaveAttribute("href", /releases/);
+  await expect(sample.noteDownload).toHaveAttribute("href", DOWNLOADS);
   await sample.keepExploring.click();
 
   await page.goto("/library");

@@ -1,6 +1,6 @@
 """Checks for the static landing page in site/: its outside links stay in one place.
 
-site/config.js holds the sample app's, the installer's and the repository's URLs; main.js points
+site/config.js holds the sample app's, the downloads' and the repository's URLs; main.js points
 every link marked `data-link` at them. The same URLs sit in those links' hrefs for visitors
 without JavaScript. The page also has to keep what the project page promises (#70): the demo, the
 repository, the app download and the hosted sample, with every local file it names in site/.
@@ -19,25 +19,29 @@ SITE = ROOT / "site"
 REPO = "https://github.com/adillpickles/AutoClipper"
 
 # Every call to action on the page: (where it is, its accessible name, which URL it opens).
-# "top" is the hero, "header" the nav; the rest are section ids. The Try it yourself picture is
-# a second, unlabelled way into the sample (aria-hidden, out of the tab order).
+# "top" is the hero, "header" the nav, "mac-steps" the pop-up; the rest are section ids. The Try
+# it yourself picture is a second, unlabelled way into the sample (aria-hidden, out of the tab
+# order).
 EXPECTED_CTAS = Counter(
     [
         ("header", "Try it", "sample"),
         ("header", "AutoClipper on GitHub", "repo"),
-        ("header", "Download", "download"),
-        ("top", "Get AutoClipper", "download"),
+        ("top", "Download for Windows", "downloadWindows"),
+        ("top", "Download for Mac", "downloadMac"),
         ("top", "Try the sample", "sample"),
         ("how", "See the math on a real stream", "math"),
         ("try", "Try the sample", "sample"),
         ("try", "", "sample"),
-        ("get", "Download for Windows", "download"),
-        ("get", "Windows guide", "guide"),
+        ("get", "Download for Windows", "downloadWindows"),
+        ("get", "Windows guide", "guideWindows"),
+        ("get", "Download for Mac", "downloadMac"),
+        ("get", "Mac guide", "guideMac"),
         ("get", "All releases", "releases"),
-        ("get", "try the sample", "sample"),
+        ("get", "Try the sample", "sample"),
         ("get", "run it from source", "source"),
         ("footer", "Source on GitHub", "repo"),
         ("footer", "Releases", "releases"),
+        ("mac-steps", "Mac guide", "guideMac"),
     ]
 )
 
@@ -55,11 +59,13 @@ def _targets() -> dict[str, str]:
     return {
         "sample": sample_app + "/?tour=1",
         "math": sample_app + "/how-it-works",
-        "download": _config_value("download"),
+        "downloadWindows": _config_value("downloadWindows"),
+        "downloadMac": _config_value("downloadMac"),
         "repo": repo,
         "releases": repo + "/releases",
         "source": repo + "#getting-started",
-        "guide": repo + "/blob/main/docs/user/windows-app.md",
+        "guideWindows": repo + "/blob/main/docs/user/windows-app.md",
+        "guideMac": repo + "/blob/main/docs/user/mac-app.md",
     }
 
 
@@ -94,8 +100,8 @@ class _Page(HTMLParser):
         self.elements.append((tag, values, self._where[-1] if self._where else ""))
         if tag in ("header", "footer"):
             self._where.append(tag)
-        elif tag == "section":
-            self._where.append(values.get("id") or "section")
+        elif tag in ("section", "dialog"):
+            self._where.append(values.get("id") or tag)
         if values.get("data-loop") is not None:
             self.loop_tiles.append(values["data-loop"] or "")
         if values.get("data-walkthrough"):
@@ -110,7 +116,7 @@ class _Page(HTMLParser):
             self.links.append(self._open)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("header", "footer", "section") and self._where:
+        if tag in ("header", "footer", "section", "dialog") and self._where:
             self._where.pop()
         elif tag == "a":
             self._open = None
@@ -133,9 +139,13 @@ def _kind(link: _Link, targets: dict[str, str]) -> str | None:
     sample_host = targets["sample"].split("/?", 1)[0]
     if link.href.startswith(sample_host):
         return "math" if "/how-it-works" in link.href else "sample"
-    if "/releases/latest/download/" in link.href:
-        return "download"
-    for kind in ("repo", "releases", "source", "guide"):
+    if "/releases/" in link.href:
+        name = link.href.rsplit("/", 1)[1]
+        if name.endswith(".exe"):
+            return "downloadWindows"
+        if name.endswith(".dmg"):
+            return "downloadMac"
+    for kind in ("repo", "releases", "source", "guideWindows", "guideMac"):
         if link.href == targets[kind]:
             return kind
     return None
@@ -201,16 +211,15 @@ def test_walkthrough_loop_files_exist_and_stay_small() -> None:
 
 def test_page_gives_the_demo_repo_download_and_sample_links() -> None:
     # What the project page has to offer (#70), wherever it sits on the page: a demo to watch,
-    # the repository, the app download (with the releases page as the way to older versions)
+    # the repository, the app downloads (with the releases page as the way to older versions)
     # and the hosted sample.
     targets = _targets()
     page = _page()
     hrefs = {link.href for link in page.links}
 
-    for kind in ("repo", "download", "releases", "sample"):
+    for kind in ("repo", "downloadWindows", "downloadMac", "releases", "sample"):
         assert targets[kind] in hrefs, f"no link to {targets[kind]}"
     assert targets["repo"] == REPO
-    assert targets["download"].startswith(f"{REPO}/releases/")
 
     demo = [values for tag, values, where in page.elements if tag == "video" and where == "demo"]
     assert len(demo) == 1, "the demo section needs its video"
@@ -224,14 +233,51 @@ def test_page_gives_the_demo_repo_download_and_sample_links() -> None:
     assert sorted(Path(src).suffix for src in sources) == [".mp4", ".webm"]
 
 
-def test_download_is_the_installer_the_packaging_builds() -> None:
+def test_header_download_shows_both_systems() -> None:
+    # "Download" in the header can't know which file someone needs: it goes to the section that
+    # has both.
+    page = _page()
+    assert [link.href for link in page.links if link.name == "Download"] == ["#get"]
+    in_section = {link.marker for link in page.links if link.where == "get"}
+    assert {"downloadWindows", "downloadMac"} <= in_section
+
+
+def test_windows_download_is_the_installer_the_packaging_builds() -> None:
     # The buttons download `releases/latest/download/<name>`: a release whose installer has
     # another name would turn every button into a 404. The installer script names the file.
     script = (ROOT / "packaging/windows/AutoClipper.iss").read_text(encoding="utf-8")
     match = re.search(r"^OutputBaseFilename=(\S+)", script, flags=re.MULTILINE)
     assert match, "packaging/windows/AutoClipper.iss has no OutputBaseFilename"
 
-    assert _targets()["download"] == f"{REPO}/releases/latest/download/{match.group(1)}.exe"
+    expected = f"{REPO}/releases/latest/download/{match.group(1)}.exe"
+    assert _targets()["downloadWindows"] == expected
+
+
+def test_mac_download_names_the_release_that_has_it() -> None:
+    # The Mac app is built by hand on a Mac, so the newest release may not have one: the link
+    # names a release instead of `latest`. The packaging script names the file.
+    script = (ROOT / "scripts/package_macos.py").read_text(encoding="utf-8")
+    name = re.search(r'^APP_NAME = "(\w+)"', script, flags=re.MULTILINE)
+    assert name, "scripts/package_macos.py has no APP_NAME"
+    assert 'dmg = output_dir / f"{APP_NAME}.dmg"' in script
+
+    pattern = rf"{re.escape(REPO)}/releases/download/v\d+\.\d+\.\d+/{name.group(1)}\.dmg"
+    assert re.fullmatch(pattern, _targets()["downloadMac"])
+
+
+def test_mac_download_opens_the_steps() -> None:
+    # Someone who downloads the Mac app sees how to open it the first time, and can see it again.
+    page = _page()
+    dialogs = [values for tag, values, _ in page.elements if tag == "dialog"]
+    assert [values.get("id") for values in dialogs] == ["mac-steps"]
+    assert "open" not in dialogs[0], "the steps open from main.js, not with the page"
+    again = [values for tag, values, _ in page.elements if "data-mac-steps" in values]
+    assert len(again) == 1
+    assert "hidden" in again[0], "without JavaScript the button can't open anything"
+
+    script = (SITE / "main.js").read_text(encoding="utf-8")
+    assert "querySelectorAll('a[data-link=\"downloadMac\"]')" in script
+    assert 'querySelector("#mac-steps")' in script
 
 
 def test_repository_links_follow_config() -> None:
@@ -247,6 +293,7 @@ def test_repository_links_follow_config() -> None:
         )
     assert (ROOT / "LICENSE").is_file()
     assert (ROOT / "docs/user/windows-app.md").is_file()
+    assert (ROOT / "docs/user/mac-app.md").is_file()
 
 
 def test_run_from_source_opens_a_readme_heading() -> None:

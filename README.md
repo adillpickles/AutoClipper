@@ -18,7 +18,7 @@
 
 **Turn a long stream or video into its best clips, ready to post.**
 
-### [▶ Try it in your browser](https://tryautoclipper.vercel.app/?tour=1) &nbsp;·&nbsp; [🌐 Website](https://getautoclipper.vercel.app) &nbsp;·&nbsp; [⬇ Download for Windows](https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe)
+### [▶ Try it in your browser](https://tryautoclipper.vercel.app/?tour=1) &nbsp;·&nbsp; [🌐 Website](https://getautoclipper.vercel.app) &nbsp;·&nbsp; [⬇ Download for Windows or Mac](https://getautoclipper.vercel.app/#get)
 
 <img src="docs/img/title-card.svg" width="100%" alt="Turn a long Twitch VOD into clips worth posting, a week of posts, your best moments, or a highlights reel.">
 
@@ -91,6 +91,8 @@ for clips it hadn't seen. [The full test](experiments/exp-012-better-ranking/REA
 **In your browser:** open the [sample](https://tryautoclipper.vercel.app/?tour=1).
 
 **Windows 10 or 11:** download [`AutoClipper-Setup.exe`](https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe) and run it. The [Windows guide](docs/user/windows-app.md) covers the "Windows protected your PC" prompt and adding your Twitch keys.
+
+**Mac (M1 chip or newer, macOS 14 or newer):** download `AutoClipper.dmg` from the [website](https://getautoclipper.vercel.app/#get). It shows the steps for opening it the first time, which are also in the [Mac guide](docs/user/mac-app.md).
 
 **From source** (macOS, Linux or Windows). You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/). One script installs the rest, including FFmpeg, and opens the app:
 

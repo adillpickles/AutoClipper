@@ -1,4 +1,4 @@
-// Outside links: config.js holds the sample app's, the installer's and the repository's URLs in
+// Outside links: config.js holds the sample app's, the downloads' and the repository's URLs in
 // one place. The hrefs in index.html already carry the same values, so without JavaScript every
 // link still works.
 const SITE = window.AUTOCLIPPER_SITE ?? {};
@@ -8,16 +8,50 @@ const SITE = window.AUTOCLIPPER_SITE ?? {};
   const targets = {
     sample: sampleApp ? `${sampleApp}/?tour=1` : null,
     math: sampleApp ? `${sampleApp}/how-it-works` : null,
-    download: SITE.download ?? null,
+    downloadWindows: SITE.downloadWindows ?? null,
+    downloadMac: SITE.downloadMac ?? null,
     repo,
     releases: repo ? `${repo}/releases` : null,
     source: repo ? `${repo}#getting-started` : null,
-    guide: repo ? `${repo}/blob/main/docs/user/windows-app.md` : null,
+    guideWindows: repo ? `${repo}/blob/main/docs/user/windows-app.md` : null,
+    guideMac: repo ? `${repo}/blob/main/docs/user/mac-app.md` : null,
   };
   for (const link of document.querySelectorAll("a[data-link]")) {
     const href = targets[link.dataset.link];
     if (href) link.href = href;
   }
+})();
+
+// Mac download: the link downloads as usual, and a pop-up shows how to open the app the first
+// time. "See the steps" opens it again. Without JavaScript (or <dialog>) the Mac guide has them.
+(() => {
+  const dialog = document.querySelector("#mac-steps");
+  if (typeof dialog?.showModal !== "function") return;
+  const started = dialog.querySelector("[data-mac-started]");
+  const open = (downloading) => {
+    started.hidden = !downloading;
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+  };
+
+  for (const link of document.querySelectorAll('a[data-link="downloadMac"]')) {
+    link.addEventListener("click", () => open(true));
+  }
+  for (const button of document.querySelectorAll("[data-mac-steps]")) {
+    button.hidden = false;
+    button.addEventListener("click", () => open(false));
+  }
+  dialog.querySelector("[data-mac-close]").addEventListener("click", () => dialog.close());
+  // A press on the dark area around the pop-up closes it; one that only ends there doesn't.
+  dialog.addEventListener("pointerdown", (event) => {
+    const box = dialog.getBoundingClientRect();
+    const inside =
+      event.clientX >= box.left &&
+      event.clientX <= box.right &&
+      event.clientY >= box.top &&
+      event.clientY <= box.bottom;
+    if (!inside) dialog.close();
+  });
 })();
 
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");

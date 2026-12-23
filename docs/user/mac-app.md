@@ -1,15 +1,16 @@
 # AutoClipper for Mac
 
-AutoClipper finds the best moments in a long Twitch stream and turns them into vertical clips or one highlights video. It runs on macOS 14 (Sonoma) or newer, on Apple silicon and Intel Macs.
+AutoClipper finds the best moments in a long Twitch stream and turns them into vertical clips or one highlights video. It runs on Macs with an M1 chip or newer, on macOS 14 (Sonoma) or newer.
 
 ## Install
 
-1. Open **`AutoClipper.dmg`** and drag **AutoClipper** onto **Applications**.
-2. Open AutoClipper from Applications.
+1. Download **`AutoClipper.dmg`** from the [AutoClipper website](https://getautoclipper.vercel.app/#get).
+2. Open it and drag **AutoClipper** onto **Applications**.
+3. Open AutoClipper from Applications. The first time, macOS stops it: the next part shows what to click.
 
 ## If macOS won't open it
 
-AutoClipper isn't registered with Apple yet, so macOS stops it the first time. It may say Apple can't check it for malicious software, or couldn't verify that it's free of malware. Only do this if you got AutoClipper from [its GitHub page](https://github.com/adillpickles/AutoClipper/releases) or built it yourself:
+AutoClipper isn't registered with Apple yet, so macOS stops it the first time. It may say Apple can't check it for malicious software, or couldn't verify that it's free of malware. Only do this if you got AutoClipper from [its website](https://getautoclipper.vercel.app/#get) or [its GitHub page](https://github.com/adillpickles/AutoClipper/releases), or built it yourself:
 
 1. Click **Done**, not **Move to Trash**.
 2. Open **System Settings > Privacy & Security** and scroll down. Next to the line about AutoClipper, click **Open Anyway**.
