@@ -23,9 +23,29 @@ namespace AutoClipper.Launcher
         private static int _passed = 0;
         private static int _failed = 0;
 
+        // What this program does when a test starts it as another process.
+        private const string StartAnotherAndWait = "--start-another-and-wait";
+        private const string JustWait = "--just-wait";
+
         [STAThread]
-        public static int Main()
+        public static int Main(string[] args)
         {
+            if (args.Length > 0)
+            {
+                if (args[0] == StartAnotherAndWait)
+                {
+                    ProcessStartInfo another = new ProcessStartInfo(Application.ExecutablePath, JustWait);
+                    another.UseShellExecute = false;
+                    another.CreateNoWindow = true;
+                    using (Process process = Process.Start(another))
+                    {
+                        Console.WriteLine("GC_PID=" + process.Id);
+                    }
+                }
+                Thread.Sleep(60000);
+                return 0;
+            }
+
             Run("ParseArguments defaults", TestParseArgumentsDefaults);
             Run("ParseArguments overrides", TestParseArgumentsOverrides);
             Run("ParseArguments rejects invalid", TestParseArgumentsInvalid);
@@ -1615,26 +1635,17 @@ namespace AutoClipper.Launcher
 
         private static void TestJobKillsGrandchild()
         {
-            string powershell = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.System),
-                @"WindowsPowerShell\v1.0\powershell.exe");
-            Assert(File.Exists(powershell), "powershell.exe available for grandchild test");
-
             int childPid = 0;
             int grandchildPid = 0;
             ManualResetEvent gotGrandchild = new ManualResetEvent(false);
 
             using (NativeMethods.ChildProcessJob job = new NativeMethods.ChildProcessJob())
             {
-                string script = "$p = Start-Process -FilePath 'powershell.exe' "
-                    + "-ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' "
-                    + "-WindowStyle Hidden -PassThru; "
-                    + "Write-Output ('GC_PID=' + $p.Id); "
-                    + "Start-Sleep -Seconds 60";
+                // Not PowerShell: starting two of them can take over 20 s on a busy PC.
                 using (ChildProcess child = ChildProcess.Start(
                     "grandchild-test",
-                    powershell,
-                    "-NoProfile -NonInteractive -Command " + LauncherLogic.QuoteArg(script),
+                    Application.ExecutablePath,
+                    StartAnotherAndWait,
                     null,
                     null,
                     job,
@@ -1652,7 +1663,7 @@ namespace AutoClipper.Launcher
                     }))
                 {
                     childPid = child.Id;
-                    Assert(gotGrandchild.WaitOne(15000), "timed out waiting for grandchild PID");
+                    Assert(gotGrandchild.WaitOne(45000), "timed out waiting for grandchild PID");
                     Assert(grandchildPid > 0, "valid grandchild PID");
                     Assert(IsProcessAlive(childPid), "child alive before job terminate");
                     Assert(IsProcessAlive(grandchildPid), "grandchild alive before job terminate");
