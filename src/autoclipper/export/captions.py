@@ -90,11 +90,13 @@ from autoclipper.export.reframe import (
 from autoclipper.export.text_width import bold_text_width
 from autoclipper.export.timeline import timeline_window
 from autoclipper.ffmpeg import (
+    FFMPEG,
     TIMELINE_AUDIO_FILTER,
     TIMELINE_OPTIONS,
     FFmpegError,
     Runner,
     ffmpeg_command,
+    find_program,
     probe,
     run_command,
 )
@@ -1223,13 +1225,22 @@ def transcriber_for(model_size: str) -> FasterWhisperTranscriber:
         return transcriber
 
 
-@functools.cache
 def ffmpeg_supports_subtitles() -> bool:
-    """Whether the installed FFmpeg build includes the libass ``subtitles`` filter."""
+    """Whether the installed FFmpeg build includes the libass ``subtitles`` filter.
+
+    The answer is kept per FFmpeg, and only once that FFmpeg gave one: on a first launch the app
+    asks before its tools are downloaded, and captions must come on when they are.
+    """
     try:
-        result = run_command(ffmpeg_command("-hide_banner", "-filters"), timeout_s=10.0)
+        return _lists_subtitles_filter(find_program(FFMPEG))
     except FFmpegError:
         return False
+
+
+@functools.cache
+def _lists_subtitles_filter(ffmpeg: Path) -> bool:
+    """Ask the FFmpeg at `ffmpeg` (`find_program`'s answer, so the one `run_command` starts)."""
+    result = run_command(ffmpeg_command("-hide_banner", "-filters"), timeout_s=10.0)
     stdout = result.stdout.decode("utf-8", errors="replace")
     # Match the filter-name column (e.g. " .. subtitles         V->V ..."), not descriptions.
     return re.search(r"^\s*[A-Z.]{2,}\s+subtitles\s+", stdout, re.MULTILINE) is not None
@@ -1266,6 +1277,7 @@ def export_clip_with_captions(
     caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE,
     caption_options: CaptionOptions | None = None,
     on_caption_lines: Callable[[Sequence[CaptionLine]], None] | None = None,
+    on_fraction: Callable[[float], None] | None = None,
 ) -> ExportResult:
     """Export `request` with burned-in captions of its speech.
 
@@ -1289,6 +1301,7 @@ def export_clip_with_captions(
         on_caption_lines: Called with the caption lines (clip time) exactly as they are
             burned in, before encoding; an empty list when the clip has no speech or no audio.
             A caller that saves them can show the clip's own words later (#349).
+        on_fraction: As for `export_clip`.
 
     Raises:
         UnknownCaptionStyleError: `caption_style` isn't one of `CAPTION_STYLES`; raised before
@@ -1347,7 +1360,13 @@ def export_clip_with_captions(
             ass.write_text(document, encoding="utf-8")
             return [subtitles_filter(ass)]
 
-        result = export_clip(request, settings=settings, filters_for_cut=filters, runner=runner)
+        result = export_clip(
+            request,
+            settings=settings,
+            filters_for_cut=filters,
+            runner=runner,
+            on_fraction=on_fraction,
+        )
         with contextlib.suppress(OSError):  # TemporaryDirectory removes the rest
             (work / "clip.wav").unlink(missing_ok=True)
     return result

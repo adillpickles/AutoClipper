@@ -195,6 +195,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
   state.browserOnly = false;
   state.jobRunner = "pipeline";
@@ -302,6 +303,21 @@ describe("OnboardingLayer", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     // The top bar checks the tools and keys again.
+    expect(changed).toHaveBeenCalledTimes(1);
+    window.removeEventListener(PREFLIGHT_CHANGED_EVENT, changed);
+  });
+
+  it("has the page check its setup again while the window still fades out", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "done");
+    const changed = vi.fn();
+    window.addEventListener(PREFLIGHT_CHANGED_EVENT, changed);
+    render(<OnboardingLayer />);
+    await act(async () => {});
+    act(() => openOnboarding());
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(changed).toHaveBeenCalledTimes(1);
     window.removeEventListener(PREFLIGHT_CHANGED_EVENT, changed);
   });

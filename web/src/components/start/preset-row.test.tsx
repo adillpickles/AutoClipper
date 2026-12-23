@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { PREFLIGHT_CHANGED_EVENT } from "@/components/shell/use-preflight-setup";
 import type { Profile } from "@/lib/api/types";
 
 import { PresetRow } from "./preset-row";
@@ -89,6 +96,34 @@ describe("PresetRow", () => {
     );
     expect(screen.getByTestId("preset-summary").textContent).toBe(
       "Clips · Fill · No captions · Auto",
+    );
+  });
+
+  it("turns captions on once a first launch has downloaded FFmpeg", async () => {
+    const health = {
+      status: "ok",
+      job_runner: "pipeline",
+      captions_available: false,
+      caption_styles: ["classic", "bold"],
+      layouts: ["center_crop", "stacked"],
+    };
+    api.getHealth.mockResolvedValue(health);
+    render(<PresetRow profiles={PROFILES} value="clips" onChange={vi.fn()} />);
+    await screen.findByText("Split facecam · No captions · Auto");
+
+    const changed = () =>
+      act(async () => {
+        window.dispatchEvent(new Event(PREFLIGHT_CHANGED_EVENT));
+      });
+    api.getHealth.mockResolvedValue({ ...health, captions_available: true });
+    await changed();
+    await screen.findByText("Split facecam · Bold captions · Auto");
+
+    // A server that doesn't answer this time leaves the line as it was.
+    api.getHealth.mockRejectedValue(new Error("down"));
+    await changed();
+    expect(screen.getByTestId("preset-summary").textContent).toBe(
+      "Split facecam · Bold captions · Auto",
     );
   });
 });

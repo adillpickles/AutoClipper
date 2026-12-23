@@ -9,6 +9,7 @@ import {
   ScissorsIcon,
   SparkIcon,
 } from "@/components/ui/icons";
+import { PREFLIGHT_CHANGED_EVENT } from "@/components/shell/use-preflight-setup";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getApiClient } from "@/lib/api/client";
 import type { Health, JobOutputs, Profile } from "@/lib/api/types";
@@ -33,21 +34,29 @@ export function profileIcon(profile: Profile, className = "size-4"): ReactNode {
   return outputsIcon(profile.outputs, className);
 }
 
-/** The server's capabilities for the summary line; `undefined` until it answers (or fails). */
+/**
+ * The server's capabilities for the summary line; `undefined` until it answers (or fails). Asked
+ * again when the setup changes: captions need FFmpeg, which a first launch is still downloading.
+ */
 function useHealth(): Health | null | undefined {
   const [health, setHealth] = useState<Health | null | undefined>(undefined);
   useEffect(() => {
     let cancelled = false;
-    Promise.resolve()
-      .then(() => getApiClient().getHealth())
-      .then((next) => {
-        if (!cancelled) setHealth(next ?? null);
-      })
-      .catch(() => {
-        if (!cancelled) setHealth(null);
-      });
+    const ask = () => {
+      Promise.resolve()
+        .then(() => getApiClient().getHealth())
+        .then((next) => {
+          if (!cancelled) setHealth(next ?? null);
+        })
+        .catch(() => {
+          if (!cancelled) setHealth((known) => known ?? null);
+        });
+    };
+    ask();
+    window.addEventListener(PREFLIGHT_CHANGED_EVENT, ask);
     return () => {
       cancelled = true;
+      window.removeEventListener(PREFLIGHT_CHANGED_EVENT, ask);
     };
   }, []);
   return health;

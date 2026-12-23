@@ -18,6 +18,7 @@ analysis uses (`autoclipper.export.timeline`), like every export.
 """
 
 import contextlib
+import functools
 import logging
 import math
 import os
@@ -50,7 +51,6 @@ from autoclipper.export.captions import (
 )
 from autoclipper.export.cut import Interval, IntervalTooShortError, plan_cut
 from autoclipper.export.encode import (
-    ENCODE_SLOTS,
     OUTPUT_AUDIO_CODEC,
     OUTPUT_VIDEO_CODEC,
     EncodeSettings,
@@ -58,6 +58,7 @@ from autoclipper.export.encode import (
     build_export_command,
     encode_timeout_s,
     publish_output,
+    run_encode,
 )
 from autoclipper.export.errors import ExportError
 from autoclipper.export.reframe import PixelRect, ReframePlan
@@ -334,6 +335,7 @@ def render_highlights(
     *,
     transcriber: Transcriber | None = None,
     on_stage: Callable[[Stage], None] | None = None,
+    on_fraction: Callable[[float], None] | None = None,
     settings: EncodeSettings | None = None,
     runner: Runner | None = None,
 ) -> HighlightsResult:
@@ -348,7 +350,9 @@ def render_highlights(
         transcriber: For captions; defaults to faster-whisper with the configured model.
         on_stage: Called with ``obtaining_media`` once the source is opened,
             ``transcribing`` before the first captioned segment and ``rendering`` before the
-            join (api-contract.md § 7.3).
+            join, or before the first segment without captions (api-contract.md § 7.3).
+        on_fraction: Called with the share of the segments cut so far (0-1, by their length),
+            within the stage reported last.
         settings: Encoder settings.
         runner: Executes FFmpeg and FFprobe. Defaults to `run_subprocess`; tests pass a fake.
 
@@ -414,6 +418,8 @@ def render_highlights(
             segment.caption_words is None for segment in request.segments
         ):
             transcriber = transcriber_for(get_settings().whisper_model)
+    else:
+        report("rendering")
     with tempfile.TemporaryDirectory(prefix="autoclipper-highlights-") as work_name:
         work = Path(work_name)
         source_probes: dict[Path, _SourceProbe | None] = {}
@@ -435,10 +441,14 @@ def render_highlights(
                 transcriber=transcriber,
                 settings=encode,
                 runner=runner,
+                on_fraction=None
+                if on_fraction is None
+                else functools.partial(_report_share, on_fraction, segment, planned_s, total_s),
             )
             pieces.append(piece)
             planned_s += duration_s
-        report("rendering")
+        if request.captions:
+            report("rendering")
         video = _join(
             pieces,
             output,
@@ -577,6 +587,17 @@ def _probe_source_once(source: Path, *, runner: Runner | None) -> _SourceProbe |
     return _SourceProbe(key_before, info, source_times, media_start_s, media_end_s)
 
 
+def _report_share(
+    on_fraction: Callable[[float], None],
+    segment: Segment,
+    before_s: float,
+    total_s: float,
+    fraction: float,
+) -> None:
+    """Report `fraction` of `segment` as a share of the whole video, `before_s` s into it."""
+    on_fraction(min(1.0, (before_s + fraction * (segment.end_s - segment.start_s)) / total_s))
+
+
 def _render_segment(
     request: HighlightsRequest,
     index: int,
@@ -586,6 +607,7 @@ def _render_segment(
     transcriber: Transcriber | None,
     settings: EncodeSettings,
     runner: Runner | None,
+    on_fraction: Callable[[float], None] | None,
 ) -> tuple[Path, float]:
     """Cut one segment to a 1920x1080 piece with its share of the fade, and caption it.
 
@@ -745,8 +767,13 @@ def _render_segment(
             video_filters=video_filters,
             audio_filters=audio_filters,
         )
-        with ENCODE_SLOTS:
-            run_command(command, timeout_s=encode_timeout_s(cut.actual.duration_s), runner=runner)
+        run_encode(
+            command,
+            cut.actual.duration_s,
+            timeout_s=encode_timeout_s(cut.actual.duration_s),
+            runner=runner,
+            on_fraction=on_fraction,
+        )
         _check_piece(probe(piece, runner=runner), cut.actual, settings)
     return piece, cut.actual.duration_s
 

@@ -8,7 +8,7 @@ import threading
 import time
 import types
 import wave
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -28,7 +28,15 @@ from autoclipper.export.captions import (
 )
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import ExportRequest
-from autoclipper.ffmpeg import FFMPEG, ffmpeg_command, find_program, run_command
+from autoclipper.ffmpeg import (
+    FFMPEG,
+    CommandResult,
+    FFmpegError,
+    FFmpegNotFoundError,
+    ffmpeg_command,
+    find_program,
+    run_command,
+)
 
 
 def words(*items: tuple[str, float, float]) -> list[Word]:
@@ -223,37 +231,72 @@ def test_captions_available_reflects_faster_whisper_and_ffmpeg_subtitles(
     assert captions.captions_available() is True
 
 
+@pytest.fixture
+def found_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str | None], None]]:
+    """Sets where FFmpeg is found (None: nowhere), with no answer kept from another test."""
+    cached = captions._lists_subtitles_filter  # pyright: ignore[reportPrivateUsage]
+
+    def found(path: str | None) -> None:
+        def find(program: str) -> Path:
+            if path is None:
+                raise FFmpegNotFoundError(program)
+            return Path(path)
+
+        monkeypatch.setattr(captions, "find_program", find)
+
+    cached.cache_clear()
+    found("tools/ffmpeg")
+    yield found
+    cached.cache_clear()
+
+
+def _answers(line: bytes) -> Callable[..., CommandResult]:
+    return lambda *_args, **_kwargs: CommandResult(0, line, b"")
+
+
+ASS_FILTER = b" .. ass               V->V       Render ASS subtitles onto input video.\n"
+SUBTITLES_FILTER = b" .. subtitles         V->V       Render text subtitles onto input video.\n"
+
+
+@pytest.mark.parametrize(("line", "supported"), [(ASS_FILTER, False), (SUBTITLES_FILTER, True)])
 def test_ffmpeg_supports_subtitles_matches_filter_name_not_description(
     monkeypatch: pytest.MonkeyPatch,
+    found_ffmpeg: Callable[[str | None], None],
+    line: bytes,
+    supported: bool,
 ) -> None:
-    from autoclipper.ffmpeg import CommandResult
+    monkeypatch.setattr(captions, "run_command", _answers(line))
+    assert captions.ffmpeg_supports_subtitles() is supported
 
-    captions.ffmpeg_supports_subtitles.cache_clear()
-    try:
-        monkeypatch.setattr(
-            captions,
-            "run_command",
-            lambda *_args, **_kwargs: CommandResult(
-                0,
-                b" .. ass               V->V       Render ASS subtitles onto input video.\n",
-                b"",
-            ),
-        )
-        assert captions.ffmpeg_supports_subtitles() is False
 
-        captions.ffmpeg_supports_subtitles.cache_clear()
-        monkeypatch.setattr(
-            captions,
-            "run_command",
-            lambda *_args, **_kwargs: CommandResult(
-                0,
-                b" .. subtitles         V->V       Render text subtitles onto input video.\n",
-                b"",
-            ),
-        )
-        assert captions.ffmpeg_supports_subtitles() is True
-    finally:
-        captions.ffmpeg_supports_subtitles.cache_clear()
+def test_captions_come_on_when_ffmpeg_is_downloaded_after_the_first_question(
+    monkeypatch: pytest.MonkeyPatch, found_ffmpeg: Callable[[str | None], None]
+) -> None:
+    # A first launch: the app asks before its tools are there.
+    monkeypatch.setattr(captions, "run_command", _answers(SUBTITLES_FILTER))
+    found_ffmpeg(None)
+    assert captions.ffmpeg_supports_subtitles() is False
+    found_ffmpeg("tools/ffmpeg")
+    assert captions.ffmpeg_supports_subtitles() is True
+
+
+def test_another_ffmpeg_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch, found_ffmpeg: Callable[[str | None], None]
+) -> None:
+    monkeypatch.setattr(captions, "run_command", _answers(ASS_FILTER))
+    assert captions.ffmpeg_supports_subtitles() is False
+    found_ffmpeg("managed/ffmpeg")
+    monkeypatch.setattr(captions, "run_command", _answers(SUBTITLES_FILTER))
+    assert captions.ffmpeg_supports_subtitles() is True
+
+
+def test_ffmpeg_that_answered_is_not_asked_again(
+    monkeypatch: pytest.MonkeyPatch, found_ffmpeg: Callable[[str | None], None]
+) -> None:
+    monkeypatch.setattr(captions, "run_command", _answers(SUBTITLES_FILTER))
+    assert captions.ffmpeg_supports_subtitles() is True
+    monkeypatch.setattr(captions, "run_command", _answers(b""))
+    assert captions.ffmpeg_supports_subtitles() is True
 
 
 # --- FFmpeg ------------------------------------------------------------------------------------
@@ -757,17 +800,13 @@ def test_auto_transcript_cache_handles_missing_settings_dir_and_errors(
 
 
 def test_ffmpeg_supports_subtitles_is_false_when_ffmpeg_errors(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, found_ffmpeg: Callable[[str | None], None]
 ) -> None:
-    from autoclipper.ffmpeg import FFmpegError
+    def failing(*_: object, **__: object) -> object:
+        raise FFmpegError("ffmpeg failed")
 
-    captions.ffmpeg_supports_subtitles.cache_clear()
-    try:
-
-        def failing(*_: object, **__: object) -> object:
-            raise FFmpegError("ffmpeg failed")
-
-        monkeypatch.setattr(captions, "run_command", failing)
-        assert captions.ffmpeg_supports_subtitles() is False
-    finally:
-        captions.ffmpeg_supports_subtitles.cache_clear()
+    monkeypatch.setattr(captions, "run_command", failing)
+    assert captions.ffmpeg_supports_subtitles() is False
+    # An error isn't an answer, so it's asked again.
+    monkeypatch.setattr(captions, "run_command", _answers(SUBTITLES_FILTER))
+    assert captions.ffmpeg_supports_subtitles() is True
