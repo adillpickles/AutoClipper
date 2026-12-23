@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CaptionLine, Rect } from "@/lib/api/types";
+import type { CaptionLine, FramedPart, Rect } from "@/lib/api/types";
 import type { SourceSize } from "@/lib/crop";
 
 import { EditorCanvas } from "./editor-canvas";
@@ -203,6 +203,87 @@ describe("where the panes sit", () => {
       ),
     );
     expect(lead()).toBe(video);
+  });
+
+  describe("a clip framed in parts", () => {
+    const WIDE = 81 / 256; // a 9:16 crop of a 16:9 frame
+    const PARTS: FramedPart[] = [
+      {
+        start_s: 100,
+        end_s: 105,
+        kind: "full_camera",
+        crop: { x: 0.1, y: 0, w: WIDE, h: 1 },
+      },
+      {
+        start_s: 105,
+        end_s: 110,
+        kind: "facecam",
+        crop: { x: 0.3, y: 0, w: WIDE / 0.6, h: 1 },
+        facecam_crop: { x: 0.7, y: 0, w: 0.25, h: 0.316 },
+        facecam_fraction: 0.4,
+      },
+      {
+        start_s: 110,
+        end_s: 115,
+        kind: "gameplay",
+        crop: { x: 0.6, y: 0, w: WIDE, h: 1 },
+      },
+    ];
+    const split: Partial<CanvasProps> = {
+      layout: "stacked",
+      facecamCrop: FACECAM_CROP,
+      parts: PARTS,
+      mediaStartS: 90,
+    };
+    /** The left edge of what the lead video shows, across the source frame. */
+    const shownLeft = () => -pct(lead().style.left) / pct(lead().style.width);
+
+    it("shows the part under the playhead, as the render does", () => {
+      for (const [playheadS, layout, left] of [
+        [98, "center_crop", 0.1], // before the clip
+        [104.9, "center_crop", 0.1],
+        [105, "stacked", 0.3], // right on the cut
+        [109, "stacked", 0.3],
+        [112, "center_crop", 0.6],
+        [120, "center_crop", 0.6], // after it
+      ] as const) {
+        renderCanvas({ ...split, playheadS });
+        expect(canvas().dataset.layout).toBe(layout);
+        expect(shownLeft()).toBeCloseTo(left, 3);
+        const facecamPane = screen.queryByTestId("facecam-pane");
+        if (layout === "stacked") {
+          expect(pct(facecamPane!.style.height)).toBeCloseTo(40, 3);
+          expect(pct(paneOf(lead()).style.top)).toBeCloseTo(40, 3);
+          const copy = facecamPane!.querySelector("video")!;
+          expect(-pct(copy.style.left) / pct(copy.style.width)).toBeCloseTo(
+            0.7,
+            2,
+          );
+        } else {
+          expect(facecamPane).toBeNull();
+          expect(pct(paneOf(lead()).style.height)).toBeCloseTo(100, 3);
+        }
+        cleanup();
+      }
+    });
+
+    it("changes with the parts while it plays, on the same videos", async () => {
+      renderCanvas({ ...split, playing: true, playheadS: 101 });
+      const video = lead();
+      const copy = videos().find((each) => each !== video)!;
+      expect(shownLeft()).toBeCloseTo(0.1, 3);
+
+      video.currentTime = 16;
+      await vi.waitFor(() => expect(canvas().dataset.part).toBe("facecam"));
+      expect(canvas().dataset.layout).toBe("stacked");
+      expect(screen.getByTestId("facecam-pane").contains(copy)).toBe(true);
+
+      video.currentTime = 21;
+      await vi.waitFor(() => expect(canvas().dataset.part).toBe("gameplay"));
+      expect(shownLeft()).toBeCloseTo(0.6, 3);
+      expect(lead()).toBe(video);
+      expect(videos()).toContain(copy); // still loaded for the next facecam part
+    });
   });
 
   it("shows the whole frame when Fill has no main crop", () => {

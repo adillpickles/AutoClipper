@@ -29,7 +29,11 @@ moves within a part, so it can't jitter or chase noise.
 median of the streamer's faces in it. When the faces move farther apart than one 9:16 crop can
 hold (the streamer walks across the room), the part is split where the face leaves the crop
 centered on the faces so far, each piece with its own fixed focus. A piece shorter than
-`MIN_PART_S` joins its neighbours, and a split that would pass `MAX_PARTS` isn't made.
+`MIN_PART_S` joins its neighbours. A camera that cuts every few seconds needs more pieces than a
+clip that switches between the facecam and the gameplay, so these may take the clip up to
+`MAX_CAMERA_PARTS`; a split that would pass that isn't made. A part one crop can't hold every face
+of is centered so the most faces are whole (`_holding_center`): the median of faces at the left
+and in the middle can cut through both.
 
 **People talking** (`following`). When no part shows a facecam and the clip is of people talking
 (`autoclipper.export.speaker`), one crop follows them instead and the clip is one
@@ -60,10 +64,13 @@ from autoclipper.export.reframe import (
     CropMove,
     FixedRegion,
     FollowLayout,
+    InvalidLayoutError,
     Layout,
     LayoutPart,
+    ReframePlan,
     StackedLayout,
     TimedLayout,
+    plan_reframe,
 )
 
 # A part lasts at least this long; one between two parts framed alike, at least `MIN_GAP_S`
@@ -71,6 +78,11 @@ from autoclipper.export.reframe import (
 MIN_PART_S: Final = 4.0
 MIN_GAP_S: Final = 7.5
 MAX_PARTS: Final = 6
+# With the pieces a moving or cutting camera adds (`_split_moving_camera`).
+MAX_CAMERA_PARTS: Final = 12
+# A part's crop leaves the median of its faces only when it cuts more than this share of them
+# there: one lean out of the picture isn't worth moving off the spot the person is in.
+_MAX_CUT_SHARE: Final = 0.25
 # The crop moves toward the action only when its window then holds this many times the change
 # the centered window does, and the whole picture changed by at least this many gray levels on
 # average per sample.
@@ -129,6 +141,7 @@ class ClipFraming:
         remembered: ``vod`` or ``channel`` when the facecam is the one remembered from the
             VOD's other clips or the channel's other VODs, confirmed in this clip; else None.
         follow: The layout that follows the people in the clip (`following`), or None.
+        frame_size: The source frame's width and height in pixels, when it was measured.
     """
 
     parts: tuple[FramedPart, ...]
@@ -137,6 +150,7 @@ class ClipFraming:
     facecam_source: FacecamSource | None = None
     remembered: Literal["vod", "channel"] | None = None
     follow: FollowLayout | None = None
+    frame_size: tuple[int, int] | None = None
 
     @property
     def per_part(self) -> bool:
@@ -204,6 +218,48 @@ class ClipFraming:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class PartCrops:
+    """What a part's render cuts out of the source frame, as shares of its width and height.
+
+    Attributes:
+        main: The gameplay pane's crop, or the whole picture's when there's no facecam pane.
+        facecam: The facecam pane's crop, or None without one.
+        facecam_fraction: The facecam pane's share of the output's height, or None without one.
+    """
+
+    main: Region
+    facecam: Region | None = None
+    facecam_fraction: float | None = None
+
+
+def part_crops(part: FramedPart, frame_size: tuple[int, int]) -> PartCrops | None:
+    """The exact crops `part` renders with, from the same plan the render uses (`plan_reframe`).
+
+    None when the frame is too small to render, or a pane doesn't fill its place (a preset region
+    shown whole on black).
+    """
+    width, height = frame_size
+
+    def region(plan: ReframePlan) -> Region:
+        crop = plan.crop
+        return (crop.x / width, crop.y / height, crop.width / width, crop.height / height)
+
+    def fills(plan: ReframePlan) -> bool:
+        return (plan.scaled_width, plan.scaled_height) == (plan.output_width, plan.output_height)
+
+    try:
+        if isinstance(part.layout, CenterCrop):
+            return PartCrops(region(plan_reframe(part.layout, width, height)))
+        panes = plan_reframe(part.layout, width, height)
+    except InvalidLayoutError:
+        return None
+    if not fills(panes.top) or not fills(panes.bottom):
+        return None
+    share = panes.top.output_height / panes.output_height
+    return PartCrops(region(panes.bottom), region(panes.top), share)
+
+
 def following(framing: ClipFraming, interval: Interval, moves: tuple[CropMove, ...]) -> ClipFraming:
     """`framing`, of a clip no part of which shows a facecam, with its crop following `moves`."""
     base = framing.layout(interval)
@@ -212,6 +268,7 @@ def following(framing: ClipFraming, interval: Interval, moves: tuple[CropMove, .
         parts=(FramedPart(interval.start_s, interval.end_s, "full_camera", CenterCrop()),),
         detection=framing.detection,
         follow=FollowLayout(moves, base),
+        frame_size=framing.frame_size,
     )
 
 
@@ -321,12 +378,12 @@ def _split_moving_camera(
     the next face would leave the crop centered on the median of the faces since the last cut.
     A piece shorter than `MIN_PART_S` (a step aside for a moment) isn't a place of its own: its
     faces are left out and the rest grouped again. A run is left whole when its pieces would take
-    the clip past `MAX_PARTS`.
+    the clip past `MAX_CAMERA_PARTS`.
     """
     out: list[_Run] = []
     for index, run in enumerate(runs):
         pieces = _camera_pieces(run, samples, window) if run.kind == "full_camera" else [run]
-        if len(out) + len(pieces) + (len(runs) - index - 1) > MAX_PARTS:
+        if len(out) + len(pieces) + (len(runs) - index - 1) > MAX_CAMERA_PARTS:
             pieces = [run]
         out.extend(pieces)
     return out
@@ -455,10 +512,41 @@ def _pane_window(layout: StackedLayout | None, aspect: float) -> float:
     return min(1.0, OUTPUT_WIDTH / height / aspect)
 
 
-def _median_center(faces: Sequence[Region]) -> float | None:
+def _holding_center(faces: Sequence[Region], window: float) -> float | None:
+    """Where to center a crop `window` wide (0-1 of the frame) on `faces`; None without any.
+
+    The median of their centers, unless the crop there cuts more than `_MAX_CUT_SHARE` of the
+    faces. Then the crop holds as many as one can: it's centered on those (their median, or the
+    middle of the space they take when that would cut one), and of two crops that hold as many,
+    the one nearer the median of all of them wins.
+    """
     if not faces:
         return None
-    return round(float(np.median([f[0] + f[2] / 2 for f in faces])), 3)
+    median = float(np.median([f[0] + f[2] / 2 for f in faces]))
+
+    def held(center: float) -> list[Region]:
+        # The crop never leaves the frame, so near a side it reaches further in.
+        left = min(max(center - window / 2, 0.0), 1.0 - window)
+        return [f for f in faces if left - 1e-6 <= f[0] and f[0] + f[2] <= left + window + 1e-6]
+
+    def around(kept: Sequence[Region]) -> float:
+        middle = float(np.median([f[0] + f[2] / 2 for f in kept]))
+        if len(held(middle)) >= len(kept):
+            return middle
+        return (min(f[0] for f in kept) + max(f[0] + f[2] for f in kept)) / 2
+
+    if len(faces) - len(held(median)) <= _MAX_CUT_SHARE * len(faces):
+        return round(median, 3)
+    best = median
+    # The fullest crop can always be moved until a face touches its left side.
+    for kept in [held(f[0] + window / 2) for f in faces]:
+        if not kept:
+            continue
+        center = around(kept)
+        gain = len(held(center)) - len(held(best))
+        if gain > 0 or (gain == 0 and abs(center - median) < abs(best - median)):
+            best = center
+    return round(best, 3)
 
 
 def _median_face(faces: Sequence[Region]) -> Region | None:
@@ -566,7 +654,7 @@ def plan_parts(
             faces = [s.face for s in mine if s.state == "full_camera" and s.face is not None]
             if not faces and detection is not None and detection.face is not None:
                 faces = [detection.face]
-            focus = _median_center(faces)
+            focus = _holding_center(faces, _pane_window(None, aspect))
             layout = CenterCrop(focus=focus)
         else:
             focus = action_focus(mine, _pane_window(None, aspect), exclude=region)

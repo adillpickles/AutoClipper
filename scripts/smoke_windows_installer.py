@@ -16,7 +16,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from check_windows_page import check_comes_back, check_narrow_page
+from check_windows_page import check_comes_back, check_narrow_page, devtools_port
 
 DEFAULT_WEB_PORT = 47300
 DEFAULT_API_PORT = 47301
@@ -476,12 +476,14 @@ def check_app_window(
     *,
     web_port: int,
     api_port: int,
+    debug_port: int,
     timeout_s: float = 120.0,
 ) -> None:
     """Open AutoClipper's own WebView2 window, check it once it shows the app, then close it.
 
     Closing it the way its close button does (``WM_CLOSE``) must stop the launcher with exit
     code 0 and free both ports. Falling back to the browser's window fails the check.
+    ``debug_port`` is where the page answers (``devtools_port``).
     """
     logs_dir = data_dir / "logs"
     launcher_log = logs_dir / "launcher.log"
@@ -498,10 +500,6 @@ def check_app_window(
 
     window_env = dict(env)
     window_env.pop("AUTOCLIPPER_WINDOW", None)
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        debug_port = free.getsockname()[1]
-    window_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={debug_port}"
     cmd = [
         str(launcher_exe),
         "--strict-ports",
@@ -752,7 +750,16 @@ def run_smoke_test(
 
         # 9b. AutoClipper's own window opens (not the browser) and closing it stops everything.
         if check_window:
-            check_app_window(launcher_exe, data_dir, env, web_port=web_port, api_port=api_port)
+            window_env = dict(env)
+            with devtools_port(launcher_exe.name, window_env) as debug_port:
+                check_app_window(
+                    launcher_exe,
+                    data_dir,
+                    window_env,
+                    web_port=web_port,
+                    api_port=api_port,
+                    debug_port=debug_port,
+                )
 
         # 10. A junction at runtime or .venv (to a sentinel folder outside the install): upgrade,
         # repair and uninstall each refuse before touching a file, and the sentinel survives.

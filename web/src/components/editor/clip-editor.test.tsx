@@ -1766,6 +1766,105 @@ describe("ClipEditor", () => {
     });
   });
 
+  describe("a clip whose framing changes part-way", () => {
+    const WIDE = 81 / 256;
+    const IN_PARTS: Framing = {
+      ...FRAMING_READY,
+      parts: [
+        {
+          start_s: 118,
+          end_s: 130,
+          kind: "full_camera",
+          crop: { x: 0.1, y: 0, w: WIDE, h: 1 },
+        },
+        {
+          start_s: 130,
+          end_s: 148,
+          kind: "facecam",
+          crop: { x: 0.3, y: 0, w: WIDE / 0.65, h: 1 },
+          facecam_crop: { x: 0.02, y: 0.64, w: 0.25, h: 0.28 },
+          facecam_fraction: 0.35,
+        },
+      ],
+    };
+    const shownLeft = () => {
+      const { left, width } = screen.getByLabelText("Preview of clip 1").style;
+      return -Number.parseFloat(left) / Number.parseFloat(width);
+    };
+
+    beforeEach(() => {
+      api.getJob.mockResolvedValue(
+        makeJob(jobOptions({ layout: "stacked", captions: false })),
+      );
+      api.getResult.mockResolvedValue(RESULT);
+      api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+      api.getFraming.mockResolvedValue(IN_PARTS);
+    });
+
+    it("previews the part under the playhead, and a box set by hand throughout", async () => {
+      render(<ClipEditor />);
+      const canvas = await readyCanvas();
+      expect(canvas.dataset.layout).toBe("center_crop");
+      expect(shownLeft()).toBeCloseTo(0.1, 3);
+
+      fireEvent.click(screen.getByRole("button", { name: /^Crop/ }));
+      fireEvent.keyDown(screen.getByRole("group", { name: /^Content/ }), {
+        key: "ArrowLeft",
+      });
+      await vi.waitFor(() => expect(canvas.dataset.layout).toBe("stacked"));
+      expect(canvas.dataset.part).toBeUndefined();
+
+      fireEvent.click(screen.getByRole("button", { name: "Reset framing" }));
+      await vi.waitFor(() => expect(canvas.dataset.part).toBe("full_camera"));
+      expect(shownLeft()).toBeCloseTo(0.1, 3);
+    });
+
+    it("asks for the framing of a new trim once it settles", async () => {
+      render(<ClipEditor />);
+      const canvas = await readyCanvas();
+      await waitForMediaLimits();
+      api.getFraming.mockResolvedValue({
+        ...IN_PARTS,
+        parts: [{ ...IN_PARTS.parts![1]!, start_s: 120 }],
+      });
+
+      nudge("start", 2);
+
+      await vi.waitFor(
+        () => expect(canvas.dataset.layout).toBe("stacked"),
+        3000,
+      );
+      expect(api.getFraming.mock.calls.at(-1)).toEqual([
+        "job_1",
+        "c001",
+        { start_s: 120, end_s: 148 },
+      ]);
+    });
+
+    it("plays the whole frame for a highlights video, whatever the clip's parts", async () => {
+      params.search = "from=highlights&clips=c001";
+      render(<ClipEditor />);
+      const canvas = await readyCanvas();
+      expect(canvas.dataset.layout).toBe("source");
+      expect(canvas.dataset.part).toBeUndefined();
+    });
+
+    it("keeps to the boxes with a server that doesn't say what each part shows", async () => {
+      api.getFraming.mockResolvedValue({
+        ...IN_PARTS,
+        parts: IN_PARTS.parts!.map(({ start_s, end_s, kind }) => ({
+          start_s,
+          end_s,
+          kind,
+        })),
+      });
+      render(<ClipEditor />);
+      const canvas = await readyCanvas();
+      expect(canvas.dataset.layout).toBe("stacked");
+      expect(canvas.dataset.part).toBeUndefined();
+    });
+  });
+
   it("shows a skeleton over the canvas while the framing is prepared, polling until ready", async () => {
     api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
     api.getResult.mockResolvedValue(RESULT);

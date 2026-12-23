@@ -1,6 +1,7 @@
 """Edge cases of error paths and background-item guards in autoclipper.api.service."""
 
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -219,7 +220,9 @@ def test_update_profiles_checks_layout_and_caption_style_fields(
 def test_candidate_captions_prefers_the_newest_captioned_render(
     make_service: Callable[..., MockService], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    service = make_service()
+    # Both finish in the same moment (Windows' clock can stand still for 15 ms).
+    now = datetime(2026, 7, 14, tzinfo=UTC)
+    service = make_service(clock=lambda: now)
     job, _ = service.create_job(CreateJobRequest(vod=VOD))
     first = service.create_export(
         CreateExportRequest(

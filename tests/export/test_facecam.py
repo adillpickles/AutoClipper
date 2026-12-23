@@ -56,7 +56,14 @@ from autoclipper.export.facecam import (
 )
 from autoclipper.export.facecam_memory import FacecamMemory, FacecamObservation
 from autoclipper.export.reframe import CenterCrop, StackedLayout, stacked_layout_from_region
-from autoclipper.ffmpeg import CommandResult, FFmpegCommand, FFmpegError, FFmpegExitError
+from autoclipper.ffmpeg import (
+    CommandResult,
+    FFmpegCommand,
+    FFmpegError,
+    FFmpegExitError,
+    ffmpeg_command,
+    run_command,
+)
 
 WIDTH, HEIGHT = 640, 360
 BOTTOM_LEFT_CAM: Region = (0.0, 0.6, 0.3, 0.4)
@@ -336,9 +343,41 @@ def test_read_gray_frame_seeks_to_a_keyframe_and_scales_down(tmp_path: Path) -> 
     assert frame is not None
     assert frame.shape == (HEIGHT, WIDTH)
     args = fake.commands[0].args
-    assert args[args.index("-skip_frame") + 1] == "nokey"
+    assert "-noaccurate_seek" in args  # the first frame decoded is the keyframe
+    assert "-skip_frame" not in args
     assert args[args.index("-ss") + 1] == "3.250"
     assert "scale=640:-2:flags=area,format=gray" in args
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("colour", [False, True], ids=["gray", "colour"])
+def test_a_frame_is_read_from_its_own_moment_when_keyframes_decode_out_of_order(
+    tmp_path: Path, colour: bool
+) -> None:
+    """In H.264 with open GOPs, skipping to keyframes handed out one from seconds away."""
+    video = tmp_path / "open-gop.mp4"
+    # Each second is six gray levels brighter than the one before, with a keyframe every 2 s.
+    picture = "nullsrc=s=640x360:r=10:d=30,geq=lum='20+6*floor(N/10)':cb=128:cr=128,format=yuv420p"
+    command = ffmpeg_command(
+        *("-f", "lavfi", "-i", picture),
+        *("-c:v", "libx264", "-preset", "fast", "-g", "20", "-sc_threshold", "0"),
+        *("-x264-params", "open-gop=1"),
+        video,
+    )
+    run_command(command, timeout_s=60.0)
+    times = [1.5, 5.5, 9.5, 13.5, 17.5, 21.5, 25.5]
+
+    frames = (
+        [frame[:, :, 0] for _, frame in read_frames(video, times)]
+        if colour
+        else read_gray_frames(video, times)
+    )
+
+    # Luma 20-200 is stretched to the full range on its way to gray or BGR.
+    seconds = [(float(frame.mean()) * 219 / 255 + 16 - 20) / 6 for frame in frames]
+    assert len(seconds) == len(times)
+    for time_s, second in zip(times, seconds, strict=True):
+        assert time_s - 2.6 <= second <= time_s
 
 
 def test_read_gray_frame_past_the_end_is_none(tmp_path: Path) -> None:

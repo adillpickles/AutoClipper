@@ -63,6 +63,7 @@ import {
   initialFacecam,
   mainBoxShape,
   sameRect,
+  shownParts,
   sourceAspect,
   toRequestRect,
   usesFacecam,
@@ -283,7 +284,7 @@ export function ClipEditor() {
   const [media, setMedia] = useState<CandidateMedia | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [framing, setFraming] = useState<FramingState>({ status: "loading" });
-  // The framing of the trim it was asked for, for a clip that follows the people in it.
+  // The framing of the trim it was asked for (`framedOverTrim`).
   const [trimFraming, setTrimFraming] = useState<{
     trim: TrimInterval;
     framing: Framing;
@@ -558,18 +559,19 @@ export function ClipEditor() {
     };
   }, [readyData, jobId, candidateId]);
 
-  // A clip whose crop follows the people in it is planned over its trim, so a new trim is framed
-  // again once it settles; until the answer, the clip's own path shows.
-  const followsPeople =
+  // A clip framed in parts, or whose crop follows the people in it, is planned over its trim, so a
+  // new trim is framed again once it settles; until the answer, the clip's own framing shows.
+  const framedOverTrim =
     !highlightsMode &&
     framing.status === "ready" &&
-    Boolean(framing.framing.crop_path?.length);
+    (Boolean(framing.framing.crop_path?.length) ||
+      shownParts(framing.framing.parts) !== null);
   const trimmed =
     readyData !== null &&
     (trim.startS !== readyData.candidate.start_s ||
       trim.endS !== readyData.candidate.end_s);
   useEffect(() => {
-    if (!followsPeople || !trimmed) return;
+    if (!framedOverTrim || !trimmed) return;
     let cancelled = false;
     let preparingPolls = 0;
     const client = getApiClient();
@@ -590,7 +592,7 @@ export function ClipEditor() {
           setTrimFraming({ trim, framing: next });
         }
       } catch {
-        // The clip's own path is close: only its moves near the ends can differ.
+        // The clip's own framing is close: only its parts and moves near the ends can differ.
       }
     }
 
@@ -599,7 +601,7 @@ export function ClipEditor() {
       cancelled = true;
       timer();
     };
-  }, [followsPeople, trimmed, trim, jobId, candidateId]);
+  }, [framedOverTrim, trimmed, trim, jobId, candidateId]);
 
   // Crop mode ends with Done, Escape or a click away from the crop tools; the boxes stay as
   // they were moved either way (they apply as they move). Escape a menu or a tool panel has
@@ -1753,6 +1755,11 @@ export function ClipEditor() {
                   layout={highlightsMode ? "source" : paneLayout}
                   mainCrop={mainCrop}
                   cropPath={mainEdit === undefined ? followPath : null}
+                  parts={
+                    highlightsMode || followPath
+                      ? null
+                      : shownParts(framedParts)
+                  }
                   facecamCrop={facecamCrop}
                   facecamFocus={facecamFocus}
                   source={source}

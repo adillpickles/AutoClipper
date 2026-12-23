@@ -9,6 +9,7 @@
 import {
   MIN_RECT_SIZE,
   type CropPathPoint,
+  type FramedPart,
   type Framing,
   type Rect,
 } from "@/lib/api/types";
@@ -708,4 +709,29 @@ export function paneVideoPlacement(
     width: percent(1 / shown.w),
     height: percent(1 / shown.h),
   };
+}
+
+/** Part times are rounded to the millisecond; a playhead put right on a cut is in the new part. */
+const PART_EDGE_S = 0.0005;
+
+/**
+ * Which of a clip's framed `parts` (§ 6.7) shows at `timeS`: the last one that has started. Before
+ * the clip that's the first part, after it the last.
+ */
+export function partIndexAt(
+  parts: readonly FramedPart[],
+  timeS: number,
+): number {
+  let index = 0;
+  for (let i = 1; i < parts.length; i++) {
+    if (parts[i]!.start_s <= timeS + PART_EDGE_S) index = i;
+  }
+  return index;
+}
+
+/** `parts` when every one says what it shows, so a canvas can show them; null otherwise. */
+export function shownParts(
+  parts: readonly FramedPart[] | null | undefined,
+): readonly FramedPart[] | null {
+  return parts?.length && parts.every((part) => part.crop) ? parts : null;
 }

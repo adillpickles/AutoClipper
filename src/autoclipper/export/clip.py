@@ -463,6 +463,7 @@ def frame_clip(
         facecam=facecam,
         facecam_source=facecam_source,
         remembered=remembered,
+        frame_size=dims,
     )
     if follow and detector is None and dims is not None and "facecam" not in framing.kinds:
         moves = _people_moves(source, interval, dims, cache or default_facecam_cache(), runner)
