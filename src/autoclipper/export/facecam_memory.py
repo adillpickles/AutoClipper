@@ -47,6 +47,10 @@ from autoclipper.ingest.media import video_path_key
 log = logging.getLogger(__name__)
 
 MEMORY_VERSION: Final = 1
+# What a sighting was found with. Sightings saved without one can be a person on a stage taken
+# for a webcam: an estimated box, or one away from the frame's sides (`_doubtful`).
+SIGHTING_VERSION: Final = 2
+_SIDE_GAP: Final = 0.15
 # How many observations a file keeps (the oldest go first).
 MAX_OBSERVATIONS: Final = 64
 # Two regions are the same facecam when they overlap at least this much (intersection over
@@ -116,6 +120,7 @@ class FacecamObservation:
             "video_id": self.video_id,
             "detector": self.detector,
             "at": round(time.time(), 1),
+            "rules": SIGHTING_VERSION,
         }
 
     @classmethod
@@ -441,7 +446,9 @@ class FacecamMemory:
             return found
         for item in items:
             try:
-                found.append(FacecamObservation.from_json(item))
+                observation = FacecamObservation.from_json(item)
+                if not _doubtful(item, observation):
+                    found.append(observation)
             except (ValueError, KeyError, TypeError) as exc:
                 log.warning("ignoring a bad facecam memory entry in %s: %s", path, exc)
         return found
@@ -557,6 +564,17 @@ else:
 
     def _unlock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _doubtful(item: object, observation: FacecamObservation) -> bool:
+    """Whether a saved sighting is from before `SIGHTING_VERSION` and may not be a webcam.
+
+    It's left out, and the next clip that shows the webcam saves it again.
+    """
+    if isinstance(item, dict) and item.get("rules") == SIGHTING_VERSION:
+        return False
+    x, _, w, _ = observation.region
+    return observation.kind == "found_padded" or min(x, 1.0 - (x + w)) > _SIDE_GAP
 
 
 def _same_sighting(item: object, observation: FacecamObservation) -> bool:

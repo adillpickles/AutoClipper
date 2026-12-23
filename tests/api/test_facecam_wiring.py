@@ -5,6 +5,8 @@ docs/architecture/api-contract.md § 6.1 (reuse), § 6.2 (`parts`, `facecam_reme
 test says otherwise; the media is generated test patterns, never stream footage.
 """
 
+import contextlib
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -20,6 +22,7 @@ from autoclipper.api import service as service_module
 from autoclipper.api.app import create_app
 from autoclipper.api.service import MockService, SampleMedia
 from autoclipper.api.store import DEFAULT_DB_NAME
+from autoclipper.export import clip as clip_module
 from autoclipper.export.captions import CaptionOptions as RenderCaptionOptions
 from autoclipper.export.clip import ClipSpec, LayoutWarning, render_clip
 from autoclipper.export.cut import Interval
@@ -28,7 +31,15 @@ from autoclipper.export.facecam import FacecamDetection, FacecamSample, FacecamS
 from autoclipper.export.framing import ClipFraming
 from autoclipper.export.framing import FramedPart as EnginePart
 from autoclipper.export.highlights import HighlightsRequest, HighlightsResult
-from autoclipper.export.reframe import CenterCrop, Layout, stacked_layout_from_region
+from autoclipper.export.reframe import (
+    CenterCrop,
+    Layout,
+    ReframePlan,
+    StackedReframePlan,
+    TimedLayout,
+    plan_reframe,
+    stacked_layout_from_region,
+)
 from autoclipper.features.chat import load_lexicon
 from autoclipper.ingest.media import VideoSegment
 from autoclipper.ingest.vod import IngestTools
@@ -193,7 +204,6 @@ def video(tmp_path: Path) -> Path:
 @pytest.fixture
 def fake_encode(monkeypatch: pytest.MonkeyPatch) -> None:
     """Let the real `render_clip` resolve its layout, but write a stand-in file."""
-    from autoclipper.export import clip as clip_module
 
     def export_clip(request: ExportRequest, **_: object) -> ExportRequest:
         request.output.parent.mkdir(parents=True, exist_ok=True)
@@ -579,6 +589,11 @@ def _framing(*kinds: str, remembered: str | None = None) -> ClipFraming:
 C001 = {"start_s": 118.0, "end_s": 148.0}
 
 
+def _spans(answer: dict[str, Any]) -> list[dict[str, object]]:
+    """The parts of an export or a framing, without what each one shows."""
+    return [{key: part[key] for key in ("start_s", "end_s", "kind")} for part in answer["parts"]]
+
+
 def test_a_clip_with_the_facecam_throughout_says_nothing(
     make: Callable[..., TestClient], video: Path
 ) -> None:
@@ -592,7 +607,7 @@ def test_a_clip_with_the_facecam_throughout_says_nothing(
         None,
         None,
     )
-    assert done["parts"] == [{"start_s": 118.0, "end_s": 148.0, "kind": "facecam"}]
+    assert _spans(done) == [{"start_s": 118.0, "end_s": 148.0, "kind": "facecam"}]
     assert done["facecam_remembered"] == "vod"
 
 
@@ -610,7 +625,7 @@ def test_a_clip_with_the_facecam_in_one_part_says_so_in_plain_words(
         "streamer's camera or the gameplay."
     )
     assert done["layout_note_kind"] == "facecam_part"
-    assert done["parts"] == [
+    assert _spans(done) == [
         {"start_s": 118.0, "end_s": 133.0, "kind": "facecam"},
         {"start_s": 133.0, "end_s": 148.0, "kind": "full_camera"},
     ]
@@ -739,6 +754,66 @@ def test_framing_answers_with_the_parts_a_render_frames(
     assert framing["default_layout"] == "stacked"
 
 
+@pytest.mark.usefixtures("long_candidate", "fake_encode")
+def test_the_editor_is_told_exactly_what_each_part_of_the_render_shows(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media = make_test_media("vod.mp4", duration_s=12.5, video_size=(320, 180), tone_hz=None)
+    big = (0.55, 0.2, 0.15, 0.3)
+    samples = tuple(
+        FacecamSample(t + 0.5, "facecam" if t < 6 else "full_camera", FACE if t < 6 else big)
+        for t in range(12)
+    )
+    found = _detection("found", TOP_RIGHT, FACE, samples=samples)
+    encoded: list[Layout] = []
+    real_encode = clip_module.export_clip
+
+    def encode(request: ExportRequest, **_: object) -> object:
+        encoded.append(request.layout)
+        return real_encode(request)
+
+    monkeypatch.setattr(clip_module, "detect_facecam", lambda *_, **__: found)
+    monkeypatch.setattr(clip_module, "export_clip", encode)
+    client = make(render=clip_module.render_clip)
+    job_id = _job(client, media)
+
+    framing = client.get(f"{API}/jobs/{job_id}/candidates/c001/framing").json()
+    _, export = _post(client, _export(job_id, start_s=0.0, end_s=12.0))
+
+    (layout,) = encoded
+    assert isinstance(layout, TimedLayout)
+    cut = plan_reframe(layout, 320, 180).parts
+    assert [part["kind"] for part in framing["parts"]] == ["facecam", "full_camera"]
+    assert export["parts"] == framing["parts"]
+
+    def shown(plan: ReframePlan) -> object:
+        c = plan.crop
+        return pytest.approx(_region((c.x / 320, c.y / 180, c.width / 320, c.height / 180)))
+
+    (_, split_s, panes), (from_s, _, camera) = cut
+    assert isinstance(panes, StackedReframePlan)
+    assert isinstance(camera, ReframePlan)
+    stacked, full = framing["parts"]
+    assert (stacked["end_s"], full["start_s"]) == (split_s, from_s)
+    assert (stacked["crop"], stacked["facecam_crop"]) == (shown(panes.bottom), shown(panes.top))
+    assert stacked["facecam_fraction"] == pytest.approx(panes.top.output_height / 1920)
+    assert full["crop"] == shown(camera)
+    assert (full["facecam_crop"], full["facecam_fraction"]) == (None, None)
+
+    # An export with a crop of its own shows that crop, not the parts'.
+    box = {"x": 0.0, "y": 0.0, "w": 0.3, "h": 0.9}
+    _, own = _post(client, _export(job_id, start_s=0.0, end_s=12.0, crop=box))
+    (part,) = own["parts"]
+    assert (part["crop"], part["facecam_crop"], part["facecam_fraction"]) == (None, None, None)
+
+    # A restarted server answers from the finished clip, without looking again.
+    again = make(render=clip_module.render_clip)
+    monkeypatch.setattr(clip_module, "detect_facecam", None)
+    assert again.get(f"{API}/jobs/{job_id}/candidates/c001/framing").json() == framing
+
+
 def test_framing_without_a_facecam_part_shows_no_facecam(
     make: Callable[..., TestClient],
     make_test_media: Callable[..., Path],
@@ -753,7 +828,7 @@ def test_framing_without_a_facecam_part_shows_no_facecam(
     framing = client.get(f"{API}/jobs/{job_id}/candidates/c001/framing").json()
 
     assert (framing["facecam"], framing["default_layout"]) == (None, "center_crop")
-    assert framing["parts"] == [{"start_s": 0.5, "end_s": 1.5, "kind": "full_camera"}]
+    assert _spans(framing) == [{"start_s": 0.5, "end_s": 1.5, "kind": "full_camera"}]
 
 
 def test_the_configured_facecam_region_has_no_parts(
@@ -1015,7 +1090,7 @@ def test_the_mock_server_reuses_a_stacked_render_on_its_real_framing(
     assert again["export_id"] == first["export_id"]
     # The test pattern has no webcam; the mock never keeps a facecam memory of the sample.
     assert first["layout_note_kind"] == "no_facecam"
-    assert first["parts"] == [{"start_s": 118.0, "end_s": 148.0, "kind": "gameplay"}]
+    assert _spans(first) == [{"start_s": 118.0, "end_s": 148.0, "kind": "gameplay"}]
     assert not (tmp_path / "artifacts" / "facecam").exists()
 
 
@@ -1103,6 +1178,41 @@ def test_a_split_that_showed_the_full_camera_renders_again_but_not_on_a_guess(
     assert camera["export_id"] != split["export_id"]
     assert [part["kind"] for part in camera["parts"]] == ["full_camera"]
     assert (again_status, again["export_id"]) == (200, camera["export_id"])
+
+
+def test_a_clip_from_an_older_detector_comes_back_only_when_framed_the_same(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+    fake_encode: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """After an update, asking for the same clip makes no second copy of the same video. An old
+    clip that would be framed another way now is never handed out: it stays, beside a new one."""
+    del short_preview_scenario, fake_encode
+    import autoclipper.export.clip as clip_module
+
+    media = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    answer = {"detection": _detection("found", TOP_RIGHT, FACE)}
+    monkeypatch.setattr(clip_module, "detect_facecam", lambda *_, **__: answer["detection"])
+    client = make(render=render_clip)
+    job_id = _job(client, media)
+    _, old = _post(client, _export(job_id))
+    with contextlib.closing(sqlite3.connect(tmp_path / "artifacts" / DEFAULT_DB_NAME)) as db, db:
+        key = db.execute("SELECT layout_key FROM renders").fetchone()[0]
+        # The detector before frames were read at the right moment and people on a stage left out.
+        db.execute("UPDATE renders SET layout_key = ?", (re.sub(":v\\d+:", ":v4:", key, count=1),))
+
+    updated = make(render=render_clip)
+    same_status, same = _post(updated, _export(job_id))
+    answer["detection"] = _detection("not_found")  # a clip of this version would stand
+    moved_status, moved = _post(updated, _export(job_id))
+
+    assert (same_status, same["export_id"]) == (200, old["export_id"])
+    assert moved_status == 201
+    assert moved["export_id"] != old["export_id"]
+    assert updated.get(f"{API}/exports/{old['export_id']}").json()["export_id"] == old["export_id"]
 
 
 def test_a_facecam_gives_way_only_to_the_camera_over_most_of_its_time() -> None:
@@ -1254,7 +1364,7 @@ def test_the_editor_opens_with_the_facecam_of_an_already_rendered_clip(
     assert framing["face"] == pytest.approx(_region(FACE))
     assert framing["facecam_source"] == "detected"
     assert framing["default_layout"] == "stacked"
-    assert framing["parts"] == [{"start_s": 0.5, "end_s": 1.5, "kind": "facecam"}]
+    assert _spans(framing) == [{"start_s": 0.5, "end_s": 1.5, "kind": "facecam"}]
     assert detector.calls == 0  # nothing was detected
 
 

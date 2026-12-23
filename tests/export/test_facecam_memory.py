@@ -13,8 +13,10 @@ from autoclipper.export import facecam_memory as memory_module
 from autoclipper.export.facecam_memory import (
     MIN_CHANNEL_WEIGHT,
     MIN_VOD_WEIGHT,
+    FacecamKind,
     FacecamMemory,
     FacecamObservation,
+    Region,
     iou,
     summarize,
 )
@@ -635,3 +637,25 @@ def test_the_default_memory_is_none_when_settings_cannot_load(
         assert memory_module.default_facecam_memory() is None
 
     assert any("facecam memory unavailable" in r.getMessage() for r in caplog.records)
+
+
+def test_doubtful_sightings_saved_by_earlier_versions_are_left_out(tmp_path: Path) -> None:
+    """A person on a stage was once saved as a webcam: an estimate, or a box far from the sides."""
+    memory = FacecamMemory(tmp_path)
+    corner: Region = (0.0, 0.6, 0.3, 0.4)
+    middle: Region = (0.42, 0.1, 0.16, 0.34)
+    saved: list[tuple[str, FacecamKind, Region]] = [
+        ("1", "found", corner),
+        ("2", "found_padded", corner),
+        ("3", "found", middle),
+    ]
+    for vod, kind, region in saved:
+        memory.learn(vod, None, FacecamObservation(region, None, kind, 9.0, source="a.mp4@0-45"))
+        assert memory.recall(vod, None) is not None
+        path = tmp_path / "vods" / f"{vod}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for item in data["observations"]:
+            del item["rules"]  # as saved before
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert [memory.recall(vod, None) is not None for vod in "123"] == [True, False, False]

@@ -1101,7 +1101,16 @@ def test_mock_framing_has_a_bottom_left_facecam(client: TestClient) -> None:
         "stacked_facecam_fraction": 0.35,
         "message": None,
         # On screen throughout the candidate, found in the clip (#313).
-        "parts": [{"start_s": 118.0, "end_s": 148.0, "kind": "facecam"}],
+        "parts": [
+            {
+                "start_s": 118.0,
+                "end_s": 148.0,
+                "kind": "facecam",
+                "crop": None,
+                "facecam_crop": None,
+                "facecam_fraction": None,
+            }
+        ],
         "facecam_remembered": None,
         "crop_path": None,
     }

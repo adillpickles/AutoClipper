@@ -193,7 +193,7 @@ def test_a_full_camera_run_whose_pieces_are_all_too_short_stays_whole() -> None:
 
     assert len(parts) == 1
     assert parts[0].kind == "full_camera"
-    assert parts[0].focus == pytest.approx(0.6)
+    assert parts[0].focus == pytest.approx(0.3)  # one of them whole; halfway shows neither
 
 
 def test_action_focus_returns_none_for_empty_low_motion_full_width_or_fully_excluded() -> None:
