@@ -62,7 +62,7 @@ Most likely first:
 | It opens but nothing happens, and there is no `launcher.log` | macOS is still waiting for an answer to an earlier message about AutoClipper. Look for it behind other windows and click **Done**. |
 | The Twitch player stays on one picture | It only starts while AutoClipper is the window in front. Afterwards it keeps playing in the background. |
 
-To start over as a new user, quit AutoClipper and delete `~/Library/Application Support/AutoClipper`. That also deletes its clips and settings.
+To start over as a new user, quit AutoClipper and delete `~/Library/Application Support/AutoClipper` and `~/Library/WebKit/io.github.adillpickles.autoclipper`. The first has the clips and settings. In the second, WebKit keeps what the page remembers: that the welcome is done, and the channels you follow.
 
 ## What was checked
 
@@ -76,6 +76,7 @@ On an 8 GB MacBook Air with macOS 27.0 (December 22, 2026), by clicking through 
 - **Work:** a 14-minute YouTube video became five captioned clips and a highlights video in the window's own web view. Uploading, dropping a file, downloading, the timeline and a real Twitch video in its player worked too.
 - **Window:** dragging, resizing from every edge, zoom, full screen, minimize, the saved place, and links that open in the browser. When WebKit's processes were ended, the page and the sign-in came back by themselves.
 - **macOS's question about Downloads:** the window stays usable while it's open. Both answers work.
+- **Downloads that go wrong:** two at once of the same clip, replacing a file, a ZIP cut off halfway, quitting halfway through one, and a clip whose file is gone.
 - **A downloaded copy:** macOS shows its "not verified" message, as the [user guide](../user/mac-app.md#if-macos-wont-open-it) says.
 
 Not checked: analyzing a Twitch stream (it needs Twitch keys), an Intel Mac, and **Open Anyway**, which needs a person's password.
@@ -87,6 +88,7 @@ Not checked: analyzing a Twitch stream (it needs Twitch keys), an Intel Mac, and
 - `packaging/macos/WebPage.swift` is what the page may ask for: links, downloads, dialogs and the folder picker.
 - `packaging/macos/mac_launcher.py` does the rest: first setup, repairs, ports, both servers and cleaning up. It uses only Python's standard library, so its tests (`tests/scripts/test_mac_launcher.py`) run on Windows and Linux.
 - `packaging/setup.html` is the welcome, progress and error page. Windows uses the same file; how a window talks to it and to the app's pages is in [Windows download](windows-download.md#the-setup-page).
+- **Downloads:** WebKit writes a file in a temporary folder on the same disk, and it moves to its place when it's whole, so a download that breaks off leaves nothing behind. Quitting hides the window and waits for downloads, but not for one that has had no new data for ten seconds.
 - **When WebKit loses processes:** WebKit keeps the session cookie in its network process and doesn't say when that ends, so the window looks every five seconds. If the cookie is gone, it puts it back and loads the page again. It does the same when the page itself crashes, up to three times a minute.
 - `scripts/build_mac_app.sh` downloads a pinned uv and runs `scripts/package_macos.py`, which puts the app together, signs it without an Apple account and makes the disk image.
 

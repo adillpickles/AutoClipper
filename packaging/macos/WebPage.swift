@@ -83,10 +83,13 @@ extension AppDelegate: WKNavigationDelegate {
         if disposition.lowercased().hasPrefix("attachment") || !navigationResponse.canShowMIMEType {
             return .download
         }
-        // An error answer to a download link. Stay on the page instead of showing it.
+        // An error answer to a download link, the only thing that opens these addresses. Stay on
+        // the page instead of showing it.
         if navigationResponse.isForMainFrame, let url = response?.url,
             url.absoluteString.hasPrefix("\(origins.last ?? "none")/api/")
         {
+            makeAlert("Couldn't download this", "Reload the page and try again.")
+                .beginSheetModal(for: window, completionHandler: nil)
             return .cancel
         }
         return .allow
@@ -185,59 +188,107 @@ extension AppDelegate: WKUIDelegate {
 
 // MARK: Saving clips
 
+/// A download on its way. WebKit writes it in a folder of its own, so that only a whole file ever
+/// gets to its place.
+struct SavingFile {
+    /// Where it goes. The name gets a number if it's taken by then: "clip 2.mp4".
+    var place: URL
+    /// The person chose to replace the file that's there.
+    var replaces = false
+    /// Where WebKit writes it, once that's known.
+    var part: URL?
+    /// Why it couldn't be saved, kept while AutoClipper quits. See `finishDownloads`.
+    var problem: String?
+
+    func moveToPlace() throws -> URL {
+        guard let part else { throw CocoaError(.fileNoSuchFile) }
+        defer { removePart() }
+        let files = FileManager.default
+        if replaces, files.fileExists(atPath: place.path) {
+            return try files.replaceItemAt(
+                place, withItemAt: part, options: .usingNewMetadataOnly) ?? place
+        }
+        let stem = place.deletingPathExtension().lastPathComponent
+        let type = place.pathExtension
+        var file = place
+        var number = 2
+        while true {
+            do {
+                try files.moveItem(at: part, to: file)
+                return file
+            } catch CocoaError.fileWriteFileExists {
+                file = place.deletingLastPathComponent().appendingPathComponent(
+                    "\(stem) \(number)" + (type.isEmpty ? "" : ".\(type)"))
+                number += 1
+            }
+        }
+    }
+
+    func removePart() {
+        guard let part else { return }
+        try? FileManager.default.removeItem(at: part.deletingLastPathComponent())
+    }
+}
+
 extension AppDelegate: WKDownloadDelegate {
     func download(
         _ download: WKDownload, decideDestinationUsing response: URLResponse,
         suggestedFilename: String
     ) async -> URL? {
-        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
         let name = suggestedFilename.replacingOccurrences(of: "/", with: "-")
-        let taken = Array(savingFiles.values)
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        var place = downloads.appendingPathComponent(name)
+        savingFiles[download] = SavingFile(place: place)
         // The first time, macOS asks whether AutoClipper may use Downloads and holds up whoever
         // opened the folder until someone answers. On the main thread that would be the window.
-        var file = await Task.detached { Self.freeFile(named: name, in: folder, except: taken) }.value
-        if file == nil {
-            file = await askWhereToSave(name)
+        let allowed = await Task.detached {
+            (try? FileManager.default.contentsOfDirectory(atPath: downloads.path)) != nil
+        }.value
+        if !allowed {
+            guard let chosen = await askWhereToSave(name) else {
+                savingFiles[download] = nil
+                return nil
+            }
+            place = chosen
+            savingFiles[download]?.place = chosen
+            // The panel has asked about that.
+            savingFiles[download]?.replaces = FileManager.default.fileExists(atPath: chosen.path)
         }
-        savingFiles[ObjectIdentifier(download)] = file
-        return file
-    }
-
-    /// WebKit wants a name that isn't taken: "clip.mp4", then "clip 2.mp4". Nil when macOS doesn't
-    /// let AutoClipper into the folder.
-    nonisolated private static func freeFile(
-        named name: String, in folder: URL, except taken: [URL]
-    ) -> URL? {
-        guard let there = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else {
+        do {
+            // On the same disk, so that moving it is instant.
+            let folder = try FileManager.default.url(
+                for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: place,
+                create: true)
+            let part = folder.appendingPathComponent(name)
+            savingFiles[download]?.part = part
+            return part
+        } catch {
+            couldntSave(download, error)
             return nil
         }
-        // Most Macs' disks take "Clip.mp4" and "clip.mp4" for the same file.
-        let used = Set((there + taken.map(\.lastPathComponent)).map { $0.lowercased() })
-        let stem = (name as NSString).deletingPathExtension
-        let type = (name as NSString).pathExtension
-        var free = name
-        var number = 2
-        while used.contains(free.lowercased()) {
-            free = "\(stem) \(number)" + (type.isEmpty ? "" : ".\(type)")
-            number += 1
-        }
-        return folder.appendingPathComponent(free)
     }
 
     private func askWhereToSave(_ name: String) async -> URL? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = name
         panel.message = "macOS doesn't let AutoClipper use your Downloads folder. Choose another one."
-        guard await panel.beginSheetModal(for: window) == .OK, let file = panel.url else {
-            return nil
-        }
-        // The panel asked whether to replace it, and WebKit wouldn't.
-        try? FileManager.default.removeItem(at: file)
-        return file
+        return await panel.beginSheetModal(for: window) == .OK ? panel.url : nil
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        guard let file = savingFiles.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        guard let file = savingFiles[download] else { return }
+        Task {
+            do {
+                let saved = try await Task.detached { try file.moveToPlace() }.value
+                savingFiles[download] = nil
+                sayWhereItIs(saved)
+            } catch {
+                couldntSave(download, error)
+            }
+        }
+    }
+
+    private func sayWhereItIs(_ file: URL) {
         savedFiles.append(file)
         tellPage([
             "type": "saved",
@@ -252,11 +303,47 @@ extension AppDelegate: WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        // Without a file, someone chose Cancel.
-        guard let file = savingFiles.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        couldntSave(download, error)
+    }
+
+    private func couldntSave(_ download: WKDownload, _ error: Error) {
+        // Not there anymore when someone chose Cancel.
+        guard let file = savingFiles[download] else { return }
+        file.removePart()
+        if isQuitting {
+            savingFiles[download]?.problem = error.localizedDescription
+        } else {
+            savingFiles[download] = nil
+            makeAlert("Couldn't save \(file.place.lastPathComponent)", error.localizedDescription)
+                .beginSheetModal(for: window, completionHandler: nil)
+        }
+    }
+
+    /// The servers send the downloads, so quitting waits for them, but not for one that has
+    /// stopped.
+    func finishDownloads() async {
+        var arrived: Int64 = -1
+        var quietSeconds = 0
+        while savingFiles.values.contains(where: { $0.problem == nil }), quietSeconds < 10 {
+            let now = savingFiles.keys.reduce(0) { $0 + $1.progress.completedUnitCount }
+            quietSeconds = now == arrived ? quietSeconds + 1 : 0
+            arrived = now
+            try? await Task.sleep(for: .seconds(1))
+        }
+        for file in savingFiles.values {
+            file.removePart()
+            // Not a sheet: the window is hidden.
+            makeAlert(
+                "Couldn't save \(file.place.lastPathComponent)",
+                file.problem ?? "The download stopped."
+            ).runModal()
+        }
+    }
+
+    private func makeAlert(_ title: String, _ text: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Couldn't save \(file.lastPathComponent)"
-        alert.informativeText = error.localizedDescription
-        alert.beginSheetModal(for: window, completionHandler: nil)
+        alert.messageText = title
+        alert.informativeText = text
+        return alert
     }
 }

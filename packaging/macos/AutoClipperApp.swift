@@ -101,9 +101,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var session: HTTPCookie?
     var sessionTimer: Timer?
     /// Downloads on their way, and the files the page has said were saved.
-    var savingFiles: [ObjectIdentifier: URL] = [:]
+    var savingFiles: [WKDownload: SavingFile] = [:]
     var savedFiles: [URL] = []
-    private var isQuitting = false
+    var isQuitting = false
     private var activity: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -192,9 +192,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !isQuitting {
             isQuitting = true
             window.orderOut(nil)
-            launcher.stop()
-            // The servers get 5 seconds to stop. This is for a launcher that is stuck.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [launcher] in launcher.kill() }
+            Task {
+                await finishDownloads()
+                launcher.stop()
+                // The servers get 5 seconds to stop. This is for a launcher that is stuck.
+                try? await Task.sleep(for: .seconds(15))
+                launcher.kill()
+            }
         }
         return .terminateLater
     }
