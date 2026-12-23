@@ -17,7 +17,7 @@ import type {
 // The setup checks (`GET /api/v1/preflight`) and the one-click tool download
 // (`/api/v1/tools/setup`), shared by the top bar's setup status and the older start-page banner.
 
-/** Fired on `window` when the setup may have changed elsewhere (the welcome screen, #355). */
+/** Fired on `window` when the setup may have changed: tools arrived, or the welcome closes (#355). */
 export const PREFLIGHT_CHANGED_EVENT = "autoclipper:preflight-changed";
 
 const SETUP_POLL_BASE_MS = 1000;
@@ -248,16 +248,8 @@ export function usePreflightSetup(): PreflightSetup {
           if (next.state === "done") {
             setCompletedInstall(true);
           }
-          // Gate this refresh on component mount (not this effect's `cancelled`),
-          // because `setSetup(next)` immediately cleans up this polling effect.
-          api
-            .getPreflight()
-            .then((fresh) => {
-              if (mountedRef.current) setReport(fresh);
-            })
-            .catch(() => {
-              // Ignore refresh failure; user still sees the setup outcome.
-            });
+          // Check again, here and wherever else the setup shows (the page under the welcome).
+          window.dispatchEvent(new Event(PREFLIGHT_CHANGED_EVENT));
           return;
         }
         scheduleNext(SETUP_POLL_BASE_MS);
