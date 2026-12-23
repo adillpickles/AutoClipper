@@ -213,8 +213,13 @@ test("a Mac window moves by its top row and keeps room for its own buttons", asy
   await menu.click();
   const drawer = page.getByRole("dialog", { name: /navigation/i });
   await expect(drawer).toBeVisible();
-  const close = (await drawer.getByRole("button").first().boundingBox())!;
-  expect(await movesMacWindow(page, close.x + 5, close.y + 5)).toBe(false);
+  // Once it has slid in.
+  await expect
+    .poll(async () => {
+      const x = (await drawer.getByRole("button").first().boundingBox())!;
+      return movesMacWindow(page, x.x + 5, x.y + 5);
+    })
+    .toBe(false);
 });
 
 test("the setup page moves a Mac window by its top strip", async ({ page }) => {
