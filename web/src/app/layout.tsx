@@ -9,6 +9,7 @@ import { SkipLink } from "@/components/ui/skip-link";
 import { ToastProvider } from "@/components/ui/toast";
 import { PageScrollbar } from "@/components/window/page-scrollbar";
 import { WindowControls } from "@/components/window/window-controls";
+import { WindowMessages } from "@/components/window/window-messages";
 import { isSampleMode } from "@/lib/api/mode";
 import { APP_WINDOW_SCRIPT } from "@/lib/app-window";
 import { FIRST_RUN_COVER_SCRIPT, onboardingPossible } from "@/lib/onboarding";
@@ -74,6 +75,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           {sample && <SampleTourLayer />}
           {children}
           {sample && <SampleNote />}
+          <WindowMessages />
         </ToastProvider>
         <PageScrollbar />
         <WindowControls />

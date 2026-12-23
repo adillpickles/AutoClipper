@@ -7,6 +7,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { FieldMessage, Input } from "@/components/ui/input";
 import { getApiClient, requestErrorMessage } from "@/lib/api/client";
 import type { AppSettings, OutputCopy } from "@/lib/api/types";
+import { canChooseFolder, chooseFolder, onMac } from "@/lib/app-window";
 
 /** What the in-browser mock answers: it has no files to copy. */
 const MOCK_MESSAGE = "Connect to the local backend to choose an output folder.";
@@ -31,7 +32,8 @@ function LastCopy({ copy }: { copy: OutputCopy }) {
 /**
  * The output folder (contract § 9.9): every finished clip and highlights video is also copied
  * there. A path field with Save and Clear, the server's reason when a folder can't be used, and
- * the last copy as a quiet status line. The in-browser mock can't copy files, so it's off there.
+ * the last copy as a quiet status line. AutoClipper's Mac window also has a folder picker, which
+ * saves what's chosen right away. The in-browser mock can't copy files, so it's off there.
  */
 export function OutputFolder({
   initial,
@@ -70,6 +72,11 @@ export function OutputFolder({
     }
   }
 
+  async function choose() {
+    const folder = await chooseFolder(settings.output_folder ?? "");
+    if (folder) await save(folder);
+  }
+
   const off = mock || saving;
   return (
     <section
@@ -85,9 +92,11 @@ export function OutputFolder({
         <InfoTip label="About the output folder">
           Every clip and highlights video that finishes rendering is also copied
           here, under its download name. Files already in the folder are never
-          replaced. Use a full path on this computer, such as
-          C:\Users\you\Videos or ~/Videos; a folder that doesn&apos;t exist yet
-          is created.
+          replaced. Use a full path on this computer, such as{" "}
+          {onMac()
+            ? "~/Movies/AutoClipper"
+            : "C:\\Users\\you\\Videos or ~/Videos"}
+          ; a folder that doesn&apos;t exist yet is created.
         </InfoTip>
       </div>
       <form
@@ -104,7 +113,11 @@ export function OutputFolder({
             type="text"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="e.g. ~/Videos/AutoClipper"
+            placeholder={
+              onMac()
+                ? "e.g. ~/Movies/AutoClipper"
+                : "e.g. ~/Videos/AutoClipper"
+            }
             spellCheck={false}
             autoComplete="off"
             disabled={mock}
@@ -113,6 +126,15 @@ export function OutputFolder({
             aria-describedby={`${inputId}-status${error ? ` ${inputId}-error` : ""}`}
           />
           <div className="flex shrink-0 gap-2 max-sm:justify-end">
+            {!mock && canChooseFolder() && (
+              <Button
+                variant="secondary"
+                disabled={off}
+                onClick={() => void choose()}
+              >
+                Choose…
+              </Button>
+            )}
             <Button
               variant="ghost"
               disabled={off || !settings.output_folder}
