@@ -28,6 +28,7 @@ from autoclipper.export.facecam import (
     _classify,  # pyright: ignore[reportPrivateUsage]
     _Clip,  # pyright: ignore[reportPrivateUsage]
     _fits,  # pyright: ignore[reportPrivateUsage]
+    _is_webcam,  # pyright: ignore[reportPrivateUsage]
     _own_overlay,  # pyright: ignore[reportPrivateUsage]
     _resolve,  # pyright: ignore[reportPrivateUsage]
     appearance_distance,
@@ -1091,16 +1092,82 @@ def test_a_speaker_before_a_screen_in_part_of_a_clip_isnt_a_facecam() -> None:
     assert "facecam" not in {sample.state for sample in found.samples}
 
 
-def test_a_speaker_walking_near_a_corner_isnt_a_facecam() -> None:
+# Where a face was in each frame it showed in, in face sizes from its usual spot, as measured in
+# real videos: a speaker pacing a stage, and a streamer who leans about in a borderless webcam.
+PACING = [
+    *((0.72, 0.0), (-1.09, -0.07), (-1.09, -0.07), (0.0, -0.21), (0.0, -0.21), (-0.84, 0.16)),
+    *((-0.84, 0.16), (1.25, -0.28), (1.25, -0.28), (-0.76, 0.0), (-0.76, 0.0), (1.05, 0.15)),
+    (1.05, 0.15),
+]
+LEANING = [
+    *((1.64, 0.93), (-0.08, -0.12), (0.38, 0.02), (0.29, -0.07)),
+    *((0.08, -0.02), (-0.29, 0.49), (-0.24, -0.61), (-1.62, 1.07)),
+]
+
+
+def _moving(
+    scenes: Scenes, face: Region, moves: Sequence[tuple[float, float]], *, still: bool
+) -> list[GrayFrame]:
+    """`face` moved by `moves` (in face sizes): in a still room, or over a game that changes."""
+    x, y, w, h = face
+    return [
+        scenes._frame(  # pyright: ignore[reportPrivateUsage]
+            [(x + dx * w, y + dy * h, w, h)],
+            base=np.full((HEIGHT, WIDTH), 60 if still else 8 * i, dtype=np.uint8),
+        )
+        for i, (dx, dy) in enumerate(moves)
+    ]
+
+
+def test_a_speaker_pacing_near_a_corner_isnt_a_facecam() -> None:
     scenes = Scenes()
-    here, there = (0.8, 0.1, 0.08, 0.14), (0.88, 0.1, 0.08, 0.14)
-    wide = [_stage(scenes, here if i < 5 else there) for i in range(9)]
-    close = [scenes.full_camera() for _ in range(6)]
+    wide = _moving(scenes, (0.86, 0.12, 0.05, 0.1), PACING, still=True)
+    close = [scenes.full_camera() for _ in range(5)]
 
     found = _found_alone(scenes, [*wide, *close])
 
     assert found.region is None
     assert "facecam" not in {sample.state for sample in found.samples}
+
+
+def test_a_streamer_who_leans_about_in_a_borderless_webcam_is_found() -> None:
+    """Regression: the webcam of a stream's first clip was refused, so the clip had none."""
+    scenes = Scenes()
+    shown = _moving(scenes, (0.07, 0.25, 0.04, 0.08), LEANING, still=False)
+    without = [scenes.gameplay() for _ in range(10)]
+
+    found = _found_alone(scenes, [*shown, *without])
+
+    assert found.status == "found_padded"
+    assert _states(found).count("F") >= 7
+
+
+@pytest.mark.parametrize(("others", "webcam"), [(8, False), (0, True)], ids=["part", "throughout"])
+def test_a_close_up_near_a_corner_is_a_facecam_only_if_its_always_there(
+    others: int, webcam: bool
+) -> None:
+    """A speaker filmed close up now and then gives a box as wide as a large webcam's."""
+    scenes = Scenes()
+    close = _moving(scenes, (0.8, 0.15, 0.12, 0.22), [(0.0, 0.0)] * 10, still=False)
+    frames = [*close, *(scenes.gameplay() for _ in range(others))]
+    candidate = _Candidate((0.62, 0.0, 0.38, 0.55), (0.8, 0.15, 0.12, 0.22), "found_padded", "clip")
+    faces = [scenes.detector(frame) for frame in frames]
+    clip = _Clip([2.5 * i for i in range(len(frames))], frames, faces)
+
+    assert _is_webcam(clip, candidate) is webcam
+
+
+@pytest.mark.parametrize(("shown", "webcam"), [(4, False), (5, True)])
+def test_a_borderless_webcam_shows_its_face_in_five_frames(shown: int, webcam: bool) -> None:
+    """Four frames of a still face can be someone in the audience."""
+    scenes = Scenes()
+    seen = _moving(scenes, FACE, [(0.0, 0.0)] * shown, still=False)
+    frames = [*seen, *(scenes.gameplay() for _ in range(8))]
+    candidate = _Candidate(CAM, FACE, "found_padded", "clip")
+    faces = [scenes.detector(frame) for frame in frames]
+    clip = _Clip([2.5 * i for i in range(len(frames))], frames, faces)
+
+    assert _is_webcam(clip, candidate) is webcam
 
 
 @pytest.mark.parametrize("border", [True, False], ids=["bordered", "borderless"])

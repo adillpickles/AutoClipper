@@ -222,16 +222,19 @@ _FRAME_BORDER_STEP: Final = 10
 _FRAME_BORDER_COVERAGE: Final = 0.5
 # A clip's own facecam is remembered when it showed in at least this many frames.
 MIN_LEARN_FRAMES: Final = 3
-# A facecam seen in only part of a clip (`_is_webcam`): one with borders sits at most this far (a
-# share of the frame's width) from the frame's left or right edge; one estimated around a face
-# shows that face in at least this many frames, within these many face sizes of one spot in half
-# and in four fifths of them. On 110 clips of 11 streams the webcams' boxes were at most 0.11 from
-# an edge, and the estimated ones' faces moved up to 0.31 and 0.85 face sizes (all but one clip's);
-# on five filmed talks the speakers taken for a webcam were at least 0.19 from an edge, or in at
-# most 4 frames, or moved at least 0.73 and 0.94.
+# A facecam seen in only part of a clip (`_is_webcam`) sits at most this far (a share of the
+# frame's width) from the frame's left or right edge, and is at most this wide unless its face is
+# in at least this share of the frames. One estimated around a face shows that face in at least
+# this many frames, within this many face sizes of one spot in half of them. Streamers lean, so a
+# face may stray far in the other half. Measured over 5,796 spans of 13 streams and 3,048 of five
+# filmed talks: the talks' false webcams that sat at a side were at least 0.318 wide with the face
+# in at most 0.75 of the frames, or showed it in at most 4 frames; the streams' real ones were at
+# most 0.30 wide or had it in every frame, and their faces strayed at most 0.67.
 _PART_SIDE_GAP: Final = 0.15
-_PART_MIN_FACES: Final = 6
-_PART_MAX_WANDER: Final = (0.45, 0.9)
+_PART_MAX_WIDTH: Final = 0.3
+_PART_ALWAYS_SHOWN: Final = 0.9
+_PART_MIN_FACES: Final = 5
+_PART_MAX_WANDER: Final = 0.75
 # The motion grid each sample carries: rows and columns of mean absolute change.
 MOTION_ROWS: Final = 9
 MOTION_COLUMNS: Final = 16
@@ -1216,25 +1219,29 @@ def _own_overlay(clip: _Clip, whole: FacecamDetection) -> tuple[_Candidate, int]
 
 
 def _is_webcam(clip: _Clip, candidate: _Candidate) -> bool:
-    """Whether a box found in part of a clip is a webcam, not a person in a wide shot.
+    """Whether a box found in part of a clip is a webcam, not a person on a stage.
 
-    A shot of someone small on a stage can pass for one: while the camera holds still, the lines
-    of the room stay put around them like an overlay's borders. But a webcam sits by the side of
-    the frame (`_PART_SIDE_GAP`), and a person on a stage usually doesn't. A box without borders
-    is only an estimate, always drawn into a corner, so its face has to be there for a while
-    (`_PART_MIN_FACES`) and stay in its spot (`_PART_MAX_WANDER`): people on a stage walk about.
+    A shot of a speaker can pass for one: while the camera holds still, the lines of the room stay
+    put around them like an overlay's borders, or an estimated box is drawn around their face. But
+    a webcam sits by the side of the frame (`_PART_SIDE_GAP`) and is small: a box as wide as a
+    close-up's (`_PART_MAX_WIDTH`) counts only when its face is nearly always there. A box without
+    borders is only an estimate, so its face also has to be there for a while (`_PART_MIN_FACES`)
+    and keep to one spot (`_PART_MAX_WANDER`): people on a stage walk about.
     """
-    if candidate.kind == "found":
-        x, _, w, _ = candidate.region
-        return min(x, 1.0 - (x + w)) <= _PART_SIDE_GAP
+    x, _, w, _ = candidate.region
+    if min(x, 1.0 - (x + w)) > _PART_SIDE_GAP:
+        return False
     faces = np.array([box for _, box in _region_faces(clip, candidate)], dtype=np.float64)
+    if w > _PART_MAX_WIDTH and len(faces) < _PART_ALWAYS_SHOWN * len(clip.frames):
+        return False
+    if candidate.kind == "found":
+        return True
     if len(faces) < _PART_MIN_FACES:
         return False
     size = np.median(faces[:, 2:], axis=0)
     centers = faces[:, :2] + faces[:, 2:] / 2
     wander = np.linalg.norm((centers - np.median(centers, axis=0)) / size, axis=1)
-    half, most = np.percentile(wander, (50, 80))
-    return bool(half <= _PART_MAX_WANDER[0] and most <= _PART_MAX_WANDER[1])
+    return bool(np.median(wander) <= _PART_MAX_WANDER)
 
 
 def _classify(
