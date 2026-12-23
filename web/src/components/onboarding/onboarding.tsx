@@ -190,6 +190,8 @@ export function Onboarding({
   const close = () => {
     markOnboardingDone();
     if (closing) return;
+    // Tools or keys may have changed: the page fading in checks its setup again.
+    window.dispatchEvent(new Event(PREFLIGHT_CHANGED_EVENT));
     window.clearTimeout(timer.current);
     if (still()) {
       onClose();
@@ -349,11 +351,7 @@ export function OnboardingLayer() {
       key={session.key}
       seen={session.seen}
       fadeIn={session.replay}
-      onClose={() => {
-        setSession(null);
-        // Tools or keys may have changed: the top bar's setup status checks again.
-        window.dispatchEvent(new Event(PREFLIGHT_CHANGED_EVENT));
-      }}
+      onClose={() => setSession(null)}
     />
   );
 }

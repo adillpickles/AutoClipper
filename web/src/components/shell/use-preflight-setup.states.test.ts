@@ -485,6 +485,35 @@ describe("usePreflightSetup downloading", () => {
   });
 });
 
+describe("usePreflightSetup in two places", () => {
+  it("refreshes the top bar when the welcome's download is done", async () => {
+    vi.useFakeTimers();
+    state.getPreflight.mockResolvedValue(FFmpeg_MISSING);
+    const topBar = renderHook(() => usePreflightSetup());
+    const welcome = renderHook(() => usePreflightSetup());
+    const settle = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await settle(0);
+    expect(topBar.result.current.hasFailure).toBe(true);
+
+    const items = [toolItem("ffmpeg", "downloading")];
+    state.startToolSetup.mockResolvedValue({
+      setup: setupStatus("running", { items }),
+      started: true,
+    });
+    await act(() => welcome.result.current.startDownload());
+    state.getPreflight.mockResolvedValue(OK_REPORT);
+    state.getToolSetup?.mockResolvedValue(
+      setupStatus("done", { items: [toolItem("ffmpeg", "done")] }),
+    );
+    await settle(1000);
+    expect(welcome.result.current.report).toBe(OK_REPORT);
+    expect(topBar.result.current.hasFailure).toBe(false);
+  });
+});
+
 describe("usePreflightSetup cleanup", () => {
   it("stops listening for the changed event after unmount", async () => {
     const { result, unmount } = renderHook(() => usePreflightSetup());
