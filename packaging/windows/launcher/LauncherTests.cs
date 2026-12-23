@@ -65,6 +65,7 @@ namespace AutoClipper.Launcher
             Run("App window title falls back to AutoClipper", TestAppWindowTitle);
             Run("App window placement round-trips and stays on a screen", TestAppWindowPlacement);
             Run("Browser page data is copied into the app window once", TestCopyBrowserStorageOnce);
+            Run("Page data is kept while antivirus reads the copy", TestCopyBrowserStorageHeld);
             Run("A failed uv run is tried again unless the network never answered", TestWorthAnotherRun);
             Run("App window thread is per-monitor DPI aware and the launcher's windows aren't", TestAppWindowDpiScope);
             Run("Setup page events are safe JSON", TestSetupEvent);
@@ -1143,6 +1144,59 @@ namespace AutoClipper.Launcher
                 File.WriteAllText(Path.Combine(copied, "000003.log"), "window data");
                 Assert(!LauncherLogic.CopyBrowserStorageOnce(profile, window), "no note: never copied over");
                 Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "window data", "window data kept");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        private static void TestCopyBrowserStorageHeld()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ac-storage-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string profile = Path.Combine(root, "edge-profile");
+                string window = Path.Combine(root, "app-window");
+                string storage = Path.Combine(profile, "Default", "Local Storage");
+                Directory.CreateDirectory(storage);
+                Directory.CreateDirectory(window);
+                for (int i = 0; i < 200; i++)
+                {
+                    File.WriteAllText(Path.Combine(storage, i.ToString("000")), "trims");
+                }
+                // Like a scanner: open the first copied file as soon as it's there, for a moment.
+                bool held = false;
+                Thread scanner = new Thread(delegate()
+                {
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (!held && DateTime.UtcNow < deadline)
+                    {
+                        foreach (string copy in Directory.GetDirectories(window, "EBWebView.copy-*"))
+                        {
+                            string first = Path.Combine(copy, "Default", "Local Storage", "000");
+                            if (!File.Exists(first))
+                            {
+                                continue;
+                            }
+                            try
+                            {
+                                using (new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                                {
+                                    held = true;
+                                    Thread.Sleep(600);
+                                }
+                            }
+                            catch (IOException) { } // Still being written.
+                        }
+                    }
+                });
+                scanner.Start();
+                bool copied = LauncherLogic.CopyBrowserStorageOnce(profile, window);
+                scanner.Join();
+                Assert(held, "the copy was held");
+                Assert(copied, "copied once it was free");
+                Assert(Directory.GetFiles(Path.Combine(window, "EBWebView", "Default", "Local Storage")).Length == 200, "all of it");
             }
             finally
             {
