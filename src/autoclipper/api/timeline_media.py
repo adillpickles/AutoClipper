@@ -13,9 +13,9 @@ them from files the pipeline already has; the API service resolves which files (
   and None where chat is missing: no table at all, or a stretch inside a suspect gap of the
   replay (`autoclipper.ingest.chat_coverage`).
 - `lanes` reads both for one VOD, leaving out a lane whose file is missing or unreadable.
-- `filmstrip` builds one horizontal JPEG sprite of evenly spaced frames from a video file with a
-  single FFmpeg run, and caches it on disk (`FilmstripCache`). `TimelineFilmstrips` tracks the
-  sprites the API asks for, so each is built once, on a background worker.
+- `filmstrip` builds one horizontal JPEG sprite of evenly spaced frames from a video file with
+  FFmpeg, and caches it on disk (`FilmstripCache`). `TimelineFilmstrips` tracks the sprites the
+  API asks for, so each is built once, on a background worker.
 
 Positions are float seconds of VOD time (``*_s``). Step ``k`` covers
 ``[start_s + k * step_s, start_s + (k + 1) * step_s)``, the last one cut at ``end_s``, as in the
@@ -29,15 +29,19 @@ built in one of two ways, chosen per request from the packet list (read without 
 - ``keyframes``: when every tile's slot of the span holds a keyframe, the decoder skips all other
   frames and each tile shows the keyframe nearest its slot's centre. `Filmstrip.frame_times_s`
   are those keyframes' times.
-- ``decoded``: otherwise (keyframes sparser than the tiles, as in some local recordings), every
-  frame is decoded and each tile shows the first frame at or after its slot's centre that an
-  earlier tile hasn't taken. After a gap in the video's timestamps (a Twitch stream that
+- ``decoded``: otherwise (keyframes sparser than the tiles, as in some local recordings, or that
+  don't decode on their own, below), every frame is decoded and each tile shows the first frame at
+  or after its slot's centre that an earlier tile hasn't taken. After a gap in the video's timestamps (a Twitch stream that
   reconnected) the tiles whose centres fall in the gap show the frames just after it, and
   tiles past the end of the video repeat the last frame shown. `Filmstrip.frame_times_s` are
   the frames the tiles hold, found by applying the same rule to the packet list.
 
 Either way the frames are picked by an FFmpeg ``select`` expression on their timestamps, scaled,
 and joined by the ``tile`` filter into a single image.
+
+In some videos (H.264 with open GOPs) the decoder, given only the keyframes, hands them out in
+the wrong order and with other frames' times. So the ``keyframes`` run also prints the times it
+picked, and unless those are the wanted keyframes, its sprite is replaced by a ``decoded`` one.
 """
 
 import contextlib
@@ -46,6 +50,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import threading
 import wave
 import weakref
@@ -62,6 +67,7 @@ from autoclipper.ffmpeg import (
     PROBE_TIMEOUT_S,
     TIMELINE_OPTIONS,
     FFmpegError,
+    FFmpegExitError,
     FFmpegOutputError,
     Runner,
     ffmpeg_command,
@@ -121,7 +127,7 @@ second at random. Two seconds smooths that without blurring a burst into its nei
 
 CHAT_DECIMALS: Final = 3
 
-FILMSTRIP_VERSION: Final = 1
+FILMSTRIP_VERSION: Final = 2
 """Part of the cache key: bump it when the way sprites are made changes."""
 
 MAX_CACHED_FILMSTRIPS: Final = 400
@@ -136,10 +142,14 @@ _PACKET_PROBE_TIMEOUT_S: Final = 60.0
 # Keyframes are matched to their timestamps within this much; FFmpeg rounds a seek's offset to
 # the stream's time base, far finer than this, and keyframes are never this close together.
 _MATCH_EPSILON_S: Final = 0.002
+# The run prints the times it picked with six significant digits: to 0.0005 s at 100 s and later.
+_PRINTED_EPSILON_S: Final = _MATCH_EPSILON_S + 0.001
 # The keyframe sampling run seeks this far before the first keyframe it needs.
 _SEEK_MARGIN_S: Final = 0.1
 # The packet read goes this far past the span: packets are stored in decoding order.
 _READ_PAST_END_S: Final = 1.0
+
+_PRINTED_TIME: Final = re.compile(r"\bpts_time:(\d+(?:\.\d+)?)")
 
 type Sampling = Literal["keyframes", "decoded"]
 type _Floats = npt.NDArray[np.float64]
@@ -528,7 +538,7 @@ class FilmstripCache:
             return None
 
     def build(self, request: FilmstripRequest) -> Filmstrip:
-        """Return the cached sprite, or build it with one FFmpeg run and cache it.
+        """Return the cached sprite, or build it with FFmpeg and cache it.
 
         Raises:
             FFmpegError: FFprobe or FFmpeg is missing or failed, or wrote no image.
@@ -853,51 +863,49 @@ def _render_filmstrip(
     height = request.tile_height
     width = round(height * info.width * info.sample_aspect / info.height / 2) * 2
     width = min(MAX_TILE_ASPECT * height, max(2, width))
+    write = functools.partial(
+        _write_sprite,
+        source,
+        sprite,
+        tiles=n,
+        tile_size=(width, height),
+        timeout_s=_FILMSTRIP_TIMEOUT_BASE_S + _FILMSTRIP_TIMEOUT_PER_S * (end_ft - start_ft),
+        runner=runner,
+    )
+    sampling: Sampling = "decoded"
+    frame_times_ft: Sequence[float] = ()
     if chosen is not None:
-        sampling: Sampling = "keyframes"
         seek_ft = max(0.0, chosen[0] - _SEEK_MARGIN_S)
         terms = "+".join(
             f"between(t,{t - seek_ft - _MATCH_EPSILON_S:.6f},{t - seek_ft + _MATCH_EPSILON_S:.6f})"
             for t in chosen
         )
-        input_options: tuple[str, ...] = ("-skip_frame", "nokey")
-        length_s = chosen[-1] - seek_ft + 1.0
-        frame_times_ft: Sequence[float] = chosen
-    else:
-        sampling = "decoded"
+        try:
+            shown = write(
+                terms,
+                seek_ft=seek_ft,
+                length_s=chosen[-1] - seek_ft + 1.0,
+                input_options=("-skip_frame", "nokey"),
+            )
+        except (FFmpegExitError, FFmpegOutputError):  # not one of the times came up: no image
+            shown = []
+        if len(shown) == n and all(
+            abs(seek_ft + got - want) <= _PRINTED_EPSILON_S
+            for got, want in zip(shown, chosen, strict=True)
+        ):
+            sampling, frame_times_ft = "keyframes", chosen
+    if sampling == "decoded":
         # Rounded as FFmpeg is given them, so the frames worked out are the ones it picks.
         seek_ft, half_s, slot_s = (round(v, 6) for v in (start_ft, step_s / 2, step_s))
-        terms = f"gte(t,{half_s:.6f}+selected_n*{slot_s:.6f})"
-        input_options = ()
         length_s = end_ft - start_ft
+        write(
+            f"gte(t,{half_s:.6f}+selected_n*{slot_s:.6f})",
+            seek_ft=seek_ft,
+            length_s=length_s,
+        )
         frame_times_ft = _decoded_frames(frames, seek_ft, half_s, slot_s, n, length_s)
         if not frame_times_ft:  # no packet had a time: report the slot centres
             frame_times_ft = [start_ft + (k + 0.5) * step_s for k in range(n)]
-    # tpad repeats the last frame shown should the video end before every tile is filled.
-    filters = (
-        f"select='{terms}',scale={width}:{height},setsar=1,tpad=stop_mode=clone:stop={n},tile={n}x1"
-    )
-    partial = sprite.with_name(f"{sprite.stem}.part.jpg")
-    command = ffmpeg_command(
-        "-y",
-        *input_options,
-        *("-ss", f"{seek_ft:.6f}", "-t", f"{length_s:.6f}"),
-        *TIMELINE_OPTIONS,
-        *("-i", source),
-        *("-map", "0:v:0", "-an", "-sn", "-dn"),
-        *("-vf", filters),
-        *("-frames:v", "1", "-q:v", str(FILMSTRIP_JPEG_QUALITY)),
-        *("-f", "image2", "-update", "1", partial),
-    )
-    timeout_s = _FILMSTRIP_TIMEOUT_BASE_S + _FILMSTRIP_TIMEOUT_PER_S * (end_ft - start_ft)
-    try:
-        run_command(command, timeout_s=timeout_s, runner=runner)
-        if not partial.is_file() or partial.stat().st_size == 0:
-            raise FFmpegOutputError(f"FFmpeg wrote no filmstrip image for {source}")
-        replace_with_retry(partial, sprite)
-    except BaseException:
-        partial.unlink(missing_ok=True)
-        raise
     log.debug(
         "filmstrip built sampling=%s frames=%d span_s=%.1f path=%s",
         sampling,
@@ -912,6 +920,55 @@ def _render_filmstrip(
         tile_height=height,
         sampling=sampling,
     )
+
+
+def _write_sprite(
+    source: Path,
+    sprite: Path,
+    terms: str,
+    *,
+    seek_ft: float,
+    length_s: float,
+    tiles: int,
+    tile_size: tuple[int, int],
+    timeout_s: float,
+    input_options: tuple[str, ...] = (),
+    runner: Runner | None,
+) -> list[float]:
+    """Write one sprite (atomically) of the frames the ``select`` expression `terms` keeps.
+
+    Returns:
+        The decoder's time of each frame kept, in seconds from `seek_ft`.
+    """
+    width, height = tile_size
+    # metadata=print writes the frames' times to stdout, but only of frames with metadata. tpad
+    # repeats the last frame shown should the video end before every tile is filled.
+    filters = (
+        f"select='{terms}',scale={width}:{height},setsar=1,"
+        "metadata=mode=add:key=tile:value=1,metadata=mode=print:file=-,"
+        f"tpad=stop_mode=clone:stop={tiles},tile={tiles}x1"
+    )
+    partial = sprite.with_name(f"{sprite.stem}.part.jpg")
+    command = ffmpeg_command(
+        "-y",
+        *input_options,
+        *("-ss", f"{seek_ft:.6f}", "-t", f"{length_s:.6f}"),
+        *TIMELINE_OPTIONS,
+        *("-i", source),
+        *("-map", "0:v:0", "-an", "-sn", "-dn"),
+        *("-vf", filters),
+        *("-frames:v", "1", "-q:v", str(FILMSTRIP_JPEG_QUALITY)),
+        *("-f", "image2", "-update", "1", partial),
+    )
+    try:
+        stdout = run_command(command, timeout_s=timeout_s, runner=runner).stdout
+        if not partial.is_file() or partial.stat().st_size == 0:
+            raise FFmpegOutputError(f"FFmpeg wrote no filmstrip image for {source}")
+        replace_with_retry(partial, sprite)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    return [float(time) for time in _PRINTED_TIME.findall(stdout.decode("utf-8", errors="replace"))]
 
 
 def _keyframe_per_slot(
