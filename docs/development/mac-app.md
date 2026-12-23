@@ -9,7 +9,6 @@ You need macOS 14 or newer, about 5 GB of free space and Apple's free Command Li
 ```bash
 xcode-select --install          # once; skip it if it says they're already installed
 git clone https://github.com/adillpickles/AutoClipper.git && cd AutoClipper
-git switch feat/mac-app         # until it's merged
 bash scripts/build_mac_app.sh
 ```
 

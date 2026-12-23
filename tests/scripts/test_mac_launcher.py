@@ -679,11 +679,12 @@ def test_the_window_moves_by_the_documented_rule() -> None:
     """The web app's tests press on the pages with the same rule (web/e2e/window.spec.ts)."""
     docs = MACOS.parents[1] / "docs" / "development" / "windows-download.md"
     rule = re.search(r"nearest of these: `([^`]+)`", docs.read_text(encoding="utf-8"))
-    window = "".join(path.read_text(encoding="utf-8") for path in MACOS.glob("*.swift"))
+    window = (MACOS / "AppWindow.swift").read_text(encoding="utf-8")
+    pressed = re.search(r'closest\?\.\((.*?)\)\?\.matches\("\.window-drag"\)', window, re.DOTALL)
 
     assert rule is not None
-    for part in rule[1].split(", "):
-        assert part in window
+    assert pressed is not None
+    assert "".join(re.findall(r"'([^']*)'", pressed[1])) == rule[1]
 
 
 def test_the_checks_and_the_backend_use_the_shared_openmp_library(
