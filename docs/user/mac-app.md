@@ -51,4 +51,7 @@ Closing the window quits AutoClipper.
 
 ## Uninstall
 
-Quit AutoClipper and drag it from Applications to the Trash. To delete your clips, settings and its components too, also delete the folder `~/Library/Application Support/AutoClipper` (in Finder, choose **Go > Go to Folder** and paste it).
+Quit AutoClipper and drag it from Applications to the Trash. To delete your clips, settings and its components too, also delete these two folders (in Finder, choose **Go > Go to Folder** and paste one):
+
+- `~/Library/Application Support/AutoClipper`
+- `~/Library/WebKit/io.github.adillpickles.autoclipper`
