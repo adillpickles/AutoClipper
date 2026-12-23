@@ -456,6 +456,30 @@
         text-align: center;
       }
 
+      /* On their own layers all the time: otherwise they're drawn anew whenever a fade ends. */
+      :is(#glow, #stream, .clip, #cover) {
+        will-change: opacity;
+      }
+
+      /* Hides the rehearsal: see rehearse() below. Not quite solid, or nothing under it is drawn. */
+      #cover {
+        position: fixed;
+        inset: 0;
+        display: none;
+        background: var(--canvas);
+        opacity: 0.999;
+      }
+      .rehearsal #cover {
+        display: block;
+      }
+      .rehearsal * {
+        transition-delay: 0s !important;
+        transition-duration: 0.03s !important;
+      }
+      .rehearsal.reset * {
+        transition: none !important;
+      }
+
       @media (prefers-reduced-motion: reduce) {
         *,
         *::before,
@@ -568,6 +592,7 @@
       </div>
       <p id="status"></p>
     </div>
+    <div id="cover" aria-hidden="true"></div>
     <p id="announce" class="sr" role="status"></p>
 
     <script>
@@ -584,6 +609,11 @@
         ["come-out", 3600, "Short clips come out."],
       ];
       const FADE_MS = 650;
+      const BREATH_MS = 500; // The empty window before it starts.
+      const REHEARSED = ["hi", "welcome", "goes-in", "come-out"]; // What's new in the others is little.
+      const REHEARSED_MS = 40; // A scene in fast-forward...
+      const REHEARSED_FRAMES = 3; // ...then standing still for this many frames, drawn anew...
+      const REHEARSED_MAX_MS = 400; // ...or this long: a hidden window has no frames.
 
       let timer = 0;
       let started = false;
@@ -621,6 +651,40 @@
         byId("announce").textContent = text;
       }
 
+      /**
+       * A graphics card builds what it needs for a new kind of picture the first time it draws one,
+       * which stops everything on screen for up to 0.3 s, and on a first launch everything is new.
+       * So the scenes first play in fast-forward behind #cover, while there's nothing to see yet.
+       */
+      function rehearse(step = 0, start = Date.now()) {
+        const body = document.body;
+        body.classList.add("rehearsal");
+        if (step === REHEARSED.length) {
+          body.classList.add("reset");
+          scene("");
+          void body.offsetWidth; // Back to the start before anything may fade again.
+          body.classList.remove("rehearsal", "reset");
+          timer = setTimeout(() => play(0), Math.max(0, start + BREATH_MS - Date.now()));
+          return;
+        }
+        scene(REHEARSED[step]);
+        const since = Date.now();
+        let frames = 0;
+        const next = () => {
+          clearTimeout(timer);
+          frames = -1;
+          if (body.classList.contains("rehearsal")) rehearse(step + 1, start);
+        };
+        const frame = () => {
+          if (frames < 0) return;
+          if (Date.now() - since >= REHEARSED_MS) frames += 1;
+          if (frames > REHEARSED_FRAMES) next();
+          else requestAnimationFrame(frame);
+        };
+        timer = setTimeout(next, REHEARSED_MAX_MS);
+        requestAnimationFrame(frame);
+      }
+
       function play(step) {
         const [name, ms, text] = INTRO[step];
         scene(name);
@@ -634,7 +698,7 @@
       function stopIntro() {
         clearTimeout(timer);
         playing = false;
-        document.body.classList.remove("intro");
+        document.body.classList.remove("intro", "rehearsal");
       }
 
       function endIntro(word) {
@@ -659,8 +723,7 @@
             started = true;
             playing = event.intro === true;
             document.body.classList.toggle("intro", playing);
-            // A breath on the empty window first.
-            if (playing) timer = setTimeout(() => play(0), 500);
+            if (playing) rehearse();
           }
           byId("heading").textContent = event.heading;
           byId("status").textContent = event.status;
