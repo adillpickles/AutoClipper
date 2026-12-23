@@ -119,7 +119,8 @@ from autoclipper.export.filenames import (
     collision_key,
     deduplicate_filename,
 )
-from autoclipper.export.framing import ClipFraming, still_moves
+from autoclipper.export.framing import ClipFraming, part_crops, still_moves
+from autoclipper.export.framing import FramedPart as ClipPart
 from autoclipper.export.highlights import (
     HighlightsRequest,
     HighlightsResult,
@@ -4100,10 +4101,13 @@ class MockService:
         `_framing_matches`, #313); without a check yet, the answer is `_CHECK_FRAMING`, and when
         the framing has moved, `_Replace`: a new render that replaces the newest finished one.
         When the check can't tell, the newest such render stands. A render a re-render replaced
-        is never reused. Call with the service lock held.
+        is never reused. One made with another version of the facecam detector is reused only
+        when a new render would encode exactly the same layout; otherwise a new one is made
+        beside it. Call with the service lock held.
         """
         framed = self._reads_framing(request)
         finished: list[_RenderRecord] = []
+        other_version: list[_RenderRecord] = []
         deleted: _RenderRecord | None = None
         for existing in self._renders.values():
             if not (
@@ -4111,8 +4115,16 @@ class MockService:
                 and existing.superseded_by is None
                 and existing.request is not None
                 and _reuse_form(existing.request) == _reuse_form(request)
-                and _same_layout(existing.layout_key, render_key, request.layout)
             ):
+                continue
+            if not _same_layout(existing.layout_key, render_key, request.layout):
+                if (
+                    framed
+                    and existing.state == "done"
+                    and _same_but_detector(existing.layout_key, render_key)
+                    and existing.file_available()
+                ):
+                    other_version.append(existing)
                 continue
             if existing.state in ("queued", "running"):
                 return existing
@@ -4124,6 +4136,15 @@ class MockService:
             if not framed:
                 return existing
             finished.append(existing)
+        if not finished and other_version:
+            if check is None:
+                return _CHECK_FRAMING
+            for existing in reversed(other_version):
+                if existing.framing is not None and (
+                    check.fingerprint is not None
+                    and existing.framing.fingerprint == check.fingerprint
+                ):
+                    return existing
         if not finished:
             return None if deleted is None else _Replace(deleted)
         if check is None:
@@ -7520,7 +7541,9 @@ class MockService:
                 layout=None if encoded is None else layout_signature(encoded),
                 fingerprint=None if encoded is None else layout_fingerprint(encoded),
                 note_kind=note_kind if record.layout_note else None,
-                parts=None if framing is None else _framed_parts(framing, offset_s),
+                parts=None
+                if framing is None
+                else _framed_parts(framing, offset_s, crops_known=request.crop is None),
                 remembered=None if framing is None else framing.remembered,
                 facecam_source=None if framing is None else framing.facecam_source,
                 followed=followed,
@@ -8356,6 +8379,16 @@ def _same_layout(recorded: str | None, current: str, layout: str) -> bool:
     return recorded == current or (recorded is None and layout == "center_crop")
 
 
+_KEY_DETECTOR: Final = re.compile(r"^(stacked|screenshare):v\d+:")
+
+
+def _same_but_detector(recorded: str | None, current: str) -> bool:
+    """Whether two layout keys differ only in the facecam detector's version."""
+    return recorded is not None and (
+        _KEY_DETECTOR.sub(r"\1:", recorded) == _KEY_DETECTOR.sub(r"\1:", current)
+    )
+
+
 def _rect_tuple(rect: Rect | None) -> tuple[float, float, float, float] | None:
     """A request's `Rect` as the renderer's normalized ``(x, y, width, height)``."""
     return None if rect is None else (rect.x, rect.y, rect.w, rect.h)
@@ -8385,16 +8418,33 @@ def _preset_facecam_key(preset: StackedLayout | None) -> str:
     return f"facecam={preset.facecam!r}, face={preset.face!r}"
 
 
-def _framed_parts(framing: ClipFraming, offset_s: float) -> tuple[FramedPart, ...]:
-    """A framing's parts in VOD seconds: file seconds plus the file's VOD `offset_s`."""
-    return tuple(
-        FramedPart(
+def _framed_parts(
+    framing: ClipFraming, offset_s: float, *, crops_known: bool = True
+) -> tuple[FramedPart, ...]:
+    """A framing's parts in VOD seconds: file seconds plus the file's VOD `offset_s`.
+
+    Each with the crops its render cuts, unless the clip follows people (``crop_path``) or the
+    request has a `crop` of its own (`crops_known` false), which the framing doesn't include.
+    """
+
+    def framed(part: ClipPart) -> FramedPart:
+        crops = (
+            None
+            if not crops_known or framing.follow is not None or framing.frame_size is None
+            else part_crops(part, framing.frame_size)
+        )
+        return FramedPart(
             start_s=round(part.start_s + offset_s, 3),
             end_s=round(part.end_s + offset_s, 3),
             kind=part.kind,
+            crop=None if crops is None else FrameRegion.clamped(*crops.main),
+            facecam_crop=None
+            if crops is None or crops.facecam is None
+            else FrameRegion.clamped(*crops.facecam),
+            facecam_fraction=None if crops is None else crops.facecam_fraction,
         )
-        for part in framing.parts
-    )
+
+    return tuple(framed(part) for part in framing.parts)
 
 
 def _framing_without(

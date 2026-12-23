@@ -791,17 +791,51 @@ FACECAM_LAYOUTS: Final = frozenset({"stacked", "screenshare"})
 """Layouts with a facecam pane: the only ones `CreateExportRequest.facecam_crop` applies to."""
 
 
+class FrameRegion(_Response):
+    """A region of the source frame the server found (§ 6.7), in fractions 0-1.
+
+    Looser than the request `Rect`: a detected box may be tiny or touch the frame's edge.
+    `clamped` keeps a measured box inside the frame, so a detector's rounding never fails a
+    response.
+    """
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(ge=0, le=1)
+    h: float = Field(ge=0, le=1)
+
+    @classmethod
+    def clamped(cls, x: float, y: float, w: float, h: float) -> "FrameRegion":
+        """The part of ``(x, y, w, h)`` inside the frame; NaN counts as 0."""
+
+        def unit(value: float) -> float:
+            return min(1.0, max(0.0, value)) if math.isfinite(value) else 0.0
+
+        left, top = unit(x), unit(y)
+        right, bottom = unit(x + w), unit(y + h)
+        return cls(x=left, y=top, w=max(0.0, right - left), h=max(0.0, bottom - top))
+
+
 class FramedPart(_Response):
     """One part of a clip framed part by part (§ 6.2, § 6.7, #301, #313), in VOD seconds.
 
     ``kind`` is an open enum: ``facecam`` (the facecam stacked over the gameplay),
     ``full_camera`` (a 9:16 crop on the streamer, whose camera fills the frame) or
     ``gameplay`` (a 9:16 crop on the action).
+
+    ``crop`` is the part of the source frame the render cuts out for the gameplay pane or the
+    whole picture, and ``facecam_crop`` the one for the facecam pane, which takes
+    ``facecam_fraction`` of the height; the last two are set only for ``facecam``. All three are
+    null when the clip follows people (``Framing.crop_path`` has its crop), for an export with a
+    ``crop`` of its own, and for a clip framed before they were added.
     """
 
     start_s: float
     end_s: float
     kind: str
+    crop: FrameRegion | None = None
+    facecam_crop: FrameRegion | None = None
+    facecam_fraction: float | None = Field(default=None, gt=0, lt=1)
 
 
 class Export(_Response):
@@ -1158,31 +1192,6 @@ class VodInfo(_Response):
 
 
 type MediaStatus = Literal["ready", "preparing", "unavailable"]
-
-
-class FrameRegion(_Response):
-    """A region of the source frame the server found (§ 6.7), in fractions 0-1.
-
-    Looser than the request `Rect`: a detected box may be tiny or touch the frame's edge.
-    `clamped` keeps a measured box inside the frame, so a detector's rounding never fails a
-    response.
-    """
-
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    w: float = Field(ge=0, le=1)
-    h: float = Field(ge=0, le=1)
-
-    @classmethod
-    def clamped(cls, x: float, y: float, w: float, h: float) -> "FrameRegion":
-        """The part of ``(x, y, w, h)`` inside the frame; NaN counts as 0."""
-
-        def unit(value: float) -> float:
-            return min(1.0, max(0.0, value)) if math.isfinite(value) else 0.0
-
-        left, top = unit(x), unit(y)
-        right, bottom = unit(x + w), unit(y + h)
-        return cls(x=left, y=top, w=max(0.0, right - left), h=max(0.0, bottom - top))
 
 
 class CropPathPoint(_Response):

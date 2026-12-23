@@ -17,17 +17,22 @@ from autoclipper.export.facecam import (
     SampleState,
 )
 from autoclipper.export.framing import (
+    MAX_CAMERA_PARTS,
     MAX_PARTS,
     ClipFraming,
     FramedPart,
     action_focus,
+    part_crops,
     plan_parts,
 )
 from autoclipper.export.reframe import (
     CenterCrop,
     LayoutPart,
+    ReframePlan,
     StackedLayout,
+    StackedReframePlan,
     TimedLayout,
+    plan_reframe,
     stacked_layout_from_region,
 )
 
@@ -451,3 +456,70 @@ def test_a_streamer_pacing_back_and_forth_stays_within_the_part_limit() -> None:
 
     assert len(parts) <= MAX_PARTS
     assert set(kinds(parts)) == {"full_camera"}
+
+
+def test_a_camera_that_cuts_often_keeps_every_face_whole() -> None:
+    """A talk's cameras: seven places in one clip were once framed on the middle of them all."""
+    places = [0.46, 0.33, 0.69, 0.3, 0.62, 0.25, 0.75, 0.4]
+    assert MAX_PARTS < len(places) <= MAX_CAMERA_PARTS
+    found, interval = _moving_camera([c for c in places for _ in range(2)], width=0.17)
+
+    parts = plan_parts(found, interval, None)
+
+    assert len(parts) == len(places)
+    for sample in found.samples:
+        (part,) = [p for p in parts if p.start_s <= sample.time_s < p.end_s]
+        assert sample.face is not None
+        assert _holds(part, sample.face)
+
+
+def test_a_part_that_cant_be_split_holds_the_faces_it_can() -> None:
+    # Too short a step aside to be a part, but a third of the faces: one crop can hold them all.
+    found, interval = _moving_camera([0.463, 0.463, 0.33], width=0.17)
+
+    (part,) = plan_parts(found, interval, None)
+
+    assert all(_holds(part, sample.face) for sample in found.samples if sample.face is not None)
+
+
+def test_a_part_with_faces_too_far_apart_shows_the_most_of_them_whole() -> None:
+    # Their median (0.62) cut the ones at 0.46 in half and left the edge on the ones at 0.69.
+    found, _ = _moving_camera([0.463, 0.463, 0.33, 0.688, 0.688, 0.688, 0.62, 0.62], width=0.17)
+
+    (part,) = plan_parts(found, Interval(0.0, 20.0), None, split=False)
+
+    held = [_holds(part, sample.face) for sample in found.samples if sample.face is not None]
+    assert held == [False, False, False, True, True, True, True, True]
+
+
+# --- What each part shows ------------------------------------------------------------------------
+
+
+def test_the_crops_of_the_parts_are_the_ones_the_render_cuts() -> None:
+    found, interval = detection("FFFFCCCC----", faces={"C": (0.55, 0.3, 0.15, 0.3)})
+    framing = ClipFraming(plan_parts(found, interval, FACECAM), found, facecam=FACECAM)
+    width, height = 1920, 1080
+    assert kinds(framing.parts) == ["facecam", "full_camera", "gameplay"]
+
+    layout = framing.layout(interval)
+    assert isinstance(layout, TimedLayout)
+    rendered = plan_reframe(layout, width, height).parts
+
+    def cut(plan: ReframePlan) -> Region:
+        c = plan.crop
+        return (c.x / width, c.y / height, c.width / width, c.height / height)
+
+    for part, (_, _, plan) in zip(framing.parts, rendered, strict=True):
+        crops = part_crops(part, (width, height))
+        assert crops is not None
+        if isinstance(plan, StackedReframePlan):
+            assert (crops.main, crops.facecam) == (cut(plan.bottom), cut(plan.top))
+            assert crops.facecam_fraction == plan.top.output_height / 1920
+        else:
+            assert (crops.main, crops.facecam) == (cut(plan), None)
+            assert crops.facecam_fraction is None
+
+
+def test_a_part_the_render_cant_cut_has_no_crops() -> None:
+    whole = FramedPart(0.0, 5.0, "gameplay", CenterCrop())
+    assert part_crops(whole, (4, 4)) is None
