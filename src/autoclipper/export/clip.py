@@ -1102,6 +1102,7 @@ def render_clip(
     on_framing: Callable[[ClipFraming], None] | None = None,
     facecam_cache: FacecamCache | None = None,
     on_caption_lines: Callable[[Sequence[CaptionLine]], None] | None = None,
+    on_fraction: Callable[[float], None] | None = None,
 ) -> ExportResult:
     """Render `spec` as a 1080x1920 H.264/AAC MP4 covering exactly its interval.
 
@@ -1131,6 +1132,7 @@ def render_clip(
             cache.
         on_caption_lines: With captions, called with the lines burned in (clip time), as
             for `export_clip_with_captions` (#349). Not called without captions.
+        on_fraction: Called with the share of the ``rendering`` stage done, as for `export_clip`.
 
     Raises:
         UnknownCaptionStyleError: `spec.caption_style` isn't a known caption style.
@@ -1202,7 +1204,13 @@ def render_clip(
             return ()
 
         report("rendering")
-        return export_clip(request, settings=settings, filters_for_cut=exact_only, runner=runner)
+        return export_clip(
+            request,
+            settings=settings,
+            filters_for_cut=exact_only,
+            runner=runner,
+            on_fraction=on_fraction,
+        )
 
     return export_clip_with_captions(
         request,
@@ -1214,4 +1222,5 @@ def render_clip(
         caption_style=caption_style,
         caption_options=spec.caption_options,
         on_caption_lines=on_caption_lines,
+        on_fraction=on_fraction,
     )

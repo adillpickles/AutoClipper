@@ -207,7 +207,7 @@ stateDiagram-v2
 | `stage` | str (open enum) | Analysis stages below; export stages in § 6.3, highlights stages in § 7.3 |
 | `stage_index` | int | 1-based position of `stage` in its list |
 | `stage_count` | int | Number of stages for this resource type: 6 for jobs, 3 for exports and highlights videos |
-| `stage_fraction` | float \| null | Fraction of **the current stage** done, 0–1, only when actually measured (e.g. bytes downloaded of a known total, windows scored of the total). `null` when unknown. Pipeline jobs measure it during `downloading_audio` (#287, below). |
+| `stage_fraction` | float \| null | Fraction of **the current stage** done, 0–1, only when actually measured (e.g. bytes downloaded of a known total, windows scored of the total). `null` when unknown. Pipeline jobs measure it during `downloading_audio` (#287, below); real renders measure it while FFmpeg encodes (§ 6.3, § 7.3). |
 | `message` | str | Short status for display, e.g. "Downloading chat replay" |
 | `overall_fraction` | float \| null | An **estimate** of the whole job or render done, 0–1 (#259). `null` when the server has no estimate. |
 | `eta_s` | float \| null | An **estimate** of the seconds left (#259), ≥ 0. `null` when the server has no estimate. |
@@ -1290,7 +1290,7 @@ Candidates whose export isn't available, or that are longer than `export.max_dur
 | 2 | `transcribing` | Speech-to-text for captions; skipped when `captions` is false |
 | 3 | `rendering` | Cut, reframe, burn in captions and encode |
 
-`stage_count` is 3 whether or not captions are on.
+`stage_count` is 3 whether or not captions are on. In pipeline mode `stage_fraction` of `rendering` is the share of the clip FFmpeg has encoded, updated twice a second; it's `null` while the clip waits for its turn to encode.
 
 | Failure `code` | When |
 |---|---|
@@ -1668,7 +1668,7 @@ The results screen sends `segments` explicitly: the ticked moments (all of the j
 | 2 | `transcribing` | Speech-to-text for captions; skipped when `captions` is false |
 | 3 | `rendering` | Cut, scale, burn in captions, join with fades and encode |
 
-`stage_count` is 3 whether or not captions are on. Failure codes are the export ones (§ 6.3): `media_unavailable`, `captioning_failed`, `insufficient_disk_space`, `render_failed` (FFmpeg failed to cut, scale, join or encode), `interrupted` and `internal_error`. Highlights share the export workers and their queue (§ 9.3).
+`stage_count` is 3 whether or not captions are on. With captions, each segment is transcribed and then cut, so both happen during `transcribing` and only the join is left for `rendering`. In pipeline mode `stage_fraction` is the share of the segments cut so far, by their length, in the stage where they are cut (`rendering` without captions). Failure codes are the export ones (§ 6.3): `media_unavailable`, `captioning_failed`, `insufficient_disk_space`, `render_failed` (FFmpeg failed to cut, scale, join or encode), `interrupted` and `internal_error`. Highlights share the export workers and their queue (§ 9.3).
 
 ### 7.4 Download
 

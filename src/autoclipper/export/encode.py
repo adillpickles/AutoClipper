@@ -45,6 +45,7 @@ import contextlib
 import logging
 import math
 import os
+import re
 import tempfile
 import threading
 from collections.abc import Callable, Sequence
@@ -111,6 +112,9 @@ ENCODE_TIMEOUT_PER_OUTPUT_S = 10.0
 # Free-space estimate before rendering: 1080x1920 H.264/AAC at up to about 12 Mbit/s.
 OUTPUT_BYTES_PER_S_ESTIMATE = 1_500_000
 
+
+# How often `run_encode` looks at how far an encode is: as often as FFmpeg writes it.
+ENCODE_REPORT_EVERY_S = 0.5
 
 ENCODE_SLOTS = threading.BoundedSemaphore(max(1, (os.cpu_count() or 1) // 16))
 """How many clips this process encodes at once: one, and one more per 16 further CPU threads.
@@ -406,6 +410,67 @@ def build_export_command(
     )
 
 
+def run_encode(
+    command: FFmpegCommand,
+    duration_s: float,
+    *,
+    timeout_s: float,
+    runner: Runner | None = None,
+    on_fraction: Callable[[float], None] | None = None,
+) -> None:
+    """Run an encode in one of the `ENCODE_SLOTS`, reporting how much of it is done.
+
+    FFmpeg writes how far it is to a small file twice a second, which a thread here follows. So
+    any `runner` works, and what FFmpeg prints stays free for its error messages.
+
+    Args:
+        command: The encode, from `build_export_command`.
+        duration_s: How long its output will be.
+        timeout_s: Seconds the encode may take.
+        runner: Executes FFmpeg.
+        on_fraction: Called with the share of the output written so far (0-1, never lower than
+            before), from another thread until the encode ends.
+    """
+    if on_fraction is None:
+        with ENCODE_SLOTS:
+            run_command(command, timeout_s=timeout_s, runner=runner)
+        return
+    with tempfile.TemporaryDirectory(prefix="autoclipper-encode-") as folder:
+        report = Path(folder) / "progress.txt"
+        program, *arguments = command.args
+        followed = FFmpegCommand((program, "-progress", str(report), *arguments))
+        ended = threading.Event()
+
+        def follow() -> None:
+            highest = 0.0
+            while not ended.wait(ENCODE_REPORT_EVERY_S):
+                fraction = min(1.0, _encoded_s(report) / duration_s)
+                if fraction > highest:
+                    highest = fraction
+                    on_fraction(fraction)
+
+        with ENCODE_SLOTS:
+            follower = threading.Thread(target=follow, name="encode-progress", daemon=True)
+            follower.start()
+            try:
+                run_command(followed, timeout_s=timeout_s, runner=runner)
+            finally:
+                ended.set()
+                follower.join()
+        on_fraction(1.0)
+
+
+def _encoded_s(report: Path) -> float:
+    """Seconds of output so far, from FFmpeg's ``-progress`` file; 0 while it doesn't say."""
+    try:
+        with report.open("rb") as file:
+            file.seek(max(0, report.stat().st_size - 2048))
+            found = re.findall(rb"^out_time_us=(\d+)\r?$", file.read(), re.MULTILINE)
+    except OSError:
+        return 0.0
+    return int(found[-1]) / 1e6 if found else 0.0
+
+
 def _same_file(source: Path, output: Path) -> bool:
     """Whether `source` and `output` are one file, even under another letter case."""
     if source.exists() and output.exists():
@@ -424,6 +489,7 @@ def export_clip(
     filters_for_cut: Callable[[Interval, AnyReframePlan], Sequence[str]] | None = None,
     runner: Runner | None = None,
     timeout_s: float | None = None,
+    on_fraction: Callable[[float], None] | None = None,
 ) -> ExportResult:
     """Cut `request.interval` from the source and write it as a 1080x1920 H.264/AAC MP4.
 
@@ -437,6 +503,7 @@ def export_clip(
             and to place them by the layout's panes.
         runner: Executes FFmpeg and FFprobe. Defaults to `run_subprocess`; tests pass a fake.
         timeout_s: Seconds the encode may take; defaults to `encode_timeout_s` of the clip.
+        on_fraction: Called with the share of the clip encoded so far (`run_encode`).
 
     Returns:
         The output path, the actual interval, and what `probe` reads from the output.
@@ -494,6 +561,7 @@ def export_clip(
                 filters_for_cut=filters_for_cut,
                 runner=runner,
                 timeout_s=timeout_s,
+                on_fraction=on_fraction,
                 probed=reusable,
             )
         local = replace(request, source=window.path, interval=window.local(request.interval))
@@ -510,6 +578,7 @@ def export_clip(
                 filters_for_cut=None if filters_for_cut is None else local_filters,
                 runner=runner,
                 timeout_s=timeout_s,
+                on_fraction=on_fraction,
                 probed=None,
             )
         except IntervalTooShortError as exc:
@@ -534,6 +603,7 @@ def _export(
     filters_for_cut: Callable[[Interval, AnyReframePlan], Sequence[str]] | None,
     runner: Runner | None,
     timeout_s: float | None,
+    on_fraction: Callable[[float], None] | None,
     probed: tuple[MediaInfo, StreamTimes] | None,
 ) -> ExportResult:
     """`export_clip` for a source whose own times are the analysis timeline."""
@@ -607,8 +677,13 @@ def _export(
             video_filters=extra_filters,
         )
         limit_s = encode_timeout_s(cut.actual.duration_s) if timeout_s is None else timeout_s
-        with ENCODE_SLOTS:
-            run_command(command, timeout_s=limit_s, runner=runner)
+        run_encode(
+            command,
+            cut.actual.duration_s,
+            timeout_s=limit_s,
+            runner=runner,
+            on_fraction=on_fraction,
+        )
         out_info, out_times = probe_media_and_times(temp, runner=runner)
         result = _check_output(out_info, out_times, cut, encode)
         publish_output(temp, output, overwrite=request.overwrite)

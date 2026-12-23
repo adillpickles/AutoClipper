@@ -1177,6 +1177,33 @@ def test_render_highlights_reports_stages_and_creates_the_configured_transcriber
     assert rendered.captions is True
 
 
+def test_render_highlights_reports_the_share_of_the_segments_cut(
+    tmp_path: Path, make_test_media: Callable[..., Path]
+) -> None:
+    source = make_test_media("vod.mp4", duration_s=6.0, video_size=(640, 360))
+    reports: list[str | float] = []
+
+    render_highlights(
+        HighlightsRequest(
+            source=source,
+            segments=[Segment("c001", 0.0, 1.0), Segment("c002", 2.0, 5.0)],
+            output=tmp_path / "out.mp4",
+            captions=False,
+        ),
+        on_stage=reports.append,
+        on_fraction=reports.append,
+        settings=LOSSLESS,
+    )
+
+    # Without captions, cutting the first segment already is the last stage.
+    assert reports[:2] == ["obtaining_media", "rendering"]
+    shares = [report for report in reports[2:] if isinstance(report, float)]
+    assert len(shares) == len(reports) - 2
+    assert shares == sorted(shares)
+    assert 0.25 in shares
+    assert shares[-1] == 1.0
+
+
 def test_probing_a_source_that_changes_mid_probe_returns_none(
     tmp_path: Path, make_test_media: Callable[..., Path]
 ) -> None:

@@ -23,6 +23,7 @@ from autoclipper.export.encode import (
     build_export_command,
     encode_timeout_s,
     export_clip,
+    run_encode,
 )
 from autoclipper.export.errors import ExportError
 from autoclipper.export.reframe import (
@@ -795,3 +796,49 @@ def test_two_exports_prepare_together_but_encode_one_at_a_time(
         list(pool.map(export, ["a.mp4", "b.mp4"]))
 
     assert overlaps == [False, False]
+
+
+def test_an_encode_reports_how_much_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(encode_module, "ENCODE_REPORT_EVERY_S", 0.001)
+    seen: list[float] = []
+    reports: list[Path] = []
+
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        del timeout_s
+        assert command.args[0] == "ffmpeg"
+        assert command.args[3:] == ("-y", "in.mp4", "out.mp4")
+        report = Path(command.args[command.args.index("-progress") + 1])
+        reports.append(report)
+        # What FFmpeg appends: nothing known at first, and once a step back.
+        for time_us, expected in (("N/A", 0), ("5000000", 1), ("2000000", 1), ("25000000", 2)):
+            with report.open("a") as file:
+                file.write(f"frame=1\nout_time_us={time_us}\nprogress=continue\n")
+            deadline = threading.Event()
+            for _ in range(500):
+                if len(seen) == expected:
+                    break
+                deadline.wait(0.01)
+            deadline.wait(0.02)
+        return CommandResult(0)
+
+    command = FFmpegCommand(("ffmpeg", "-y", "in.mp4", "out.mp4"))
+    run_encode(command, 20.0, timeout_s=5.0, runner=runner, on_fraction=seen.append)
+
+    # 5 of 20 s, then a little more than planned, then the end.
+    assert seen == [0.25, 1.0, 1.0]
+    assert not reports[0].parent.exists()
+
+
+def test_a_failed_encode_never_reports_its_end() -> None:
+    seen: list[float] = []
+    with pytest.raises(FFmpegExitError):
+        run_encode(
+            FFmpegCommand(("ffmpeg", "out.mp4")),
+            20.0,
+            timeout_s=5.0,
+            runner=lambda command, /, *, timeout_s: CommandResult(1, stderr=b"no"),
+            on_fraction=seen.append,
+        )
+    assert seen == []
