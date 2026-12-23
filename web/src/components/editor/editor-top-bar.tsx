@@ -20,7 +20,7 @@ export function EditorTopBar({
   actions?: ReactNode;
 }) {
   return (
-    <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-1.5 bg-surface-canvas/90 pr-3 pl-1.5 backdrop-blur-md sm:h-16 sm:gap-3 sm:pr-6 sm:pl-4">
+    <header className="editor-bar window-drag sticky top-0 z-30 flex h-(--editor-bar-height) shrink-0 items-center gap-1.5 bg-surface-canvas/90 pr-[calc(var(--window-right)+0.75rem)] pl-[calc(var(--window-left)+0.375rem)] backdrop-blur-md sm:gap-3 sm:pr-[calc(var(--window-right)+1.5rem)] sm:pl-[calc(var(--window-left)+1rem)]">
       <IconLink
         href={back.href}
         label={back.label}

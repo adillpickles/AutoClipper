@@ -104,7 +104,6 @@ export function ResultsToolbar({
     : { kind: "ready", durationS: highlightsReadyS },
   onOpenHighlights,
   rankedBy,
-  withChat = false,
   rankedByModel = false,
   ratingFollowsRank = false,
 }: {
@@ -122,8 +121,6 @@ export function ResultsToolbar({
    * (a live replay with chat) or `loudness`.
    */
   rankedBy?: "most_replayed" | "chat_loudness" | "loudness";
-  /** The YouTube video came with live chat, which counts in the moments' scores. */
-  withChat?: boolean;
   /** The trained model ranked the result (`scorer.kind` `trained_model`, #47). */
   rankedByModel?: boolean;
   /**
@@ -204,9 +201,7 @@ export function ResultsToolbar({
                 </span>
                 <span>
                   {rankedBy === "most_replayed"
-                    ? withChat
-                      ? "The ring is the moment's score (0–100): how much it was replayed, how busy chat was and how loud it got."
-                      : "The ring is the moment's score (0–100): how much it was replayed and how loud it got."
+                    ? "The ring is how much the moment was replayed (0–100), so it follows the rank. The letters describe each signal on its own."
                     : rankedBy === "chat_loudness"
                       ? "The ring is the moment's score (0–100): how strongly chat and audio stood out."
                       : rankedBy === "loudness"

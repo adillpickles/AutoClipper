@@ -857,7 +857,7 @@ def analyze_vod(
         raise _nothing_to_rank(catalog, video_id, exc.reason, exc.needed) from None
     features: pl.DataFrame | None = None
     audio_wav: Path | None = None
-    display_scale = None
+    display_scale: Callable[[float], int] | None = None
     ruled: RuledScores | None = None
     flags: dict[str, tuple[str, ...]] = {}
     window_scores: WindowScores | None = None
@@ -874,6 +874,7 @@ def analyze_vod(
         base_scores = scores
         if scorer is None:
             scorer_info = ScorerInfo(kind="heuristic", name=MOST_REPLAYED_SCORER)
+            display_scale = _replay_rating
         else:
             scorer_info = ScorerInfo(
                 kind=scorer.kind, name=app.name if app is not None else scorer.name, run_id=run_id
@@ -1054,7 +1055,9 @@ def analyze_vod(
         analysis_range=None if span is None else AnalysisRange(start_s=span[0], end_s=span[1]),
         window_scores=window_scores,
         viewer_moments=viewer_moments,
-        display_score_is_model_rating=True if display_scale is not None else None,
+        display_score_is_model_rating=(
+            True if app is not None and display_scale is not None else None
+        ),
         ai_helper=ai_info,
     )
     path = result_path(artifacts_dir, video_id, out_path)
@@ -1883,6 +1886,11 @@ def _most_replayed_scores(
     Shaped like `_score_windows`'s result; the scorer is None (recorded as `MOST_REPLAYED_SCORER`).
     """
     return heatmap_window_scores(windows, heatmap), None, None
+
+
+def _replay_rating(score: float) -> int:
+    """The 0-100 number of a moment ranked by "Most replayed": the curve's 0-1 level."""
+    return round(100 * min(max(score, 0.0), 1.0))
 
 
 def _moments_only(

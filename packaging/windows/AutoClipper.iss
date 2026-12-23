@@ -26,6 +26,11 @@ AppSupportURL=https://github.com/adillpickles/AutoClipper/issues
 AppUpdatesURL=https://github.com/adillpickles/AutoClipper/releases
 AppMutex=Local\AutoClipper-Running
 PrivilegesRequired=lowest
+; Setup's RedirectionGuard (on by default since Inno Setup 6.7) carries over to the app that the
+; finish page opens. Windows then blocks that app from the folder link uv makes for Python, so the
+; first launch fails with "untrusted mount point (os error 448)". The guard protects setups that
+; ask for admin rights; this one doesn't.
+RedirectionGuard=no
 DefaultDirName={localappdata}\Programs\AutoClipper
 ; Pages: welcome, shortcut, installing, finish. AutoClipper always goes to its own per-user
 ; folder; a /DIR= that already holds someone else's files is refused (see PrepareToInstall).
@@ -141,7 +146,8 @@ begin
   Result := (A <> '') and (B <> '') and (CompareText(LongPath(A), LongPath(B)) = 0);
 end;
 
-function DirIsEmpty(Dir: String): Boolean;
+// True when a folder holds nothing, or nothing but a folder called Name.
+function HoldsOnly(Dir, Name: String): Boolean;
 var
   Rec: TFindRec;
 begin
@@ -150,7 +156,8 @@ begin
   begin
     try
       repeat
-        if (Rec.Name <> '.') and (Rec.Name <> '..') then
+        if (Rec.Name <> '.') and (Rec.Name <> '..') and ((CompareText(Rec.Name, Name) <> 0)
+          or (Rec.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0)) then
         begin
           Result := False;
           Break;
@@ -162,6 +169,17 @@ begin
   end;
 end;
 
+// True when a folder is new, empty, or holds nothing but the pages that uninstalling v0.1.0 could
+// leave behind (their names were too long for it to delete).
+function IsEmptyOrLeftover(Dir: String): Boolean;
+begin
+  Result := HoldsOnly(Dir, 'app')
+    and HoldsOnly(Dir + '\app', 'web')
+    and HoldsOnly(Dir + '\app\web', '.next')
+    and HoldsOnly(Dir + '\app\web\.next', 'server')
+    and HoldsOnly(Dir + '\app\web\.next\server', 'route-cache');
+end;
+
 // True when the install folder is new, empty or already AutoClipper's: it holds the marker
 // this installer writes, or it is the folder of the AutoClipper install Windows has on record.
 function OwnsInstallDir: Boolean;
@@ -169,7 +187,7 @@ var
   Dir, Recorded: String;
 begin
   Dir := RemoveBackslash(ExpandConstant('{app}'));
-  Result := (not DirExists(Dir)) or DirIsEmpty(Dir) or FileExists(Dir + '\' + MarkerName);
+  Result := FileExists(Dir + '\' + MarkerName) or IsEmptyOrLeftover(Dir);
   if (not Result) and RegQueryStringValue(HKA, UninstallKey, 'InstallLocation', Recorded) then
     Result := SamePath(Recorded, Dir) and FileExists(Dir + '\AutoClipper.exe');
 end;
@@ -325,6 +343,20 @@ begin
   Result := (Path <> '') and (Pos(AppDir, Lowercase(AddBackslash(Path))) = 1);
 end;
 
+// [UninstallDelete] stops at paths over 260 characters, which a long user name or a saved page's
+// name can reach. The \\?\ form has no such limit. InitializeUninstall already made sure that none
+// of these folders lead somewhere else.
+procedure DeleteWhatIsLeft;
+var
+  Dir: String;
+begin
+  Dir := RemoveBackslash(ExpandConstant('{app}'));
+  DelTree('\\?\' + Dir + '\.venv', True, True, True);
+  DelTree('\\?\' + Dir + '\runtime', True, True, True);
+  DelTree('\\?\' + Dir + '\app', True, True, True);
+  RemoveDir(Dir);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Names: TArrayOfString;
@@ -335,6 +367,7 @@ begin
   // Remove only the entries that point into this install folder.
   if CurUninstallStep = usPostUninstall then
   begin
+    DeleteWhatIsLeft;
     if RegGetSubkeyNames(HKCU, PythonRegistryKey, Names) then
     begin
       for I := 0 to GetArrayLength(Names) - 1 do

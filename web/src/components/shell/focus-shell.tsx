@@ -36,7 +36,7 @@ export function FocusTopBar({
   actions?: ReactNode;
 }) {
   return (
-    <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 bg-surface-canvas/90 px-2 backdrop-blur-md sm:px-3">
+    <header className="window-drag sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 bg-surface-canvas/90 pr-[calc(var(--window-right)+0.5rem)] pl-[calc(var(--window-left)+0.5rem)] backdrop-blur-md sm:pr-[calc(var(--window-right)+0.75rem)] sm:pl-[calc(var(--window-left)+0.75rem)]">
       <IconLink href={back.href} label={back.label} tooltipSide="bottom">
         <ArrowLeftIcon className="size-[1.125rem]" />
       </IconLink>

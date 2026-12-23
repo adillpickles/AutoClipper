@@ -681,7 +681,7 @@ export function ClipTimeline(props: ClipTimelineProps) {
           ref={scrollerRef}
           onScroll={handleScroll}
           data-testid="timeline-scroller"
-          className="[scrollbar-width:thin] overflow-x-auto overflow-y-hidden pb-3 sm:pb-5"
+          className="overflow-x-auto overflow-y-hidden pb-3 sm:pb-5"
         >
           {/* Isolated: the playhead's and trim range's z-indices stay under the phone's sheets. */}
           <div

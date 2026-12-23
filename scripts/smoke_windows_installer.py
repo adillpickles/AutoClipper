@@ -13,7 +13,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from ctypes import wintypes
 from pathlib import Path
+
+from check_windows_page import check_comes_back, check_narrow_page
 
 DEFAULT_WEB_PORT = 47300
 DEFAULT_API_PORT = 47301
@@ -22,14 +25,19 @@ STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DIAGNOSTIC_LOG_NAMES = ("launcher.log", "backend.log", "web.log", "setup.log")
 WM_CLOSE = 0x0010
+WM_SYSCOMMAND = 0x0112
+SC_MINIMIZE = 0xF020
+SC_MAXIMIZE = 0xF030
+SC_RESTORE = 0xF120
 WINDOW_FILES = (
     "AutoClipper.Window.dll",
     "Microsoft.Web.WebView2.Core.dll",
     "Microsoft.Web.WebView2.WinForms.dll",
     "WebView2Loader.dll",
     "WebView2-LICENSE.txt",
+    "setup.html",
 )
-"""AutoClipper's own window and the WebView2 SDK files it needs, next to AutoClipper.exe."""
+"""AutoClipper's own window, its setup page and the WebView2 SDK files, next to AutoClipper.exe."""
 
 
 def _pid_alive(pid: int) -> bool:
@@ -251,6 +259,20 @@ def run_installer(
     return result.returncode
 
 
+def check_opens_the_app_unguarded(setup_log: Path) -> None:
+    """Setup must not run with Windows' RedirectionGuard: the app it opens would inherit it.
+
+    This test starts the app itself, and as an admin, so it can't see that first launch fail.
+    """
+    text = setup_log.read_text(encoding="utf-8", errors="replace")
+    status = re.search(r"RedirectionGuard status for current process: (.+)", text)
+    if status is None or status[1].strip() != "Not enabling":
+        found = status[1].strip() if status else "no status in its log"
+        raise RuntimeError(
+            f"Setup runs with RedirectionGuard ({found}), so the app it opens can't set up."
+        )
+
+
 def check_refuses_foreign_folder(installer: Path, root: Path, env: dict[str, str]) -> None:
     """A fresh install into a folder with someone else's files is refused and changes nothing."""
     foreign = root / "someone-elses-folder"
@@ -274,6 +296,34 @@ def check_refuses_foreign_folder(installer: Path, root: Path, env: dict[str, str
         if (foreign / relative).read_text(encoding="utf-8") != f"keep {relative}\n":
             raise RuntimeError(f"Refused install changed {relative}")
     print(f"Refused with exit code {code}; the folder is unchanged.")
+
+
+ROUTE_CACHE = Path("app", "web", ".next", "server", "route-cache")
+"""Where the web server kept pages it rendered, inside the install folder, up to v0.1.0."""
+
+
+def plant_saved_page(install_dir: Path) -> None:
+    """Add a saved page like v0.1.0's, under a name too long for Windows' usual 260 characters."""
+    folder = install_dir / ROUTE_CACHE / "APP_PAGE" / ("4" * 64) / "$" / "jobs" / ("p" * 120)
+    page = Path(f"\\\\?\\{folder / ('c' * 60 + '.segment.rsc')}")
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("saved page\n", encoding="utf-8")
+
+
+def check_uninstall_leaves_nothing(install_dir: Path, log: Path, env: dict[str, str]) -> None:
+    """Uninstall silently and make sure the whole install folder goes, long names included."""
+    if not (install_dir / "unins000.exe").is_file():
+        raise RuntimeError(f"Uninstaller not found in {install_dir}")
+    plant_saved_page(install_dir)
+    print("Running silent uninstall...")
+    run_installer(_uninstaller_cmd(install_dir), log, env, what="Uninstall")
+    gone_deadline = time.monotonic() + 15.0
+    while time.monotonic() < gone_deadline and install_dir.exists():
+        time.sleep(0.25)
+    if install_dir.exists():
+        raise RuntimeError(
+            f"Install directory remained after uninstall: {install_dir}\n{_log_tail(log)}"
+        )
 
 
 SENTINEL_FILES: dict[str, tuple[str, ...]] = {
@@ -394,6 +444,31 @@ def check_refuses_redirected_folder(
         raise RuntimeError(f"Removing the {name} junction changed the sentinel.")
 
 
+def check_window_frame(hwnd: int) -> None:
+    """The page fills the window to its top, and the window comes back at its old size."""
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    window = ctypes.c_void_p(hwnd)
+
+    def bounds() -> tuple[int, int, int, int]:
+        rect = wintypes.RECT()
+        user32.GetWindowRect(window, ctypes.byref(rect))
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    before = bounds()
+    corner = wintypes.POINT(0, 0)
+    user32.ClientToScreen(window, ctypes.byref(corner))
+    if abs(corner.y - before[1]) > 1:  # Windows rounds for a process that ignores the scale.
+        raise RuntimeError(f"The page starts {corner.y - before[1]} px below the window's top.")
+    for command in (SC_MAXIMIZE, SC_MINIMIZE):
+        user32.SendMessageW(window, WM_SYSCOMMAND, command, 0)
+        time.sleep(1)
+        user32.SendMessageW(window, WM_SYSCOMMAND, SC_RESTORE, 0)
+        time.sleep(1)
+        after = bounds()
+        if after != before:
+            raise RuntimeError(f"The window came back as {after}, not {before}.")
+
+
 def check_app_window(
     launcher_exe: Path,
     data_dir: Path,
@@ -403,7 +478,7 @@ def check_app_window(
     api_port: int,
     timeout_s: float = 120.0,
 ) -> None:
-    """Open AutoClipper's own WebView2 window, wait until it shows the app, then close it.
+    """Open AutoClipper's own WebView2 window, check it once it shows the app, then close it.
 
     Closing it the way its close button does (``WM_CLOSE``) must stop the launcher with exit
     code 0 and free both ports. Falling back to the browser's window fails the check.
@@ -423,6 +498,10 @@ def check_app_window(
 
     window_env = dict(env)
     window_env.pop("AUTOCLIPPER_WINDOW", None)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        debug_port = free.getsockname()[1]
+    window_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={debug_port}"
     cmd = [
         str(launcher_exe),
         "--strict-ports",
@@ -458,6 +537,11 @@ def check_app_window(
             raise TimeoutError(
                 f"AutoClipper's window never showed the app.\n{_format_logs(logs_dir)}"
             )
+        check_window_frame(hwnd)
+        check_narrow_page(hwnd, debug_port, web_port)
+        check_comes_back(debug_port, web_port, api_port)
+        if "signed the window in again" not in new_log():
+            raise RuntimeError(f"Signing in again wasn't logged.\n{_format_logs(logs_dir)}")
         print(f"Window ready (hwnd={hwnd}); closing it.")
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         user32.PostMessageW(ctypes.c_void_p(hwnd), WM_CLOSE, 0, 0)
@@ -520,6 +604,7 @@ def run_smoke_test(
         run_installer(
             _installer_cmd(installer, install_dir), root / "setup-install.log", env, what="Install"
         )
+        check_opens_the_app_unguarded(root / "setup-install.log")
         if not (install_dir / "autoclipper-install.marker").is_file():
             raise RuntimeError("Setup didn't mark its install folder as AutoClipper's.")
         launcher_exe = install_dir / "AutoClipper.exe"
@@ -578,6 +663,13 @@ def run_smoke_test(
             if page_status != 200 or b"/runtime-config.js" not in page_body:
                 raise RuntimeError(f"Unexpected web root response: {page_status}")
 
+            # 5b. Open pages whose saved copies would have names too long for an uninstaller (step
+            # 8b checks that none were saved).
+            for path in ("/library", "/jobs/smoke/results", "/jobs/smoke/results/clip"):
+                page_status, _, _ = _http_get(web_port, path)
+                if page_status != 200:
+                    raise RuntimeError(f"Unexpected response for {path}: {page_status}")
+
             # 6. Verify stamp + .env creation.
             stamp_file = install_dir / ".venv" / ".autoclipper-stamp"
             stamp_text = stamp_file.read_text(encoding="utf-8")
@@ -631,6 +723,10 @@ def run_smoke_test(
                 raise RuntimeError(f"Blocked repair wasn't logged.\n{_format_logs(logs_dir)}")
             if _extract_pids(launcher_log) != server_pids:
                 raise RuntimeError("Blocked repair started extra server processes.")
+
+            # 8b. The web server saved none of the pages it rendered in the install folder.
+            if (install_dir / ROUTE_CACHE).exists():
+                raise RuntimeError("The web server saved pages in the install folder.")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -682,24 +778,22 @@ def run_smoke_test(
             raise RuntimeError("Upgrade modified user .env.")
 
         # 12. Uninstall removes install_dir while leaving user data intact.
-        uninstaller = install_dir / "unins000.exe"
-        if not uninstaller.is_file():
-            raise RuntimeError(f"Uninstaller not found at {uninstaller}")
-        print("Running silent uninstall...")
-        uninstall_log = root / "uninstall.log"
-        run_installer(_uninstaller_cmd(install_dir), uninstall_log, env, what="Uninstall")
-        gone_deadline = time.monotonic() + 15.0
-        while time.monotonic() < gone_deadline and install_dir.exists():
-            time.sleep(0.25)
-        if install_dir.exists():
-            raise RuntimeError(
-                f"Install directory remained after uninstall: {install_dir}\n"
-                f"{_log_tail(uninstall_log)}"
-            )
+        check_uninstall_leaves_nothing(install_dir, root / "uninstall.log", env)
         if not env_file.is_file() or "smoke-preserve-marker" not in env_file.read_text(
             encoding="utf-8"
         ):
             raise RuntimeError("Uninstall removed or altered user data.")
+
+        # 13. Setup accepts the pages that uninstalling v0.1.0 could leave behind.
+        plant_saved_page(install_dir)
+        print("Installing over what an older uninstall left behind...")
+        run_installer(
+            _installer_cmd(installer, install_dir),
+            root / "setup-leftover.log",
+            env,
+            what="Install over a leftover",
+        )
+        check_uninstall_leaves_nothing(install_dir, root / "uninstall-leftover.log", env)
         print("Windows installer smoke test passed.")
 
 

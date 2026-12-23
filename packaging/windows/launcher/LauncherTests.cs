@@ -56,12 +56,20 @@ namespace AutoClipper.Launcher
             Run("ChildProcessJob aborts suspended child on assignment failure", TestJobAssignmentFailure);
             Run("Window tracking survives minimize and restore until destroyed", TestWindowTrackingMinimizeAndClose);
             Run("App window is preferred unless AUTOCLIPPER_WINDOW=browser", TestPreferAppWindow);
+            Run("Window buttons take three words, from the app's own address", TestWindowWords);
+            Run("The page comes back once for processes that end together", TestPageRecovery);
+            Run("The page stops coming back when it keeps failing", TestPageRecoveryLimit);
+            Run("The maximize picture is noted for a page that starts over", TestMaximizedScript);
+            Run("Top edge resizes, with a corner at each end", TestTopEdgeHit);
             Run("App window keeps AutoClipper's pages and sends web links outside", TestAppWindowNavigation);
             Run("App window title falls back to AutoClipper", TestAppWindowTitle);
             Run("App window placement round-trips and stays on a screen", TestAppWindowPlacement);
             Run("Browser page data is copied into the app window once", TestCopyBrowserStorageOnce);
+            Run("Page data is kept while antivirus reads the copy", TestCopyBrowserStorageHeld);
             Run("A failed uv run is tried again unless the network never answered", TestWorthAnotherRun);
             Run("App window thread is per-monitor DPI aware and the launcher's windows aren't", TestAppWindowDpiScope);
+            Run("Setup page events are safe JSON", TestSetupEvent);
+            Run("Only a PC that never showed the app gets the welcome", TestHasOpenedBefore);
             Run("DevTools stay off unless AUTOCLIPPER_WINDOW=devtools", TestDevToolsAllowed);
 
             Console.WriteLine(string.Format("LauncherTests: {0} passed, {1} failed", _passed, _failed));
@@ -437,7 +445,7 @@ namespace AutoClipper.Launcher
             Assert(captions.DownloadPercent(captionsTotal, captionsTotal) == captions.EndPercent, "captions end");
 
             Assert(LauncherLogic.FormatDownloadStatus(120L * 1024 * 1024, total)
-                == "Downloading AutoClipper's components: 120 of 276 MB", "plain MB line");
+                == "Downloading AutoClipper: 120 of 276 MB", "plain MB line");
             Assert(LauncherLogic.FormatDownloadStatus(total * 3, total).EndsWith("276 of 276 MB", StringComparison.Ordinal), "clamped to total");
             Assert(LauncherLogic.EstimateDownloadedBytes(300L * 1024 * 1024) == 100L * 1024 * 1024, "unpacked bytes / 3");
             Assert(LauncherLogic.EstimateDownloadedBytes(-5) == 0, "no negative growth");
@@ -809,6 +817,103 @@ namespace AutoClipper.Launcher
             }
         }
 
+        private static void TestWindowWords()
+        {
+            foreach (string word in new string[] { "minimize", "maximize", "close" })
+            {
+                Assert(AppWindowLogic.IsWindowWord(word), word);
+            }
+            foreach (string word in new string[] { null, "", "Close", "close ", "retry", "logs", "minimize;close" })
+            {
+                Assert(!AppWindowLogic.IsWindowWord(word), "not a window word: " + word);
+            }
+
+            const string App = "http://127.0.0.1:47300";
+            Assert(AppWindowLogic.AppOrigin(App + "/channels?channel=x#top") == App, "an app page's server");
+            Assert(AppWindowLogic.AppOrigin("http://127.0.0.1:47301/") != App, "another local server isn't the app");
+            Assert(AppWindowLogic.AppOrigin("https://example.com/") == null, "a website");
+            Assert(AppWindowLogic.AppOrigin("http://127.0.0.1.example.com:47300/") == null, "a look-alike");
+            Assert(AppWindowLogic.AppOrigin("file:///C:/x.html") == null, "a file");
+            Assert(AppWindowLogic.AppOrigin(null) == null, "no address");
+        }
+
+        private static void TestPageRecovery()
+        {
+            Assert(PageRecovery.Meaning("BrowserProcessExited") == ProcessFailure.EverythingGone, "all of WebView2");
+            Assert(PageRecovery.Meaning("RenderProcessExited") == ProcessFailure.PageGone, "the page");
+            Assert(PageRecovery.Meaning("RenderProcessUnresponsive") == ProcessFailure.PageHangs, "a page that hangs");
+            Assert(PageRecovery.Meaning("UtilityProcessExited") == ProcessFailure.MaybeSignedOut, "the network process is one of these");
+            foreach (string other in new string[] { "GpuProcessExited", "FrameRenderProcessExited", "SandboxHelperProcessExited", "SomethingNew", null })
+            {
+                Assert(PageRecovery.Meaning(other) == ProcessFailure.Harmless, "nothing to do: " + other);
+            }
+
+            DateTime now = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            PageRecovery page = new PageRecovery();
+            Assert(page.Add(ProcessFailure.PageGone), "wait after the first");
+            Assert(page.PageGone, "gone until it's reloaded");
+            Assert(page.Next(false, now) == RecoveryStep.Reload, "the page alone: the same page again");
+            Assert(!page.PageGone, "it's back");
+
+            // An audio or storage process: the cookie is still there, so the page is left alone.
+            PageRecovery helper = new PageRecovery();
+            Assert(helper.Add(ProcessFailure.MaybeSignedOut), "wait after a helper too");
+            Assert(helper.Next(false, now) == RecoveryStep.Nothing, "nothing was lost");
+            Assert(helper.Add(ProcessFailure.MaybeSignedOut), "the next one is looked at again");
+            Assert(helper.Next(true, now) == RecoveryStep.Reload, "the network process: signed out");
+
+            // Together, in either order: one reload.
+            ProcessFailure[][] orders = new ProcessFailure[][]
+            {
+                new ProcessFailure[] { ProcessFailure.PageGone, ProcessFailure.MaybeSignedOut, ProcessFailure.MaybeSignedOut },
+                new ProcessFailure[] { ProcessFailure.MaybeSignedOut, ProcessFailure.MaybeSignedOut, ProcessFailure.PageGone }
+            };
+            foreach (ProcessFailure[] order in orders)
+            {
+                PageRecovery burst = new PageRecovery();
+                Assert(burst.Add(order[0]), "the first starts the wait");
+                Assert(!burst.Add(order[1]) && !burst.Add(order[2]), "the others are part of it");
+                Assert(burst.PageGone, "the page is one of them");
+                Assert(burst.Next(true, now) == RecoveryStep.Reload, "one reload for all");
+            }
+        }
+
+        private static void TestPageRecoveryLimit()
+        {
+            DateTime start = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            PageRecovery recovery = new PageRecovery();
+            for (int i = 0; i < PageRecovery.Limit; i++)
+            {
+                // A helper that took nothing with it doesn't count.
+                recovery.Add(ProcessFailure.MaybeSignedOut);
+                Assert(recovery.Next(false, start.AddSeconds(i)) == RecoveryStep.Nothing, "nothing lost");
+                recovery.Add(ProcessFailure.PageGone);
+                Assert(recovery.Next(true, start.AddSeconds(i)) == RecoveryStep.Reload, "reload " + (i + 1));
+            }
+            recovery.Add(ProcessFailure.PageGone);
+            Assert(recovery.Next(false, start.AddSeconds(10)) == RecoveryStep.GiveUp, "one too many");
+            Assert(recovery.PageGone, "the page is still gone");
+
+            recovery.Add(ProcessFailure.PageGone);
+            Assert(recovery.Next(false, start.AddSeconds(61)) == RecoveryStep.Reload, "fine again after a quiet minute");
+        }
+
+        private static void TestMaximizedScript()
+        {
+            // web/src/lib/app-window.ts reads this name after an error.
+            Assert(AppWindowLogic.MaximizedScript(true).Contains("window.autoclipperMaximized=true"), "maximized");
+            Assert(AppWindowLogic.MaximizedScript(false).Contains("window.autoclipperMaximized=false"), "not maximized");
+        }
+
+        private static void TestTopEdgeHit()
+        {
+            Assert(AppWindowLogic.TopEdgeHit(0, 1000, 15) == 13, "top left");
+            Assert(AppWindowLogic.TopEdgeHit(14, 1000, 15) == 13, "still the left corner");
+            Assert(AppWindowLogic.TopEdgeHit(15, 1000, 15) == 12, "the edge");
+            Assert(AppWindowLogic.TopEdgeHit(984, 1000, 15) == 12, "still the edge");
+            Assert(AppWindowLogic.TopEdgeHit(985, 1000, 15) == 14, "top right");
+        }
+
         private static void TestPreferAppWindow()
         {
             Assert(LauncherLogic.PreferAppWindow(null), "default is AutoClipper's own window");
@@ -837,6 +942,12 @@ namespace AutoClipper.Launcher
             Assert(AppWindowLogic.ClassifyNavigation("ms-settings:") == NavigationAction.Block, "custom scheme");
             Assert(AppWindowLogic.ClassifyNavigation("") == NavigationAction.Block, "empty");
             Assert(AppWindowLogic.ClassifyNavigation("not a url") == NavigationAction.Block, "garbage");
+
+            // The start page is one local file, however its address is escaped.
+            Assert(AppWindowLogic.IsSameFile("file:///C:/It%27s%20here/setup.html", "file:///c:/It's here/setup.html"), "same file");
+            Assert(!AppWindowLogic.IsSameFile("file:///C:/other/setup.html", "file:///C:/app/setup.html"), "another file");
+            Assert(!AppWindowLogic.IsSameFile("https://example.com/setup.html", "file:///C:/app/setup.html"), "a web page");
+            Assert(!AppWindowLogic.IsSameFile("", "file:///C:/app/setup.html"), "no address");
 
             // Ready means signed in and on one of AutoClipper's own pages.
             Assert(AppWindowLogic.IsAppPageLoaded("http://127.0.0.1:47300/", 200), "app page loaded");
@@ -946,6 +1057,48 @@ namespace AutoClipper.Launcher
             Assert(!SetupLogic.WorthAnotherRun(SetupFailure.Other, Quick, Megabytes), "anything else");
         }
 
+        private static void TestSetupEvent()
+        {
+            Assert(SetupLogic.SetupEvent("ready") == "{\"event\":\"ready\"}", "an event alone");
+            Assert(
+                SetupLogic.SetupEvent("progress", "percent", 42, "intro", true, "action", null)
+                    == "{\"event\":\"progress\",\"percent\":42,\"intro\":true,\"action\":null}",
+                "numbers, flags and nothing");
+            string json = SetupLogic.SetupEvent("error", "message", "\"b\" \\ </script>\n\u00e9");
+            Assert(
+                json == @"{""event"":""error"",""message"":""\u0022b\u0022 \u005c \u003c/script>\u000a\u00e9""}",
+                "text can't end the string or the page: " + json);
+        }
+
+        private static void TestHasOpenedBefore()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ac-opened-" + Guid.NewGuid().ToString("N"));
+            string browser = Path.Combine(root, "edge-profile");
+            string window = Path.Combine(root, "app-window");
+            try
+            {
+                Assert(!LauncherLogic.HasOpenedBefore(browser, window), "nothing there yet");
+                // A setup closed halfway leaves a WebView2 profile that never showed the app.
+                Directory.CreateDirectory(window);
+                LauncherLogic.CopyBrowserStorageOnce(browser, window);
+                Directory.CreateDirectory(Path.Combine(window, "EBWebView"));
+                Assert(!LauncherLogic.HasOpenedBefore(browser, window), "only setup was shown");
+                Assert(LauncherLogic.IntroToTell(window) == null, "the welcome isn't over");
+                File.WriteAllText(Path.Combine(window, LauncherLogic.IntroFileName), SetupLogic.IntroSkipped);
+                Assert(LauncherLogic.IntroToTell(window) == SetupLogic.IntroSkipped, "skipped, and the app never showed");
+                LauncherLogic.AppWindowOpened(window);
+                Assert(LauncherLogic.IntroToTell(window) == null, "the app knows by itself now");
+                Assert(LauncherLogic.HasOpenedBefore(browser, window), "opened in its own window");
+                Directory.Delete(window, true);
+                Directory.CreateDirectory(Path.Combine(browser, "Default"));
+                Assert(LauncherLogic.HasOpenedBefore(browser, window), "opened in the browser's window");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         private static void TestCopyBrowserStorageOnce()
         {
             string root = Path.Combine(Path.GetTempPath(), "ac-storage-" + Guid.NewGuid().ToString("N"));
@@ -991,6 +1144,59 @@ namespace AutoClipper.Launcher
                 File.WriteAllText(Path.Combine(copied, "000003.log"), "window data");
                 Assert(!LauncherLogic.CopyBrowserStorageOnce(profile, window), "no note: never copied over");
                 Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "window data", "window data kept");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        private static void TestCopyBrowserStorageHeld()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ac-storage-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string profile = Path.Combine(root, "edge-profile");
+                string window = Path.Combine(root, "app-window");
+                string storage = Path.Combine(profile, "Default", "Local Storage");
+                Directory.CreateDirectory(storage);
+                Directory.CreateDirectory(window);
+                for (int i = 0; i < 200; i++)
+                {
+                    File.WriteAllText(Path.Combine(storage, i.ToString("000")), "trims");
+                }
+                // Like a scanner: open the first copied file as soon as it's there, for a moment.
+                bool held = false;
+                Thread scanner = new Thread(delegate()
+                {
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (!held && DateTime.UtcNow < deadline)
+                    {
+                        foreach (string copy in Directory.GetDirectories(window, "EBWebView.copy-*"))
+                        {
+                            string first = Path.Combine(copy, "Default", "Local Storage", "000");
+                            if (!File.Exists(first))
+                            {
+                                continue;
+                            }
+                            try
+                            {
+                                using (new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                                {
+                                    held = true;
+                                    Thread.Sleep(600);
+                                }
+                            }
+                            catch (IOException) { } // Still being written.
+                        }
+                    }
+                });
+                scanner.Start();
+                bool copied = LauncherLogic.CopyBrowserStorageOnce(profile, window);
+                scanner.Join();
+                Assert(held, "the copy was held");
+                Assert(copied, "copied once it was free");
+                Assert(Directory.GetFiles(Path.Combine(window, "EBWebView", "Default", "Local Storage")).Length == 200, "all of it");
             }
             finally
             {
@@ -1498,6 +1704,23 @@ namespace AutoClipper.Launcher
                         disposedJob,
                         null);
                 }, "disposed job aborts suspended child");
+
+                // A job closed because AutoClipper is closing starts nothing at all.
+                using (NativeMethods.ChildProcessJob closedJob = new NativeMethods.ChildProcessJob())
+                {
+                    closedJob.Close();
+                    AssertThrows<OperationCanceledException>(delegate
+                    {
+                        ChildProcess.Start(
+                            "late-child",
+                            cmdExe,
+                            "/c echo ran > " + LauncherLogic.QuoteArg(sentinel),
+                            null,
+                            null,
+                            closedJob,
+                            null);
+                    }, "a closed job starts nothing");
+                }
                 Thread.Sleep(250);
                 Assert(!File.Exists(sentinel), "suspended child must never run when job assignment fails");
             }

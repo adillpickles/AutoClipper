@@ -524,6 +524,12 @@ def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None
     # Uninstall removes Python registry entries that point into the install folder.
     assert r"Software\Python\Astral" in iss
     assert "RegDeleteKeyIncludingSubkeys" in iss
+    # Names over 260 characters need the extended path form, and the web server saves no such
+    # pages in the install folder (the smoke test covers both against the real installer).
+    for folder in ("app", "runtime", ".venv"):
+        assert rf"DelTree('\\?\' + Dir + '\{folder}', True, True, True);" in iss
+    config = (repo / "web/next.config.ts").read_text(encoding="utf-8")
+    assert "isrFlushToDisk: false" in config.split('output: "standalone"', 1)[1].split(": {}", 1)[0]
 
 
 def test_release_workflow_guards_draft_release_marks_prereleases_and_limits_pr_runs() -> None:
@@ -541,6 +547,7 @@ def test_release_workflow_guards_draft_release_marks_prereleases_and_limits_pr_r
         "packaging/**",
         "scripts/package_windows.py",
         "scripts/smoke_windows_installer.py",
+        "scripts/check_windows_page.py",
         ".env.example",
         ".python-version",
         "pyproject.toml",
@@ -758,7 +765,9 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
         ],
         test_exe,
     )
-    result = subprocess.run([str(test_exe)], capture_output=True, text=True, check=True)
+    result = subprocess.run([str(test_exe)], capture_output=True, text=True, check=False)
+    # The output names the test that failed.
+    assert result.returncode == 0, result.stdout + result.stderr
     assert "0 failed" in result.stdout
 
 
@@ -947,6 +956,18 @@ def _win_pid_alive(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
+def _app_is_open() -> bool:
+    """Whether the flag the installer looks for (``AppMutex``) is set in this session."""
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    kernel32.OpenMutexW.restype = ctypes.c_void_p
+    synchronize = 0x00100000
+    handle = kernel32.OpenMutexW(synchronize, False, "Local\\AutoClipper-Running")
+    if not handle:
+        return False
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return True
+
+
 def _prepare_stub_install(tmp_path: Path) -> tuple[Path, Path, Path]:
     repo = Path(__file__).resolve().parents[2]
     csc = find_csc()
@@ -1041,13 +1062,17 @@ using System.IO;
 
 public static class StubUv {
     // Installs what STUB_VENV holds. STUB_UV_FAIL makes the first sync fail: "network" with uv's
-    // own words for a lost connection, "always" on every call.
+    // own words for a lost connection, "always" on every call, "until-retry"
+    // until the stub window chose Try again.
     public static int Main(string[] args) {
         string log = Environment.GetEnvironmentVariable("STUB_UV_LOG");
         bool retry = File.Exists(log) && File.ReadAllText(log).Contains("sync");
         File.AppendAllText(log, string.Join(" ", args)
             + " certs=" + Environment.GetEnvironmentVariable("UV_SYSTEM_CERTS") + "\n");
         string fail = Environment.GetEnvironmentVariable("STUB_UV_FAIL");
+        if (fail == "until-retry") {
+            fail = File.Exists(Environment.GetEnvironmentVariable("STUB_RETRIED")) ? "" : "always";
+        }
         if (fail == "always") {
             Console.Error.WriteLine("error: broken at "
                 + Environment.GetEnvironmentVariable("USERPROFILE") + " token=abcdef123456");
@@ -1154,7 +1179,7 @@ def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
 
     # One plain progress line driven by bytes (21 MB of Python + the recorded 250 MB), then
     # installing; never uv's own words.
-    assert "Downloading AutoClipper's components: 0 of 271 MB" in log_text
+    assert "Downloading AutoClipper: 0 of 271 MB" in log_text
     assert "Installing AutoClipper's components..." in log_text
     progress = [line for line in log_text.splitlines() if "Progress " in line]
     assert not any("pyarrow" in line or "Prepared" in line for line in progress)
@@ -1303,6 +1328,21 @@ def test_smoke_run_installer_shows_the_log_tail_on_an_unexpected_exit(tmp_path: 
     )
 
 
+def test_setup_opens_the_app_without_redirection_guard(tmp_path: Path) -> None:
+    """The app Setup opens would inherit the guard, and then its first launch fails (error 448)."""
+    script = Path(__file__).parents[2] / "packaging" / "windows" / "AutoClipper.iss"
+    assert "RedirectionGuard=no" in script.read_text(encoding="utf-8").splitlines()
+
+    log = tmp_path / "setup.log"
+    status = "2026-12-22 14:37:58.123   RedirectionGuard status for current process: "
+    log.write_text(f"{status}Not enabling\n", encoding="utf-8")
+    smoke_windows_installer.check_opens_the_app_unguarded(log)
+    for text in (f"{status}Enabled in enforcing mode\n", "Setup version: Inno Setup\n"):
+        log.write_text(text, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="can't set up"):
+            smoke_windows_installer.check_opens_the_app_unguarded(log)
+
+
 _SAME_PATH_PROBE_ISS = """[Setup]
 AppName=SamePathProbe
 AppVersion=1
@@ -1354,7 +1394,7 @@ def test_installer_same_path_matches_short_long_case_and_trailing_separator(
     iss = (repo / INNO_SCRIPT).read_text(encoding="utf-8")
     functions = (
         "function GetLongPathNameW"
-        + iss.split("function GetLongPathNameW", 1)[1].split("function DirIsEmpty", 1)[0]
+        + iss.split("function GetLongPathNameW", 1)[1].split("// True when a folder", 1)[0]
     )
     install = tmp_path / "a-long-install-folder-name"
     install.mkdir()
@@ -1502,11 +1542,7 @@ def test_windows_launcher_keeps_a_working_install_whose_file_was_held(tmp_path: 
     assert "Servers ready" in log_text
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
-def test_windows_launcher_repairs_an_install_that_stopped_loading_and_opens(tmp_path: Path) -> None:
-    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
-    assert "Servers ready" in _launch_headless(launcher_exe, env, tmp_path / "data")
-    setup_calls = (tmp_path / "uv-args.txt").read_text(encoding="utf-8")
+def _break_components(tmp_path: Path, install_dir: Path) -> None:
     broken_cs = tmp_path / "Broken.cs"
     broken_cs.write_text(
         "public static class E { public static int Main() { return 1; } }", encoding="utf-8"
@@ -1517,6 +1553,14 @@ def test_windows_launcher_repairs_an_install_that_stopped_loading_and_opens(tmp_
     )
     for name in ("python.exe", "autoclipper.exe"):
         (install_dir / ".venv" / "Scripts" / name).write_bytes(broken_exe.read_bytes())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_repairs_an_install_that_stopped_loading_and_opens(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    assert "Servers ready" in _launch_headless(launcher_exe, env, tmp_path / "data")
+    setup_calls = (tmp_path / "uv-args.txt").read_text(encoding="utf-8")
+    _break_components(tmp_path, install_dir)
 
     log_text = _launch_headless(launcher_exe, env, tmp_path / "data-broken")
 
@@ -2306,7 +2350,7 @@ namespace AutoClipper.Launcher {
 
         public static Form CreateWindow(string url, string userDataDir, string placementPath,
             Icon icon, Func<bool> serverStopped, Action<string> log, Action<string> initFailed) {
-            Form f = new QuietForm();
+            AppStub f = new AppStub();
             f.Text = "AutoClipper Stub Window";
             f.StartPosition = FormStartPosition.Manual;
             f.Location = new Point(-32000, -32000);
@@ -2325,10 +2369,114 @@ namespace AutoClipper.Launcher {
                 // -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
                 bool pmv2 = AreDpiAwarenessContextsEqual(
                     GetWindowDpiAwarenessContext(f.Handle), new IntPtr(-4));
+                log("Stub app window intro=" + (f.Intro ?? "none"));
                 log("App window ready (WebView2) hwnd=" + f.Handle.ToInt64() + " pmv2=" + pmv2
                     + " url=" + url + " data=" + userDataDir + " placement=" + placementPath);
             };
             return f;
+        }
+
+        public static Form CreateSetupWindow(string url, string userDataDir, string placementPath,
+            Icon icon, Func<bool> serverStopped, Action<string> log, Action<string> initFailed,
+            Action<string> onWord) {
+            return new SetupWindow(url, serverStopped, log, initFailed, onWord);
+        }
+    }
+
+    class AppStub : QuietForm, ISetupWindow {
+        public string Intro;
+        public void Send(string json) { }
+        public void OpenApp(Func<string> url, string intro) { }
+        public void TellApp(string intro) { Intro = intro; }
+    }
+
+    // The setup page's side of the conversation, without a page: logs every event and answers it.
+    // STUB_SETUP=skip skips the welcome, "fail" breaks on the first error or halfway a download,
+    // "close" is closed while it downloads, "skip-close" skips and is closed once setup is over,
+    // "double" double-clicks Try again on the first error.
+    class SetupWindow : QuietForm, ISetupWindow {
+        readonly string _url;
+        readonly string _mode = Environment.GetEnvironmentVariable("STUB_SETUP") ?? "";
+        readonly Action<string> _log;
+        readonly Action<string> _initFailed;
+        readonly Action<string> _onWord;
+        readonly Func<bool> _serverStopped;
+        bool _started;
+        bool _done;
+        int _errors;
+
+        public SetupWindow(string url, Func<bool> serverStopped, Action<string> log,
+            Action<string> initFailed, Action<string> onWord) {
+            _url = url;
+            _log = log;
+            _initFailed = initFailed;
+            _onWord = onWord;
+            _serverStopped = serverStopped;
+            Text = "AutoClipper Stub Setup Window";
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(-32000, -32000);
+            ShowInTaskbar = false;
+            CreateHandle();
+            log("Stub setup window url=" + url);
+        }
+
+        public void Send(string json) {
+            // Like the real window: nothing once it is closed.
+            try { BeginInvoke(new Action(delegate { Show(json); })); }
+            catch (InvalidOperationException) { }
+        }
+
+        void Show(string json) {
+            if (_done) return;
+            _log("Stub event " + json);
+            if (!_started && json.Contains("\"intro\":true")) {
+                _onWord(_mode.StartsWith("skip") ? "skip" : "seen");
+            }
+            _started = true;
+            if (_mode == "fail" && !json.Contains("\"percent\":0")) {
+                _done = true;
+                _initFailed("stub setup failure");
+                Close();
+            } else if (_mode == "close" && json.Contains("Downloading AutoClipper")) {
+                _done = true;
+                Close();
+            } else if (_mode == "double" && json.Contains("\"event\":\"error\"")) {
+                if (++_errors > 1) return;
+                _onWord("retry");
+                Timer second = new Timer();
+                second.Interval = 20;
+                second.Tick += delegate { second.Dispose(); _onWord("retry"); };
+                second.Start();
+            } else if (json.Contains("\"event\":\"error\"")) {
+                string retried = Environment.GetEnvironmentVariable("STUB_RETRIED");
+                if (string.IsNullOrEmpty(retried)) {
+                    _done = true;
+                    Close();
+                } else {
+                    System.IO.File.WriteAllText(retried, "");
+                    _onWord("retry");
+                }
+            } else if (json.Contains("\"event\":\"ready\"")) {
+                if (_mode == "skip-close") {
+                    _done = true;
+                    Close();
+                } else {
+                    _onWord("continue");
+                }
+            }
+        }
+
+        public void TellApp(string intro) { }
+
+        public void OpenApp(Func<string> url, string intro) {
+            BeginInvoke(new Action(delegate {
+                Timer timer = new Timer();
+                timer.Interval = 200;
+                timer.Tick += delegate { if (_serverStopped()) { timer.Stop(); Close(); } };
+                timer.Start();
+                _log("App window ready (WebView2) hwnd=" + Handle.ToInt64()
+                    + " intro=" + (intro ?? "none") + " url=" + url());
+            }));
         }
     }
 }
@@ -2336,6 +2484,7 @@ namespace AutoClipper.Launcher {
 
 
 def _install_stub_window_host(tmp_path: Path, install_dir: Path) -> None:
+    (install_dir / "setup.html").write_text("<!doctype html>", encoding="utf-8")
     source = tmp_path / "StubWindowHost.cs"
     source.write_text(_STUB_WINDOW_HOST_CS, encoding="utf-8")
     out = install_dir / WINDOW_ASSEMBLY
@@ -2346,7 +2495,8 @@ def _install_stub_window_host(tmp_path: Path, install_dir: Path) -> None:
             "/target:library",
             "/platform:x64",
             f"/out:{out}",
-            "/reference:System.Windows.Forms.dll,System.Drawing.dll",
+            "/reference:System.Windows.Forms.dll,System.Drawing.dll,"
+            f"{install_dir / 'AutoClipper.exe'}",
             str(source),
         ],
         out,
@@ -2457,6 +2607,8 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         "--data-dir",
         str(data_dir),
     ]
+    # Someone may have the real AutoClipper open on this PC; then its flag says nothing about ours.
+    really_open = _app_is_open()
     # An existing folder with inherited permissions gets locked down too.
     (data_dir / "app-window").mkdir(parents=True)
     assert not _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
@@ -2493,6 +2645,9 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         assert _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
             data_dir / "app-window"
         )
+        # A test launch never stops a real installer from running.
+        if not really_open:
+            assert not _app_is_open()
         # --browser only picks the fallback: the browser never opened.
         assert "App-mode browsers to try" not in log_text
         assert not state_file.exists()
@@ -2522,6 +2677,229 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def _open_for_setup(
+    tmp_path: Path, launcher_exe: Path, env: dict[str, str]
+) -> tuple[subprocess.Popen[bytes], Path]:
+    """Open AutoClipper the way a person does, on the install from ``_stub_uv_install``."""
+    data_dir = tmp_path / "data-setup-window"
+    launcher_log = data_dir / "logs" / "launcher.log"
+    launcher_log.unlink(missing_ok=True)
+    env.setdefault("STUB_WEBVIEW_VERSION", "1.2.3")
+    env["AUTOCLIPPER_WINDOW"] = ""
+    env["STUB_BROWSER_STATE"] = str(tmp_path / "browser-state.txt")
+    cmd = [str(launcher_exe), "--browser", str(tmp_path / "stub-browser.exe")]
+    cmd += ["--web-port", str(_free_port()), "--api-port", str(_free_port())]
+    return subprocess.Popen([*cmd, "--data-dir", str(data_dir)], env=env), launcher_log
+
+
+def _close_window(hwnd: int) -> None:
+    ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)  # type: ignore[attr-defined]
+
+
+def _setup_events(launcher_log: Path) -> list[dict[str, object]]:
+    text = launcher_log.read_text(encoding="utf-8")
+    return [json.loads(event) for event in re.findall(r"Stub event (\{.*\})", text)]
+
+
+_APP_READY = r"App window ready \(WebView2\) hwnd=(\d+) intro=(\w+)"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+@pytest.mark.parametrize(("answer", "intro"), [("", "intro"), ("skip", "skipped")])
+def test_windows_first_setup_shows_the_welcome_in_the_apps_own_window(
+    tmp_path: Path, answer: str, intro: str
+) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    env["STUB_SETUP"] = answer
+    proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+    try:
+        ready = _wait_for_log(launcher_log, _APP_READY, proc)
+        # The app is told what was seen or skipped, and opens in the same window.
+        assert ready.group(2) == intro
+        text = launcher_log.read_text(encoding="utf-8")
+        assert text.count("Stub setup window url=file:///") == 1
+        assert "setup.html" in text
+        events = _setup_events(launcher_log)
+        assert events[0]["event"] == "progress"
+        assert events[0]["intro"] is True
+        assert events[-1] == {"event": "ready"}
+        progress = [event for event in events if event["event"] == "progress"]
+        assert {event["heading"] for event in progress} == {"Getting things ready"}
+        assert "Downloading AutoClipper: 0 of 271 MB" in [event["status"] for event in progress]
+        assert "App-mode browsers to try" not in text
+        _close_window(int(ready.group(1)))
+        assert proc.wait(timeout=15) == 0
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_update_has_no_welcome_and_says_it_is_updating(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    # AutoClipper has been open on this PC before: its window has page data.
+    (tmp_path / "data-setup-window" / "app-window" / "EBWebView").mkdir(parents=True)
+    proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+    try:
+        ready = _wait_for_log(launcher_log, _APP_READY, proc)
+        assert ready.group(2) == "none"
+        progress = [e for e in _setup_events(launcher_log) if e["event"] == "progress"]
+        assert {event["heading"] for event in progress} == {"Updating AutoClipper"}
+        assert not any(event["intro"] for event in progress)
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_setup_error_is_shown_in_the_window_and_tries_again_there(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    env.update(STUB_UV_FAIL="until-retry", STUB_RETRIED=str(tmp_path / "retried"))
+    proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+    try:
+        _wait_for_log(launcher_log, _APP_READY, proc)
+        events = _setup_events(launcher_log)
+        (error,) = [event for event in events if event["event"] == "error"]
+        assert error["heading"] == "Couldn't set up AutoClipper"
+        assert (error["action"], error["details"], error["logs"]) == ("retry", True, True)
+        # The welcome was over before the error: it doesn't start again.
+        after = events[events.index(error) + 1 :]
+        assert not any(event.get("intro") for event in after)
+        assert "Relaunching" not in launcher_log.read_text(encoding="utf-8")
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_double_click_on_try_again_tries_once(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    env.update(STUB_UV_FAIL="always", STUB_SETUP="double")
+    proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+    try:
+        _wait_for_log(launcher_log, r'(?s)"event":"error".*"event":"error"', proc)
+        # The second click was on the first error: this one waits for its own.
+        time.sleep(2)
+        text = launcher_log.read_text(encoding="utf-8")
+        assert text.count("Setting up again from the window.") == 1
+        assert _setup_events(launcher_log)[-1]["event"] == "error"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_app_still_knows_the_welcome_was_skipped_after_closing_before_it_opened(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    proc, launcher_log = _open_for_setup(
+        tmp_path, launcher_exe, {**env, "STUB_SETUP": "skip-close"}
+    )
+    try:
+        assert proc.wait(timeout=30) == 0
+        assert (install_dir / ".venv" / ".autoclipper-stamp").exists()
+
+        # Nothing is left to set up: the app opens right away, and doesn't greet again.
+        proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+        assert (
+            _wait_for_log(launcher_log, r"Stub app window intro=(\w+)", proc).group(1) == "skipped"
+        )
+        assert "Stub setup window" not in launcher_log.read_text(encoding="utf-8")
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_setup_closed_halfway_carries_on_next_time_without_the_welcome(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, {**env, "STUB_SETUP": "close"})
+    try:
+        assert proc.wait(timeout=30) == 0
+        assert "The window was closed during setup." in launcher_log.read_text(encoding="utf-8")
+        assert not (install_dir / ".venv" / ".autoclipper-stamp").exists()
+
+        proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+        ready = _wait_for_log(launcher_log, _APP_READY, proc)
+        # Still a first setup: only the welcome isn't repeated.
+        assert ready.group(2) == "intro"
+        events = _setup_events(launcher_log)
+        assert events[0]["heading"] == "Getting things ready"
+        assert not any(event.get("intro") for event in events)
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_setup_error_closes_without_leaving_anything_running(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    env["STUB_UV_FAIL"] = "always"
+    proc, _ = _open_for_setup(tmp_path, launcher_exe, env)
+    try:
+        assert proc.wait(timeout=30) == 1
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+@pytest.mark.parametrize(
+    ("version", "mode"), [("", ""), ("1.2.3", "fail")], ids=["no-runtime", "window-breaks"]
+)
+def test_windows_setup_uses_the_small_box_and_the_browser_without_its_own_window(
+    tmp_path: Path, version: str, mode: str
+) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    env.update(STUB_WEBVIEW_VERSION=version, STUB_SETUP=mode)
+    proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+    browser_pid = 0
+    try:
+        ready = _wait_for_log(launcher_log, r"App window ready hwnd=(\d+) pid=(\d+)", proc)
+        browser_pid = int(ready.group(2))
+        text = launcher_log.read_text(encoding="utf-8")
+        assert text.count("Setup finished") == 1
+        assert ("Stub setup window" in text) == bool(version)
+        _close_window(int(ready.group(1)))
+        assert proc.wait(timeout=15) == 0
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+        if browser_pid and _win_pid_alive(browser_pid):
+            subprocess.run(["taskkill", "/F", "/PID", str(browser_pid)], check=False)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_start_that_turns_into_a_repair_moves_to_the_window(tmp_path: Path) -> None:
+    install_dir, launcher_exe, env = _stub_uv_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    # Set up once without a window, then break the components behind AutoClipper's back.
+    _launch_headless(launcher_exe, env, tmp_path / "data-setup-window")
+    (tmp_path / "data-setup-window" / "app-window" / "EBWebView").mkdir(parents=True)
+    _break_components(tmp_path, install_dir)
+    proc, launcher_log = _open_for_setup(tmp_path, launcher_exe, env)
+    try:
+        _wait_for_log(launcher_log, _APP_READY, proc)
+        text = launcher_log.read_text(encoding="utf-8")
+        assert text.index("repairing it") < text.index("Stub setup window")
+        progress = [e for e in _setup_events(launcher_log) if e["event"] == "progress"]
+        assert {event["heading"] for event in progress} == {"Updating AutoClipper"}
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")

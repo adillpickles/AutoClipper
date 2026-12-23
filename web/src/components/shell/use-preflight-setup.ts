@@ -203,6 +203,13 @@ export function usePreflightSetup(): PreflightSetup {
           }
         })
         .catch(() => {});
+      // A download started there goes on: follow it here too.
+      api
+        .getToolSetup?.()
+        ?.then((result) => {
+          if (!cancelled && result && result.state !== "idle") setSetup(result);
+        })
+        .catch(() => {});
     };
     window.addEventListener(PREFLIGHT_CHANGED_EVENT, refresh);
     return () => {

@@ -8,6 +8,9 @@ const nextConfig: NextConfig = {
     ? {
         output: "standalone" as const,
         env: { NEXT_PUBLIC_DESKTOP_APP: "1" },
+        // Keep pages rendered while the app runs in memory. Saved to disk, they land in the
+        // install folder, some under names too long for the uninstaller to delete.
+        experimental: { isrFlushToDisk: false },
       }
     : {}),
   // The results page shows a job's progress too (#264), so the old progress URL opens it.

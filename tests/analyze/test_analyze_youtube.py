@@ -213,7 +213,10 @@ def test_a_youtube_video_is_ranked_by_most_replayed(
     assert top.grades.chat.grade is None
     assert "YouTube videos have no chat replay" in top.grades.chat.note
     assert "YouTube videos have no viewer clips" in top.grades.viewer_clips.note
-    assert top.display_score is not None
+    # The number is how replayed the moment was, so it never rises down the ranking.
+    shown = [c.display_score for c in result.candidates]
+    assert shown == [round(100 * c.score) for c in result.candidates]
+    assert result.display_score_is_model_rating is None
     assert any(d.kind == "most_replayed" for d in top.signal_details)
     # A YouTube video is a "video", never a "stream", in what the results say.
     for candidate in result.candidates:

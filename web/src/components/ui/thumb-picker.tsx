@@ -86,9 +86,7 @@ export function ThumbPicker<T extends string>({
         handleRovingKey(event, values, value, onChange, disabled)
       }
       className={`${
-        layout === "grid"
-          ? "grid gap-3"
-          : "-m-1 flex [scrollbar-width:thin] gap-3 overflow-x-auto p-1"
+        layout === "grid" ? "grid gap-3" : "-m-1 flex gap-3 overflow-x-auto p-1"
       } ${className}`}
       style={
         layout === "grid"

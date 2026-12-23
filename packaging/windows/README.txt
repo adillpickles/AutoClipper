@@ -6,10 +6,10 @@ vertical clips or one highlights video.
 
 First launch
 ------------
-Open AutoClipper from the Start menu or your desktop. The first time, a small
-window downloads AutoClipper's components (about 280 MB, once). After that,
-AutoClipper opens in its own window in a few seconds. Closing that window
-quits AutoClipper.
+Open AutoClipper from the Start menu or your desktop. The first time, it
+downloads the rest of the app (about 280 MB, once) and then helps you set up.
+After that, AutoClipper opens in a few seconds. Closing its window quits
+AutoClipper.
 
 If it can't open, do what the message says. If it fails again, choose Copy
 details and paste them into your report.
@@ -24,7 +24,7 @@ AutoClipper needs a free Twitch app's keys to read streams:
 2. Copy its Client ID and a new Client Secret.
 3. In AutoClipper, open Settings > Twitch keys, paste the Client ID and
    Secret, and click Save and check. They are checked with Twitch and used
-   at once (the welcome screen offers the same step on first launch).
+   at once (the first launch asks for them too, when you add a Twitch streamer).
 
 Advanced: you can instead put them in %LOCALAPPDATA%\AutoClipper\.env after
 TWITCH_CLIENT_ID= and TWITCH_CLIENT_SECRET=, then restart AutoClipper.

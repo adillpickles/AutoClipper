@@ -10,6 +10,7 @@ on:
       - "packaging/**"
       - "scripts/package_windows.py"
       - "scripts/smoke_windows_installer.py"
+      - "scripts/check_windows_page.py"
       - "scripts/check_windows_runtime.py"
       - "src/autoclipper/__init__.py"
       - "tests/scripts/test_package_windows.py"
@@ -74,7 +75,7 @@ jobs:
           $dl = Join-Path $env:RUNNER_TEMP "innosetup-$env:INNO_VERSION.exe"
           $installDir = Join-Path $env:RUNNER_TEMP "inno-setup-6"
           $url = "https://github.com/jrsoftware/issrc/releases/download/is-$($env:INNO_VERSION -replace '\.', '_')/innosetup-$env:INNO_VERSION.exe"
-          Invoke-WebRequest -Uri $url -OutFile $dl
+          Invoke-WebRequest -Uri $url -OutFile $dl -MaximumRetryCount 5 -RetryIntervalSec 15
           $actual = (Get-FileHash -Path $dl -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $env:INNO_SHA256) {
             throw "Inno Setup SHA-256 mismatch: expected $env:INNO_SHA256, got $actual"
