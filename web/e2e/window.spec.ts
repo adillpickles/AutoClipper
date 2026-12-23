@@ -1,3 +1,6 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { expect, test, type Page } from "@playwright/test";
 
 import { findMoments, freshVodUrl } from "./flows";
@@ -193,14 +196,14 @@ test("a Mac window moves by its top row and keeps room for its own buttons", asy
     expect(await movesMacWindow(page, width / 2, 12)).toBe(true);
     // Nothing of the page lies under the system's three buttons.
     const covered = await page.evaluate(() =>
-      [...document.querySelectorAll("a, button, img, svg")]
+      [...document.querySelectorAll("a:not(.sr-only), button, img, svg")]
         .filter((it) => {
           const { left, top, width, height } = it.getBoundingClientRect();
           return width && height && left < 78 && top < 32;
         })
         .map((it) => it.outerHTML.slice(0, 80)),
     );
-    expect(covered.filter((it) => !it.includes("Skip to"))).toEqual([]);
+    expect(covered).toEqual([]);
   }
 
   await page.setViewportSize({ width: 744, height: 700 });
@@ -215,7 +218,7 @@ test("a Mac window moves by its top row and keeps room for its own buttons", asy
 });
 
 test("the setup page moves a Mac window by its top strip", async ({ page }) => {
-  await page.goto(new URL("../../packaging/setup.html", import.meta.url).href);
+  await page.goto(pathToFileURL(resolve("../packaging/setup.html")).href);
   await page.evaluate(() => {
     document.documentElement.dataset.window = "mac";
   });
