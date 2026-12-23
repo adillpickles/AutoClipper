@@ -199,7 +199,7 @@ Environment variables (Production and Preview):
 | `NEXT_PUBLIC_API_MODE` | `sample` | yes |
 | `SAMPLE_DATA_URL` | the release asset URL above (e.g. `sample-data-v2.zip`) | yes (required with `SAMPLE_DATA_SHA256`) |
 | `SAMPLE_DATA_SHA256` | the set's 64-character hex SHA-256 | yes (required with `SAMPLE_DATA_URL`) |
-| `NEXT_PUBLIC_DOWNLOAD_URL` | where "Download AutoClipper" goes | no; default the latest GitHub release |
+| `NEXT_PUBLIC_DOWNLOAD_URL` | where "Download AutoClipper" goes | no; default the website's Windows and Mac downloads |
 | `NEXT_TELEMETRY_DISABLED` | `1` | no |
 
 Leave `NEXT_PUBLIC_API_ORIGIN` unset. `web/vercel.json` sets the build command and caches the

@@ -109,4 +109,4 @@ This writes `dist/AutoClipper-Setup.exe` (target under 150 MB). The script:
 
 - **Pull requests** run it only when packaging inputs change: `packaging/**`, the packaging scripts and their tests, the workflow, `.python-version`, `pyproject.toml`, `uv.lock`, the web build config and lockfile, and the two desktop web files.
 - **Nightly** (06:17 UTC) and **`workflow_dispatch`** run it on the branch, so backend and web changes still get a Windows build within a day. Neither creates a release.
-- **Version tags** (`v*`, such as `v0.1.0`) also attach the installer to a **draft** GitHub release for the owner to check and publish. Tags with a hyphen (`v0.1.0-rc.1`) are marked as prereleases.
+- **Version tags** (`v*`, such as `v0.1.0`) also attach the installer to a **draft** GitHub release for the owner to check and publish. Tags with a hyphen (`v0.1.0-rc.1`) are marked as prereleases. The Mac app is [added by hand](mac-app.md#5-release-it).

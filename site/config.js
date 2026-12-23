@@ -7,12 +7,17 @@ window.AUTOCLIPPER_SITE = {
   sampleApp: "https://tryautoclipper.vercel.app",
 
   // The Windows installer from the latest GitHub release.
-  download:
+  downloadWindows:
     "https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe",
 
+  // The Mac app. It's built by hand on a Mac, so a later release may not have one: this names the
+  // release that does. Change it when a newer AutoClipper.dmg is up (docs/development/mac-app.md).
+  downloadMac:
+    "https://github.com/adillpickles/AutoClipper/releases/download/v0.3.0/AutoClipper.dmg",
+
   // The repository. The GitHub icon and "Source on GitHub" open it; "Releases" and "All releases"
-  // open `<repo>/releases`, "run it from source" the README's `<repo>#getting-started`, and
-  // "Windows guide" `<repo>/blob/main/docs/user/windows-app.md`.
+  // open `<repo>/releases`, "run it from source" the README's `<repo>#getting-started`, and the
+  // guides `<repo>/blob/main/docs/user/windows-app.md` and `mac-app.md`.
   repo: "https://github.com/adillpickles/AutoClipper",
 
   // "Clips, ready to post": one loop per tile, in page order. `path` is the clip inside the

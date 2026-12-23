@@ -64,6 +64,17 @@ Most likely first:
 
 To start over as a new user, quit AutoClipper and delete `~/Library/Application Support/AutoClipper` and `~/Library/WebKit/io.github.adillpickles.autoclipper`. The first has the clips and settings. In the second, WebKit keeps what the page remembers: that the welcome is done, and the channels you follow.
 
+## 5. Release it
+
+The release workflow only builds the Windows installer, so the Mac app is added by hand. On an Apple silicon Mac, with everything committed:
+
+```bash
+bash scripts/build_mac_app.sh --version 0.3.0      # the version of the release it goes on
+gh release upload v0.3.0 dist/AutoClipper.dmg
+```
+
+Then change the release in the Mac link in `site/config.js` and `site/index.html` (`releases/download/v0.3.0/AutoClipper.dmg`). The website's link names one release instead of the latest, so a Windows-only release doesn't break it. Do this after the upload, or the button leads nowhere.
+
 ## What was checked
 
 On an 8 GB MacBook Air with macOS 27.0 (December 22, 2026), by clicking through the installed app:

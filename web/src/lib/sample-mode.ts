@@ -7,10 +7,13 @@ import { isSampleMode } from "@/lib/api/mode";
 
 export { isSampleMode };
 
-/** Where "Download AutoClipper" goes (`NEXT_PUBLIC_DOWNLOAD_URL`, else the latest release). */
+/**
+ * Where "Download AutoClipper" goes (`NEXT_PUBLIC_DOWNLOAD_URL`, else the website's Windows and
+ * Mac downloads).
+ */
 export const DOWNLOAD_URL =
   process.env.NEXT_PUBLIC_DOWNLOAD_URL?.trim() ||
-  "https://github.com/adillpickles/AutoClipper/releases/latest";
+  "https://getautoclipper.vercel.app/#get";
 
 /** Where the sample set is served (`NEXT_PUBLIC_SAMPLE_BASE`, else `/sample`), no trailing `/`. */
 export const SAMPLE_BASE = (
