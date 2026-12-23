@@ -1263,7 +1263,8 @@ namespace AutoClipper.Launcher
                 string stagingStorage = Path.Combine(staging, "Default", "Local Storage");
                 CopyDirectory(source, stagingStorage);
                 SetupLogic.DeleteFolder(webViewProfile);
-                Directory.Move(staging, webViewProfile);
+                // Antivirus may still be reading the files just copied.
+                SetupLogic.RetryLocked(delegate { Directory.Move(staging, webViewProfile); });
                 return Directory.Exists(Path.Combine(targetParent, "Local Storage"));
             }
             finally
