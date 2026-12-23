@@ -33,16 +33,19 @@ If Terminal says **Operation not permitted**, the copy was already opened. Start
 
 ## First launch
 
-The first time, AutoClipper downloads its components (about 230 MB, once). This takes a few minutes. If you close it or lose your connection, open it again and it carries on. After that, it opens in a few seconds.
+The first time, AutoClipper downloads its components (about 230 MB, once). This takes a few minutes, with a short welcome that you can skip. If you close it or lose your connection, open it again and it carries on. After that, it opens in a few seconds.
 
-A short welcome screen then sets up the tools and your Twitch keys. The steps are the same as in the Windows app: [add your Twitch keys](windows-app.md#add-your-twitch-keys).
+Next, AutoClipper downloads its free tools and asks who you want to clip. For a Twitch streamer it also asks for your Twitch keys, as in the Windows app: [add your Twitch keys](windows-app.md#add-your-twitch-keys).
 
-Clips you download go to your **Downloads** folder. Closing the window quits AutoClipper.
+Clips you download go to your **Downloads** folder. The first time, macOS asks if AutoClipper may use it: click **Allow**. If you don't, AutoClipper asks where to save each clip instead. To also get a copy of every finished clip in a folder of yours, choose one in **AutoClipper > Settings > Output folder**.
+
+Closing the window quits AutoClipper.
 
 ## Something isn't working
 
 - **An error when it opens:** do what the message says. If it fails again, choose **Copy details** and paste them into a [report](https://github.com/adillpickles/AutoClipper/issues). Your user name, keys and tokens are left out.
 - **The download fails but websites open:** some school and work networks block it. Try another network, such as a phone hotspot, for this one download.
+- **How something works:** look in the **Help** menu.
 - **Something is broken or captions are missing:** in the menu at the top of the screen, choose **AutoClipper > Repair AutoClipper**. Your clips and settings stay.
 - **Logs:** choose **AutoClipper > Open Logs**.
 

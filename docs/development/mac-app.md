@@ -34,16 +34,17 @@ An app you built yourself opens without a warning. One you downloaded or got by 
 
 ## 3. Try these
 
-1. The first launch shows a progress bar, then the welcome screen, in AutoClipper's own window.
-2. The welcome screen's tools download works, and pasting your Twitch keys with Cmd+V does too.
+1. The first launch says "Hi." while it sets itself up, then goes on to the tools, a first streamer and that streamer's page, all in one window. **Skip intro** works. Quit in the middle and open it again: it carries on without a second greeting.
+2. Drag the window by its top row, double-click there, and resize it from every edge. macOS's three buttons are at the top left, with no title above the page.
 3. Home > **+** > upload a video file. Then drag one onto the page.
 4. Analyze a short Twitch VOD (choose about 20 minutes of it) until its clips show.
-5. A clip has captions. Download it: it's in Downloads with a sensible name.
+5. A clip has captions. Download it: macOS asks about your Downloads folder once, and the window keeps working while it asks. The page then says where the clip is, with **Show in Finder**. (Answer **Don't Allow** and it asks where to save instead.)
 6. Results > **Timeline**: the Twitch player plays. Full screen works on a clip.
 7. A Twitch link opens in your normal browser, not in the app.
 8. Open AutoClipper again while it's open: the same window comes to the front.
 9. Press Cmd+Q. After 10 seconds, `pgrep -fl 'AutoClipper|next-server'` prints nothing.
 10. Open it again: it's ready in a few seconds, without a download.
+11. Cmd+, opens Settings, where **Choose...** picks an output folder. The **Help** menu opens AutoClipper's own help.
 
 ## 4. When something fails
 
@@ -53,7 +54,7 @@ Most likely first:
 
 | What you see | Why, and what to do |
 |---|---|
-| `swiftc` errors while building | A newer Swift can be stricter. Fix the line it names in `packaging/macos/AutoClipperApp.swift`, commit and build again. |
+| `swiftc` errors while building | A newer Swift can be stricter. Fix the line it names in `packaging/macos/`, commit and build again. |
 | `this SDK is not supported by the compiler` | The Command Line Tools are half updated. Run `sudo rm -rf /Library/Developer/CommandLineTools`, then `xcode-select --install`. |
 | "The components didn't load" with `libomp.dylib` in `setup.log` | LightGBM can't find OpenMP. `python_environment` in `mac_launcher.py` points macOS at scikit-learn's copy, `runtime/venv/lib/python3.12/site-packages/sklearn/.dylibs/libomp.dylib` in the app's data folder. Check that the file is there, and look for the paths macOS tried in `setup.log`. |
 | `OMP: Error #15` on an Intel Mac | Two OpenMP libraries loaded. See `share_openmp` in `mac_launcher.py`. |
@@ -66,23 +67,28 @@ To start over as a new user, quit AutoClipper and delete `~/Library/Application 
 
 ## What was checked
 
-On an 8 GB MacBook Air with macOS 27.0 (December 22, 2026):
+On an 8 GB MacBook Air with macOS 27.0 (December 22, 2026), by clicking through the installed app:
 
-- **First setup:** about 30 seconds on a fast connection. Later launches take 3 seconds, and quitting takes 1 to 5.
+- **First launch:** installed from the disk image, from "Hi." to the first streamer's page, with the real downloads. Setup took about 30 seconds on a fast connection. Later launches take 3 seconds, and quitting takes 1 to 5.
 - **Memory:** about 0.55 GB when idle, and up to 1.1 GB while it renders clips.
 - **First launches:** from the build folder, straight from the disk image, and from a folder with spaces and accents in its name.
 - **Setup cut short:** the connection dropped partway, AutoClipper quit partway, and it was opened twice at once. Each time it finished on the next try.
 - **Problems while running:** a page or a server that crashed, **Repair**, and a force quit. Nothing kept running.
 - **Work:** a 14-minute YouTube video became five captioned clips and a highlights video in the window's own web view. Uploading, dropping a file, downloading, the timeline and a real Twitch video in its player worked too.
+- **Window:** dragging, resizing from every edge, zoom, full screen, minimize, the saved place, and links that open in the browser. When WebKit's processes were ended, the page and the sign-in came back by themselves.
+- **macOS's question about Downloads:** the window stays usable while it's open. Both answers work.
 - **A downloaded copy:** macOS shows its "not verified" message, as the [user guide](../user/mac-app.md#if-macos-wont-open-it) says.
 
-Not checked: analyzing a Twitch stream (it needs Twitch keys), an Intel Mac, and the steps that need a person's click: **Open Anyway**, the file picker, Cmd+V, and any question macOS asks about the Downloads folder.
+Not checked: analyzing a Twitch stream (it needs Twitch keys), an Intel Mac, and **Open Anyway**, which needs a person's password.
 
 ## How it works
 
-- `packaging/macos/AutoClipperApp.swift` is the window: one web view, the menus, downloads and dialogs. It starts `mac_launcher.py` with the Python inside the app and talks to it over pipes.
+- `packaging/macos/AutoClipperApp.swift` is the app: it starts `mac_launcher.py` with the Python inside the app, talks to it over pipes, and has the menus.
+- `packaging/macos/AppWindow.swift` is the window. The page fills it, under macOS's own three buttons.
+- `packaging/macos/WebPage.swift` is what the page may ask for: links, downloads, dialogs and the folder picker.
 - `packaging/macos/mac_launcher.py` does the rest: first setup, repairs, ports, both servers and cleaning up. It uses only Python's standard library, so its tests (`tests/scripts/test_mac_launcher.py`) run on Windows and Linux.
-- `packaging/macos/launcher.html` is the progress and error page.
+- `packaging/setup.html` is the welcome, progress and error page. Windows uses the same file; how a window talks to it and to the app's pages is in [Windows download](windows-download.md#the-setup-page).
+- **When WebKit loses processes:** WebKit keeps the session cookie in its network process and doesn't say when that ends, so the window looks every five seconds. If the cookie is gone, it puts it back and loads the page again. It does the same when the page itself crashes, up to three times a minute.
 - `scripts/build_mac_app.sh` downloads a pinned uv and runs `scripts/package_macos.py`, which puts the app together, signs it without an Apple account and makes the disk image.
 
 The app never writes inside itself. Setup copies Python and the sources to `~/Library/Application Support/AutoClipper/runtime` and installs the packages there. Deleting `runtime` only costs another setup.

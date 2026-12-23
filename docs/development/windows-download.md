@@ -49,11 +49,13 @@ The main window keeps Windows' own frame (`WS_CAPTION` and the rest), so snappin
 - **WinForms** still thinks there's a title bar and would make the window 31 px taller each time it comes back from maximized, minimized or full screen. `AppWindow` keeps the size Windows gives it instead.
 - Windows 11's snap layouts don't pop up over the maximize button, because the page draws it. Win+Z and dragging to an edge work.
 
-**A window on another system** uses the same pages. On a Mac (`<html data-window="mac">`) they draw no buttons and leave 78 x 32 px free at the top left. The host has to:
+**A window on another system** uses the same pages. On a Mac (`<html data-window="mac">`) they draw no buttons and leave 78 x 32 px free at the top left. The host is `packaging/macos/AppWindow.swift` and `WebPage.swift` ([Mac app](mac-app.md#how-it-works)). It has to:
 
 1. Make the page fill the window under a transparent title bar, with the system's three buttons inside those 78 x 32 px.
 2. Set `data-window="mac"` on `<html>` when the document starts, for the setup page and the app.
 3. Move the window itself, because WKWebView ignores `app-region`. On a mouse press, go up from the pressed element to the nearest of these: `a, button, input, select, textarea, summary, [tabindex], [role="dialog"], [data-floating-panel], .page-scrollbar, .window-no-drag, .window-drag`. If that one is a `.window-drag`, start a window drag (zoom on a double-click); otherwise leave the press to the page. "Nearest" matters: dialogs have a `.window-drag` strip inside them. The setup page's strip works the same way.
+4. Bring the sign-in back when the session cookie is lost, like `PageRecovery` on Windows.
+5. Tell the page when a download is saved, and answer it when it asks for a folder. `web/src/lib/app-window.ts` has the messages. A window without a title bar has no other place to say it.
 
 ### The setup page
 
