@@ -140,6 +140,7 @@ test("the window's buttons are there when even the layout failed", async ({
   await page.addInitScript(() => {
     // The page's scroll bar, in the root layout, needs one.
     Object.assign(window, {
+      autoclipperMaximized: true,
       ResizeObserver: class {
         constructor() {
           throw new Error("broken on purpose");
@@ -152,6 +153,74 @@ test("the window's buttons are there when even the layout failed", async ({
     page.getByRole("heading", { name: "Something went wrong" }),
   ).toBeVisible();
   await pressWindowButtons(page);
+  await expect(page.locator("html")).toHaveAttribute("data-maximized");
+  await expect(page.getByRole("link", { name: "Home" })).toHaveAttribute(
+    "href",
+    "/",
+  );
+});
+
+/**
+ * Whether a press there moves the window on a Mac, whose web view knows no `app-region`: the
+ * rule a Mac host is given in docs/development/windows-download.md.
+ */
+function movesMacWindow(page: Page, x: number, y: number) {
+  return page.evaluate(
+    ([x, y]) =>
+      document
+        .elementFromPoint(x, y)
+        ?.closest(
+          'a, button, input, select, textarea, summary, [tabindex], [role="dialog"], [data-floating-panel], .page-scrollbar, .window-no-drag, .window-drag',
+        )
+        ?.matches(".window-drag") ?? false,
+    [x, y],
+  );
+}
+
+test("a Mac window moves by its top row and keeps room for its own buttons", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      document.documentElement.dataset.window = "mac";
+    });
+  });
+  for (const width of [744, 1360]) {
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto("/settings");
+    await expect(page.locator("html")).toHaveAttribute("data-window", "mac");
+    await expect(page.locator("[data-window-controls]")).toBeHidden();
+    expect(await movesMacWindow(page, width / 2, 12)).toBe(true);
+    // Nothing of the page lies under the system's three buttons.
+    const covered = await page.evaluate(() =>
+      [...document.querySelectorAll("a, button, img, svg")]
+        .filter((it) => {
+          const { left, top, width, height } = it.getBoundingClientRect();
+          return width && height && left < 78 && top < 32;
+        })
+        .map((it) => it.outerHTML.slice(0, 80)),
+    );
+    expect(covered.filter((it) => !it.includes("Skip to"))).toEqual([]);
+  }
+
+  await page.setViewportSize({ width: 744, height: 700 });
+  const menu = page.getByRole("button", { name: /open navigation/i });
+  const box = (await menu.boundingBox())!;
+  expect(await movesMacWindow(page, box.x + 5, box.y + 5)).toBe(false);
+  await menu.click();
+  const drawer = page.getByRole("dialog", { name: /navigation/i });
+  await expect(drawer).toBeVisible();
+  const close = (await drawer.getByRole("button").first().boundingBox())!;
+  expect(await movesMacWindow(page, close.x + 5, close.y + 5)).toBe(false);
+});
+
+test("the setup page moves a Mac window by its top strip", async ({ page }) => {
+  await page.goto(new URL("../../packaging/setup.html", import.meta.url).href);
+  await page.evaluate(() => {
+    document.documentElement.dataset.window = "mac";
+  });
+  expect(await movesMacWindow(page, 600, 10)).toBe(true);
+  expect(await movesMacWindow(page, 600, 300)).toBe(false);
 });
 
 test("the page's scroll bar follows the mouse, below the window's buttons", async ({

@@ -44,7 +44,8 @@ The main window keeps Windows' own frame (`WS_CAPTION` and the rest), so snappin
 - **Moving it:** the page's top row has the CSS `app-region: drag`; dragging, double-clicking and right-clicking it do what a title bar does. That needs WebView2 120 or newer (`IsNonClientRegionSupportEnabled`). With an older one the window keeps its title bar, the page isn't told about the window, and `launcher.log` says so.
 - **Resizing from the top:** the page covers Windows' own top edge, so a 5 px strip that draws nothing (`TopEdge`) lies over it and passes the mouse on. It's gone while the window is maximized.
 - **The buttons:** the window sets `<html data-window="windows">` before a page's first paint, and `data-maximized` while it's maximized. The page draws the buttons (`web/src/components/window/`, or the setup page's own) and sends `minimize`, `maximize` (also restores) or `close` as a web message. The window takes only these three words from the app, and only from the app's own address.
-- **A page without them:** while the window opens, and when a page failed to load, crashed or hangs, the window draws the same three buttons itself (`StandInBar`). It asks every page that finished loading whether it has `[data-window-controls]`.
+- **A page without them:** while the window opens, and when a page failed to load, crashed or hangs, the window draws the same three buttons itself (`StandInBar`). It asks every page that finished loading whether it has `[data-window-controls]`. They also show between the setup page and the app's first page.
+- **When WebView2 loses processes:** the session cookie is kept only in WebView2's network process, so the window is signed out when that ends, often together with the page. The window remembers the cookie, in memory only. A moment after a process ended it checks whether the cookie is still there, puts it back if not, and reloads the page that was open (`PageRecovery`); several processes that end together count once. No new sign-in ticket is needed. After three reloads within a minute it stops, and says to close the window and open AutoClipper again. A setup page that crashed comes back with the latest progress. A graphics, audio or storage process that ends changes nothing. `launcher.log` says each time what ended and what the window did.
 - **WinForms** still thinks there's a title bar and would make the window 31 px taller each time it comes back from maximized, minimized or full screen. `AppWindow` keeps the size Windows gives it instead.
 - Windows 11's snap layouts don't pop up over the maximize button, because the page draws it. Win+Z and dragging to an edge work.
 
@@ -52,7 +53,7 @@ The main window keeps Windows' own frame (`WS_CAPTION` and the rest), so snappin
 
 1. Make the page fill the window under a transparent title bar, with the system's three buttons inside those 78 x 32 px.
 2. Set `data-window="mac"` on `<html>` when the document starts, for the setup page and the app.
-3. Move the window itself, because WKWebView ignores `app-region`: on a mouse press inside `.window-drag` that isn't on a link, button, field, `[tabindex]`, `.window-no-drag`, `[role="dialog"]` or `[data-floating-panel]`, start a window drag, and zoom on a double-click.
+3. Move the window itself, because WKWebView ignores `app-region`. On a mouse press, go up from the pressed element to the nearest of these: `a, button, input, select, textarea, summary, [tabindex], [role="dialog"], [data-floating-panel], .page-scrollbar, .window-no-drag, .window-drag`. If that one is a `.window-drag`, start a window drag (zoom on a double-click); otherwise leave the press to the page. "Nearest" matters: dialogs have a `.window-drag` strip inside them. The setup page's strip works the same way.
 
 ### The setup page
 
