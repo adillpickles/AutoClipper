@@ -404,9 +404,13 @@ _COUNTER = (
 
 
 def make_counter_video(
-    path: Path, *, duration_s: float, hole: tuple[int, float] | None = None
+    path: Path,
+    *,
+    duration_s: float,
+    hole: tuple[int, float] | None = None,
+    encoding: tuple[str, ...] = ("-g", "1000"),
 ) -> Path:
-    """A 160x90, 10 fps H.264 video with one keyframe (so filmstrips decode every frame).
+    """A 160x90, 10 fps H.264 video, by default with one keyframe (filmstrips decode it all).
 
     `hole` is ``(frame, seconds)``: from that frame on, frames come that many seconds later,
     leaving a gap in the timestamps like a stream that reconnected.
@@ -415,7 +419,7 @@ def make_counter_video(
     command = ffmpeg_command(
         "-n",
         *("-f", "lavfi", "-i", _COUNTER.format(duration_s=duration_s, hole=shift)),
-        *("-c:v", "libx264", "-preset", "fast", "-g", "1000", "-sc_threshold", "0"),
+        *("-c:v", "libx264", "-preset", "fast", *encoding, "-sc_threshold", "0"),
         *("-fps_mode", "passthrough"),
         path,
     )
@@ -461,6 +465,27 @@ def test_decoded_frame_times_past_the_end_of_the_video_repeat_the_last_tile(
     # Slot centres 7.05, 9.05, 11.05, then 13.05 onwards, past the last frame (11.9 s).
     assert strip.frame_times_s == pytest.approx((7.1, 9.1, 11.1, 11.1, 11.1, 11.1))
     assert tile_frames(strip) == [71, 91, 111, 111, 111, 111]
+
+
+# Open GOPs: the decoder, given only the keyframes, hands them out in the wrong order. With a
+# closed GOP now and then it goes on with other frames' times; without one it stops early.
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("forced", [(), ("-forced-idr", "1", "-force_key_frames", "9,15,23.5,31")])
+def test_a_video_whose_keyframes_decode_out_of_order_shows_every_picture(
+    tmp_path: Path, forced: tuple[str, ...]
+) -> None:
+    video = make_counter_video(
+        tmp_path / "open-gop.mp4",
+        duration_s=40.0,
+        encoding=("-g", "20", "-x264-params", "open-gop=1", *forced),
+    )
+
+    strip = filmstrip(video, 3.05, 33.05, 10, 90, cache_dir=tmp_path / "cache")
+
+    # Every slot has a keyframe, but their pictures can't be told apart by time.
+    assert strip.sampling == "decoded"
+    assert strip.frame_times_s == pytest.approx([4.6 + 3 * k for k in range(10)])
+    assert tile_frames(strip) == [46 + 30 * k for k in range(10)]
 
 
 def test_decoded_frames_follow_the_select_and_tpad_filters() -> None:
