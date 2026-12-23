@@ -612,6 +612,15 @@ export interface FramedPart {
   start_s: number;
   end_s: number;
   kind: "facecam" | "full_camera" | "gameplay" | (string & {});
+  /**
+   * What the render cuts out of the source frame for the gameplay pane, or for the whole picture
+   * without a facecam pane. Null when the clip follows people (`Framing.crop_path`); older servers
+   * omit all three.
+   */
+  crop?: Rect | null;
+  /** The same for the facecam pane, and the pane's share of the height; only for `facecam`. */
+  facecam_crop?: Rect | null;
+  facecam_fraction?: number | null;
 }
 
 /** Where a clip's facecam came from when it's the remembered one (§ 6.2, #313). */

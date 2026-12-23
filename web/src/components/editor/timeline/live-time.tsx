@@ -6,6 +6,9 @@
 
 import { useEffect, useState } from "react";
 
+import type { FramedPart } from "@/lib/api/types";
+import { partIndexAt } from "@/lib/crop";
+
 import { clipTime, formatTimecode, timeToX, type View } from "./geometry";
 
 /** The playhead in VOD time: the lead video's while it plays, else `restingS`. */
@@ -31,6 +34,43 @@ export function useLiveTime(
     };
   }, [playing, lead, mediaStartS]);
   return playing && liveS !== null ? liveS : restingS;
+}
+
+/**
+ * The part of `parts` under the playhead, or null without parts. While the clip plays it's looked
+ * up every animation frame, but only a new part re-renders, so a whole canvas can use it.
+ */
+export function useLivePart(
+  parts: readonly FramedPart[] | null,
+  lead: HTMLVideoElement | null,
+  mediaStartS: number,
+  playing: boolean,
+  restingS: number,
+): FramedPart | null {
+  const [liveIndex, setLiveIndex] = useState<number | null>(null);
+  useEffect(() => {
+    if (
+      !playing ||
+      !lead ||
+      !parts ||
+      parts.length < 2 ||
+      typeof requestAnimationFrame === "undefined"
+    ) {
+      return;
+    }
+    let frame = requestAnimationFrame(function tick() {
+      setLiveIndex(partIndexAt(parts, mediaStartS + lead.currentTime));
+      frame = requestAnimationFrame(tick);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      setLiveIndex(null);
+    };
+  }, [playing, lead, mediaStartS, parts]);
+  if (!parts) return null;
+  const index =
+    playing && liveIndex !== null ? liveIndex : partIndexAt(parts, restingS);
+  return parts[index] ?? null;
 }
 
 interface LiveProps {

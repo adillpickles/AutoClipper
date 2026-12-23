@@ -14,6 +14,7 @@ import type {
   CaptionOptions,
   CaptionStyle,
   CropPathPoint,
+  FramedPart,
   Rect,
 } from "@/lib/api/types";
 import {
@@ -32,7 +33,7 @@ import type { SetupLayout } from "@/lib/profiles";
 
 import { FollowerVideo } from "./follower-video";
 import { LiveCaption, SAMPLE_CAPTION_WORDS } from "./live-caption";
-import { useLiveTime } from "./timeline/live-time";
+import { useLivePart, useLiveTime } from "./timeline/live-time";
 
 const FULL_FRAME: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
@@ -141,19 +142,23 @@ function MainVideo({
  * Full frame the whole frame fit to width over a blurred copy; Screen share the frame (or its box)
  * on top and the facecam enlarged below.
  *
+ * With `parts` it shows what the render does at the playhead instead: the facecam over the
+ * gameplay while the facecam is on screen, one full crop the rest of the time.
+ *
  * The lead `<video>` (the main pane's) keeps its element across layout changes, so playback
  * goes on; the other panes are muted followers. `onVideo` receives the lead element.
  */
 export function EditorCanvas({
   src,
   label,
-  layout,
-  mainCrop,
+  layout: baseLayout,
+  mainCrop: baseMainCrop,
   cropPath = null,
-  facecamCrop,
-  facecamFocus = null,
+  parts = null,
+  facecamCrop: baseFacecamCrop,
+  facecamFocus: baseFacecamFocus = null,
   source,
-  facecamFraction,
+  facecamFraction: baseFacecamFraction,
   captionStyle,
   captionOptions = null,
   captionLines = null,
@@ -180,6 +185,11 @@ export function EditorCanvas({
   mainCrop: Rect | null;
   /** How the main pane's box moves over the clip (§ 6.7), or null when it stays where it is. */
   cropPath?: readonly CropPathPoint[] | null;
+  /**
+   * The clip's framing part by part, each with its crops (`shownParts`), for a Split facecam clip
+   * left to the server's framing: the part at the playhead replaces the layout and the boxes.
+   */
+  parts?: readonly FramedPart[] | null;
   /** The facecam pane's box (Split facecam, Screen share). */
   facecamCrop: Rect | null;
   /**
@@ -225,6 +235,18 @@ export function EditorCanvas({
     [onVideo],
   );
 
+  const part = useLivePart(parts, lead, mediaStartS, playing, playheadS);
+  const withFacecam = parts?.find((each) => each.facecam_crop) ?? null;
+  const layout: CanvasLayout = !part
+    ? baseLayout
+    : part.facecam_crop
+      ? "stacked"
+      : "center_crop";
+  const mainCrop = part?.crop ?? baseMainCrop;
+  const facecamFraction = part?.facecam_fraction ?? baseFacecamFraction;
+  const facecamCrop = part ? (part.facecam_crop ?? null) : baseFacecamCrop;
+  const facecamFocus = part ? null : baseFacecamFocus;
+
   const panes = panesFor(layout, source, facecamFraction);
   const captionCenterY =
     layout === "screenshare" ? screenshareTopFraction(source) * 100 : 74;
@@ -250,6 +272,7 @@ export function EditorCanvas({
     <div
       data-testid="editor-canvas"
       data-layout={layout}
+      data-part={part?.kind}
       className={`[container-type:inline-size] relative overflow-hidden rounded-card bg-surface-media ${layout === "source" ? "" : "aspect-[9/16]"} ${className}`}
       style={
         layout === "source"
@@ -293,6 +316,7 @@ export function EditorCanvas({
           </div>
           {panes.facecam && facecamPlacement ? (
             <div
+              key="facecam"
               data-testid="facecam-pane"
               className={`absolute overflow-hidden border-black/60 ${
                 layout === "stacked" ? "border-b" : "border-t"
@@ -305,6 +329,15 @@ export function EditorCanvas({
                 className="absolute object-fill"
                 style={facecamPlacement}
               />
+            </div>
+          ) : withFacecam ? (
+            // Another part shows the facecam: its copy of the video stays loaded, out of sight,
+            // so the pane isn't black for a moment when that part starts.
+            <div
+              key="facecam"
+              className="absolute size-px overflow-hidden opacity-0"
+            >
+              <FollowerVideo lead={lead} src={src} className="absolute" />
             </div>
           ) : null}
         </>
