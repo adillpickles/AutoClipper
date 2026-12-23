@@ -124,7 +124,8 @@ class Mac:
     @property
     def runs(self) -> list[list[Any]]:
         """uv's runs since `plan`: with or without captions, and whether a venv was there."""
-        return json.loads(self.plan_file.read_text())["runs"]
+        text = self.plan_file.read_text()  # Empty for a moment while a run writes it.
+        return json.loads(text)["runs"] if text else []
 
     def wait_for(self, *kinds: str, after: int = 0) -> dict[str, Any]:
         """The first event of these `kinds` after the first `after` events."""
