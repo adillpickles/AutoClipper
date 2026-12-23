@@ -195,6 +195,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
   state.browserOnly = false;
   state.jobRunner = "pipeline";
