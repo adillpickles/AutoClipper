@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -172,6 +173,7 @@ namespace AutoClipper.Launcher
     {
         private static readonly Color Canvas = Color.FromArgb(14, 14, 16);
         private const string OpeningText = "Opening AutoClipper...";
+        private const string GaveUpText = "This page keeps closing.\nClose the window and open AutoClipper again.";
 
         private string _url; // The local file it starts on: the setup page or the sign-in handoff.
         private readonly string _userDataDir;
@@ -183,6 +185,9 @@ namespace AutoClipper.Launcher
         private readonly Timer _healthTimer;
         private readonly Timer _loadTimer;
         private readonly Timer _openingTimer;
+        private readonly Timer _recoveryTimer;
+        private readonly PageRecovery _recovery = new PageRecovery();
+        private CoreWebView2Cookie _session; // What signs the window in, to put back when WebView2 loses it.
         private readonly Label _opening;
         private readonly Action<string> _onWord;
         private readonly object _eventLock = new object();
@@ -269,6 +274,14 @@ namespace AutoClipper.Launcher
             {
                 _openingTimer.Stop();
                 _opening.Text = OpeningText;
+            };
+
+            _recoveryTimer = new Timer();
+            _recoveryTimer.Interval = PageRecovery.WaitMs;
+            _recoveryTimer.Tick += delegate
+            {
+                _recoveryTimer.Stop();
+                Recover();
             };
 
             _bar = new StandInBar(this, Canvas);
@@ -465,6 +478,7 @@ namespace AutoClipper.Launcher
             _loadTimer.Stop();
             _loadTimer.Dispose();
             _openingTimer.Dispose();
+            _recoveryTimer.Dispose();
             base.OnFormClosed(e);
         }
 
@@ -559,6 +573,11 @@ namespace AutoClipper.Launcher
 
         public void Send(string eventJson)
         {
+            if (eventJson == SetupLogic.SetupEvent("copied"))
+            {
+                Post(delegate { SendToSetupPage(eventJson); }); // Only a button's text, not a state.
+                return;
+            }
             lock (_eventLock)
             {
                 _event = eventJson;
@@ -594,6 +613,11 @@ namespace AutoClipper.Launcher
             {
                 json = _event;
             }
+            SendToSetupPage(json);
+        }
+
+        private void SendToSetupPage(string json)
+        {
             if (!_setupPage || !_setupPageShown || json == null)
             {
                 return;
@@ -645,6 +669,7 @@ namespace AutoClipper.Launcher
                 {
                     _firstRunScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(_firstRunScript);
                 }
+                SetPageHasButtons(false);
                 core.Navigate(_url);
             }
             catch (Exception ex)
@@ -725,7 +750,7 @@ namespace AutoClipper.Launcher
         private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
             string source = _webView.CoreWebView2 != null ? _webView.CoreWebView2.Source : null;
-            // The sign-in file is up only for a moment between two pages with buttons.
+            // The sign-in file is never on screen for long and draws none: the bar shows until the app does.
             if (_noTitleBar && (!AppWindowLogic.IsSameFile(source, _url) || _setupPage))
             {
                 CheckButtons();
@@ -761,6 +786,7 @@ namespace AutoClipper.Launcher
                 // Ready means signed in and showing one of AutoClipper's own pages.
                 _ready = true;
                 _appOrigin = AppWindowLogic.AppOrigin(source);
+                RememberSession();
                 _loadTimer.Stop();
                 _opening.Visible = false;
                 if (_firstRunScriptId != null)
@@ -787,21 +813,105 @@ namespace AutoClipper.Launcher
 
         private void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
         {
-            _log("WebView2 process failed: " + e.ProcessFailedKind + " (" + e.Reason + ", exit " + e.ExitCode + ")");
-            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            _log("WebView2 process failed: " + e.ProcessFailedKind
+                + (string.IsNullOrEmpty(e.ProcessDescription) ? string.Empty : ", " + e.ProcessDescription)
+                + " (" + e.Reason + ", exit " + e.ExitCode + ")");
+            ProcessFailure failure = PageRecovery.Meaning(e.ProcessFailedKind.ToString());
+            switch (failure)
             {
-                Fail("WebView2's browser process stopped");
+                case ProcessFailure.EverythingGone:
+                    Fail("WebView2's browser process stopped");
+                    break;
+                case ProcessFailure.PageHangs:
+                    SetPageHasButtons(false);
+                    CheckButtons();
+                    break;
+                case ProcessFailure.PageGone:
+                case ProcessFailure.MaybeSignedOut:
+                    if (failure == ProcessFailure.PageGone)
+                    {
+                        SetPageHasButtons(false);
+                    }
+                    if (_recovery.Add(failure))
+                    {
+                        _recoveryTimer.Start();
+                    }
+                    break;
             }
-            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+        }
+
+        /// <summary>
+        /// Keep the cookie the sign-in left, in memory only. It's good for as long as the servers
+        /// run, but WebView2 forgets it when its network process ends.
+        /// </summary>
+        private async void RememberSession()
+        {
+            try
             {
-                SetPageHasButtons(false);
-                CheckButtons();
+                _session = await FindSession();
             }
-            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+            catch (Exception ex)
             {
-                SetPageHasButtons(false);
-                try { _webView.CoreWebView2.Reload(); }
-                catch { }
+                _log("Couldn't read the window's session: " + ex.GetType().Name);
+            }
+        }
+
+        private async Task<CoreWebView2Cookie> FindSession()
+        {
+            foreach (CoreWebView2Cookie cookie in
+                await _webView.CoreWebView2.CookieManager.GetCookiesAsync(_appOrigin + AppWindowLogic.SessionPath))
+            {
+                if (cookie.Name == AppWindowLogic.SessionCookie)
+                {
+                    return cookie;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Show the same page again after WebView2 lost processes, signed in: the cookie goes back
+        /// first if it was lost. The page stays where it was, and the sign-in file isn't needed.
+        /// </summary>
+        private async void Recover()
+        {
+            try
+            {
+                bool signedOut = _session != null && await FindSession() == null;
+                if (signedOut && !_closing && !IsDisposed)
+                {
+                    _webView.CoreWebView2.CookieManager.AddOrUpdateCookie(_session);
+                    await FindSession(); // It's there once this answers.
+                }
+                if (_closing || _failed || IsDisposed)
+                {
+                    return;
+                }
+                bool pageGone = _recovery.PageGone;
+                switch (_recovery.Next(signedOut, DateTime.UtcNow))
+                {
+                    case RecoveryStep.Reload:
+                        _log((pageGone ? "The page stopped" : "WebView2 lost its connection")
+                            + (signedOut ? ": signed the window in again and reloaded the page." : ": reloaded it."));
+                        _webView.CoreWebView2.Reload();
+                        break;
+                    case RecoveryStep.GiveUp:
+                        if (!_ready)
+                        {
+                            Fail("The page stopped " + (PageRecovery.Limit + 1) + " times in a minute");
+                        }
+                        else
+                        {
+                            _log("The page stopped too often to reload it again.");
+                            _opening.Text = GaveUpText;
+                            _opening.Visible = pageGone;
+                        }
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                _log("Couldn't bring the page back: " + ex.GetType().Name + ": " + ex.Message);
             }
         }
 
@@ -943,7 +1053,8 @@ namespace AutoClipper.Launcher
             try
             {
                 bool maximized = _fullScreen ? _maximizedBeforeFullScreen : WindowState == FormWindowState.Maximized;
-                Rectangle bounds = WindowState == FormWindowState.Normal && !_fullScreen ? Bounds : RestoreBounds;
+                Rectangle bounds = _fullScreen ? _boundsBeforeFullScreen
+                    : WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
                 if (bounds.Width <= 0 || bounds.Height <= 0)
                 {
                     return;

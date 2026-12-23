@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Net;
@@ -16,6 +17,117 @@ namespace AutoClipper.Launcher
 
         /// <summary>Anything else (file:, javascript:, custom schemes): ignore it.</summary>
         Block
+    }
+
+    /// <summary>What one of WebView2's processes ending means for the window.</summary>
+    internal enum ProcessFailure
+    {
+        /// <summary>WebView2 starts it again by itself, and the page doesn't notice.</summary>
+        Harmless,
+
+        /// <summary>The whole of WebView2 is gone: only a new window helps.</summary>
+        EverythingGone,
+
+        /// <summary>The page doesn't answer, but may come back.</summary>
+        PageHangs,
+
+        /// <summary>The page is gone.</summary>
+        PageGone,
+
+        /// <summary>
+        /// Maybe the one that keeps the session cookie, which is only in memory: the page is
+        /// still there, but can't load anything anymore.
+        /// </summary>
+        MaybeSignedOut
+    }
+
+    /// <summary>How the window gets its page back.</summary>
+    internal enum RecoveryStep
+    {
+        Nothing,
+        Reload,
+        GiveUp
+    }
+
+    /// <summary>
+    /// Brings the page back after WebView2 lost processes. They often go together, so the window
+    /// waits a moment and then reloads once for all of them. When it keeps happening, it stops
+    /// reloading. Only on the window's thread.
+    /// </summary>
+    internal sealed class PageRecovery
+    {
+        /// <summary>How long to wait for more processes to end.</summary>
+        public const int WaitMs = 300;
+
+        /// <summary>This many reloads within <see cref="Within"/>, and then no more.</summary>
+        public const int Limit = 3;
+
+        public static readonly TimeSpan Within = TimeSpan.FromMinutes(1);
+
+        private readonly Queue<DateTime> _reloads = new Queue<DateTime>();
+        private bool _waiting;
+
+        /// <summary>The page is gone and hasn't been reloaded yet.</summary>
+        public bool PageGone { get; private set; }
+
+        /// <summary>
+        /// What a failure means, by the name of its CoreWebView2ProcessFailedKind. All helper
+        /// processes have the same kind, and only the cookie itself says whether it was the one
+        /// that kept it.
+        /// </summary>
+        public static ProcessFailure Meaning(string failedKind)
+        {
+            switch (failedKind)
+            {
+                case "BrowserProcessExited":
+                    return ProcessFailure.EverythingGone;
+                case "RenderProcessUnresponsive":
+                    return ProcessFailure.PageHangs;
+                case "RenderProcessExited":
+                    return ProcessFailure.PageGone;
+                case "UtilityProcessExited":
+                case "UnknownProcessExited":
+                    return ProcessFailure.MaybeSignedOut;
+                default:
+                    return ProcessFailure.Harmless;
+            }
+        }
+
+        /// <summary>
+        /// A process ended. True for the first of a burst: call <see cref="Next"/> after
+        /// <see cref="WaitMs"/>. The others are then part of it.
+        /// </summary>
+        public bool Add(ProcessFailure failure)
+        {
+            PageGone |= failure == ProcessFailure.PageGone;
+            if (_waiting)
+            {
+                return false;
+            }
+            _waiting = true;
+            return true;
+        }
+
+        /// <summary>What to do now, at <paramref name="now"/>, for everything that ended until now.</summary>
+        public RecoveryStep Next(bool signedOut, DateTime now)
+        {
+            _waiting = false;
+            if (!PageGone && !signedOut)
+            {
+                return RecoveryStep.Nothing;
+            }
+            while (_reloads.Count > 0 && now - _reloads.Peek() > Within)
+            {
+                _reloads.Dequeue();
+            }
+            if (_reloads.Count >= Limit)
+            {
+                return RecoveryStep.GiveUp;
+            }
+            _reloads.Enqueue(now);
+            PageGone = false;
+            return RecoveryStep.Reload;
+        }
     }
 
     /// <summary>
@@ -84,11 +196,22 @@ namespace AutoClipper.Launcher
         /// <summary>Whether the page drew the window's buttons.</summary>
         public const string HasButtonsScript = "!!document.querySelector('[data-window-controls]')";
 
-        /// <summary>Has the page show the maximize or the restore picture.</summary>
+        /// <summary>
+        /// Has the page show the maximize or the restore picture, and note it for the page that
+        /// takes over after an error (restoreAppWindow in web/src/lib/app-window.ts).
+        /// </summary>
         public static string MaximizedScript(bool maximized)
         {
-            return "document.documentElement.toggleAttribute('data-maximized'," + (maximized ? "true" : "false") + ")";
+            return "document.documentElement.toggleAttribute('data-maximized',window.autoclipperMaximized="
+                + (maximized ? "true" : "false") + ")";
         }
+
+        /// <summary>
+        /// The cookie that signs the window in (SESSION_COOKIE in autoclipper.api.desktop_session),
+        /// and the part of the server it is for.
+        /// </summary>
+        public const string SessionCookie = "autoclipper_desktop_session";
+        public const string SessionPath = "/api/v1";
 
         public static bool IsWindowWord(string word)
         {
