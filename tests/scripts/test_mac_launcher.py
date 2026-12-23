@@ -104,13 +104,18 @@ class Mac:
         (self.stubs / "uv.py").write_text(UV)
         (self.stubs / "server.py").write_text(SERVER)
         self.events: list[dict[str, Any]] = []
+        self.page_answers = True
         self.plan()
         self.launcher = self.open()
 
     def open(self) -> Launcher:
-        return Launcher(
-            self.paths, web_port=_free_port(), api_port=_free_port(), emit=self.events.append
-        )
+        return Launcher(self.paths, web_port=_free_port(), api_port=_free_port(), emit=self.show)
+
+    def show(self, event: dict[str, Any]) -> None:
+        """The window: its setup page fades out as soon as it may."""
+        self.events.append(event)
+        if event["event"] == "ready" and self.page_answers:
+            threading.Timer(0.01, self.launcher.page_left).start()
 
     def plan(self, *uv: str) -> None:
         """How the next runs of uv end: ``ok`` (the default), ``hang`` or an error text."""
@@ -122,15 +127,15 @@ class Mac:
         return json.loads(self.plan_file.read_text())["runs"]
 
     def wait_for(self, *kinds: str, after: int = 0) -> dict[str, Any]:
-        """The first ``ready`` or ``error`` event after the first `after` events."""
+        """The first event of these `kinds` after the first `after` events."""
         return self.until(
             lambda: next((e for e in self.events[after:] if e["event"] in kinds), None)
         )
 
     def wait_until_ready(self, after: int = 0) -> dict[str, Any]:
-        """The ``ready`` event. An error instead fails with the launcher's own log."""
-        event = self.wait_for("ready", "error", after=after)
-        assert event["event"] == "ready", (self.paths.logs / "launcher.log").read_text()
+        """The ``open`` event. An error instead fails with the launcher's own log."""
+        event = self.wait_for("open", "error", after=after)
+        assert event["event"] == "open", (self.paths.logs / "launcher.log").read_text()
         return event
 
     def until[T](self, check: Callable[[], T | None]) -> T:
@@ -196,21 +201,83 @@ def test_the_first_start_sets_up_once_and_closing_stops_both_servers(mac: Mac) -
     origins = mac.wait_until_ready()["origins"]
 
     assert mac.runs == [["captions", False]]
-    assert mac.events[0]["heading"] == "Starting AutoClipper..."
-    headings = [event["heading"] for event in mac.events if event["event"] == "progress"]
-    assert "Setting up AutoClipper..." in headings
-    percents = [event["percent"] for event in mac.events if event["event"] == "progress"]
+    progress = [event for event in mac.events if event["event"] == "progress"]
+    assert {event["heading"] for event in progress} == {"Getting things ready"}
+    percents = [event["percent"] for event in progress]
     assert percents == sorted(percents)
+    # Nothing is downloaded yet, and the bar says so.
+    assert percents[0] == 0
+    assert next(e["percent"] for e in progress if ": 0 of" in e["status"]) <= 1
+    assert percents[-1] == 100
+    assert [event["event"] for event in mac.events[-2:]] == ["ready", "open"]
     assert all(_listening(origin) for origin in origins)
 
     mac.launcher.stop()
     assert not any(_listening(origin) for origin in origins)
 
-    # The next start finds everything there.
+    # The next start finds everything there, and has nothing to say before the app opens.
     mac.launcher, seen = mac.open(), len(mac.events)
     mac.launcher.start()
     mac.wait_until_ready(after=seen)
     assert len(mac.runs) == 1
+    assert [event["event"] for event in mac.events[seen:]] == ["open"]
+
+
+@pytest.mark.parametrize(("word", "kept"), [("seen", "intro"), ("skip", "skipped")])
+def test_nobody_is_greeted_twice(mac: Mac, word: str, kept: str) -> None:
+    """Closed in the middle of the download, after the welcome: the next one only carries on."""
+    mac.plan("hang")
+    mac.launcher.start()
+    assert mac.wait_for("progress")["intro"] is True
+    mac.launcher.intro_over(word)
+    mac.until(lambda: mac.runs)
+    mac.launcher.stop()
+
+    mac.launcher, seen = mac.open(), len(mac.events)
+    mac.launcher.start()
+    opened = mac.wait_until_ready(after=seen)
+
+    progress = [event for event in mac.events[seen:] if event["event"] == "progress"]
+    assert {event["intro"] for event in progress} == {False}
+    assert {event["heading"] for event in progress} == {"Getting things ready"}
+    assert opened["intro"] == kept  # The app's own welcome starts after the greeting.
+
+    # Until the window has shown the app, it's told on every start. Then it knows by itself.
+    for told in (kept, None):
+        mac.launcher.stop()
+        mac.launcher, seen = mac.open(), len(mac.events)
+        mac.launcher.start()
+        assert mac.wait_until_ready(after=seen)["intro"] == told
+        mac.launcher.app_opened()
+
+
+def test_someone_who_has_used_the_app_is_not_greeted_by_an_update(mac: Mac) -> None:
+    mac.launcher.start()
+    mac.wait_until_ready()
+    mac.launcher.app_opened()
+    mac.launcher.stop()
+    # An update that was cut short leaves no stamp, like a setup that never was.
+    mac.paths.stamp.unlink()
+
+    mac.launcher, seen = mac.open(), len(mac.events)
+    mac.launcher.start()
+    mac.wait_until_ready(after=seen)
+
+    progress = [event for event in mac.events[seen:] if event["event"] == "progress"]
+    assert {(event["heading"], event["intro"]) for event in progress} == {
+        ("Updating AutoClipper", False)
+    }
+
+
+def test_the_app_opens_when_the_setup_page_never_answers(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mac_launcher, "LEAVE_PAGE_TIMEOUT_S", 0.1)
+    mac.page_answers = False
+    mac.launcher.start()
+
+    mac.wait_until_ready()
+    assert "opening the app anyway" in (mac.paths.logs / "launcher.log").read_text()
 
 
 def test_a_setup_cut_short_starts_over_from_an_empty_folder(mac: Mac) -> None:
@@ -229,7 +296,7 @@ def test_a_setup_cut_short_starts_over_from_an_empty_folder(mac: Mac) -> None:
 def test_no_connection_says_so_and_try_again_finishes(mac: Mac) -> None:
     mac.plan(*["error: Failed to fetch https://pypi.org: dns error"] * 2)
     mac.launcher.start()
-    error = mac.wait_for("ready", "error")
+    error = mac.wait_for("open", "error")
 
     assert error["heading"] == "Couldn't set up AutoClipper"
     assert "phone hotspot" in error["message"]
@@ -237,7 +304,7 @@ def test_no_connection_says_so_and_try_again_finishes(mac: Mac) -> None:
     assert len(mac.runs) == 2  # Once more after a dropped connection, not over and over.
 
     mac.launcher.start()
-    assert mac.wait_for("ready")["event"] == "ready"
+    assert mac.wait_for("open")
 
 
 def test_a_dropped_connection_never_shows_less_downloaded(
@@ -288,7 +355,7 @@ def test_components_that_no_longer_load_are_repaired_on_the_next_start(
     mac: Mac, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mac.launcher.start()
-    mac.wait_for("ready")
+    mac.wait_for("open")
     mac.launcher.stop()
     monkeypatch.setattr(mac_launcher, "QUICK_CHECK", "no_such_module")
 
@@ -296,13 +363,13 @@ def test_components_that_no_longer_load_are_repaired_on_the_next_start(
     mac.launcher.start()
 
     mac.wait_until_ready(after=seen)
-    assert mac.events[seen + 2]["heading"] == "Repairing AutoClipper..."
+    assert mac.events[seen]["heading"] == "Updating AutoClipper"
     assert mac.runs[-1] == ["captions", False]
 
 
 def test_repair_stops_the_servers_and_installs_again(mac: Mac) -> None:
     mac.launcher.start()
-    first = mac.wait_for("ready")["origins"]
+    first = mac.wait_for("open")["origins"]
     seen = len(mac.events)
 
     mac.launcher.start(repair=True)
@@ -314,7 +381,7 @@ def test_repair_stops_the_servers_and_installs_again(mac: Mac) -> None:
 
 def test_a_new_version_of_the_sources_is_copied_without_a_setup(mac: Mac) -> None:
     mac.launcher.start()
-    mac.wait_for("ready")
+    mac.wait_for("open")
     mac.launcher.stop()
     (mac.paths.resources / "app" / "web" / "server.js").write_text("new")
     (mac.paths.resources / "build-id.txt").write_text("build-2\n")
@@ -331,7 +398,7 @@ def test_a_full_disk_is_said_before_the_download(mac: Mac, monkeypatch: pytest.M
     monkeypatch.setattr(mac_launcher, "free_bytes", lambda _: 100 * 1024**2)
     mac.launcher.start()
 
-    message = mac.wait_for("ready", "error")["message"]
+    message = mac.wait_for("open", "error")["message"]
     assert "0.5 GB" in message
     assert "0.1 GB" in message
     assert mac.runs == []
@@ -342,19 +409,17 @@ def test_ports_another_program_uses_are_passed_over(mac: Mac) -> None:
         other.bind(("127.0.0.1", 0))
         other.listen()
         taken = other.getsockname()[1]
-        mac.launcher = Launcher(
-            mac.paths, web_port=taken, api_port=_free_port(), emit=mac.events.append
-        )
+        mac.launcher = Launcher(mac.paths, web_port=taken, api_port=_free_port(), emit=mac.show)
         mac.launcher.start()
-        event = mac.wait_for("ready", "error")
+        event = mac.wait_for("open", "error")
 
-    assert event["event"] == "ready"
+    assert event["event"] == "open"
     assert f"http://127.0.0.1:{taken}" not in event["origins"]
 
 
 def test_a_server_that_stops_offers_a_repair(mac: Mac) -> None:
     mac.launcher.start()
-    web, api = mac.wait_for("ready")["origins"]
+    web, api = mac.wait_for("open")["origins"]
     mac_launcher._get(f"{api}/crash", {}, 5)
 
     error = mac.wait_for("error")
@@ -592,17 +657,33 @@ def test_the_real_backend_accepts_the_proof_and_the_sign_in_page(
 
 def test_the_window_and_the_page_use_the_launchers_words() -> None:
     launcher = (MACOS / "mac_launcher.py").read_text(encoding="utf-8")
-    window = (MACOS / "AutoClipperApp.swift").read_text(encoding="utf-8")
-    page = (MACOS / "launcher.html").read_text(encoding="utf-8")
+    window = "".join(path.read_text(encoding="utf-8") for path in MACOS.glob("*.swift"))
+    page = (MACOS.parent / "setup.html").read_text(encoding="utf-8")
 
-    sent = {*re.findall(r'send\("(\w+)"\)', window), *re.findall(r'send\("(\w+)"\)', page)}
-    assert sent == {"quit", "repair", "copy", "logs"}
-    for word in (*sent, "retry"):
+    sent = set(re.findall(r'launcher\.send\("(\w+)"\)', window))
+    assert sent == {"repair", "logs", "opened"}
+    from_page = {"seen", "skip", "continue", "retry", "repair", "copy", "logs"}
+    for word in (*sent, *from_page, "quit"):
         assert f'"{word}"' in launcher
+    for word in from_page:
+        assert f'"{word}"' in page
+    # The page closes its window itself, without the launcher.
+    assert '"close"' in window
     assert "show(" in window
     assert "function show(event)" in page
-    for file in ("mac_launcher.py", "launcher.html", "python/bin/python3.12"):
+    for file in ("mac_launcher.py", "setup.html", "python/bin/python3.12"):
         assert file in window
+
+
+def test_the_window_moves_by_the_documented_rule() -> None:
+    """The web app's tests press on the pages with the same rule (web/e2e/window.spec.ts)."""
+    docs = MACOS.parents[1] / "docs" / "development" / "windows-download.md"
+    rule = re.search(r"nearest of these: `([^`]+)`", docs.read_text(encoding="utf-8"))
+    window = "".join(path.read_text(encoding="utf-8") for path in MACOS.glob("*.swift"))
+
+    assert rule is not None
+    for part in rule[1].split(", "):
+        assert part in window
 
 
 def test_the_checks_and_the_backend_use_the_shared_openmp_library(

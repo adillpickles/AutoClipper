@@ -3,10 +3,12 @@
 The window (`AutoClipperApp.swift`) starts this file with the Python inside the app and talks to it
 over pipes, one line at a time:
 
-- stdout, one JSON object per line: ``progress`` (heading, status, percent), ``ready`` (the
-  sign-in page and the two origins) and ``error`` (heading, message, action).
-- stdin, one word per line: ``retry``, ``repair``, ``copy``, ``logs`` or ``quit``. The end of
-  stdin means the window is gone, however it ended, so everything stops.
+- stdout, one JSON object per line. ``progress``, ``error``, ``copied`` and ``ready`` are for the
+  setup page (``packaging/setup.html``; docs/development/windows-download.md lists their fields),
+  which the window shows as soon as one comes. ``open`` is for the window: the sign-in page, the
+  two origins and how the welcome ended. A normal start sends nothing before it.
+- stdin, one word per line: the setup page's words, ``opened`` once the window shows the app, and
+  ``quit``. The end of stdin means the window is gone, however it ended, so everything stops.
 
 Only the standard library is available here. The app itself is never written to: macOS may run it
 from a read-only copy, and it can be moved. Python and the app's sources are copied to
@@ -50,6 +52,8 @@ CHECK_TIMEOUT_S: Final = 180.0
 STOP_TIMEOUT_S: Final = 5.0
 LOCK_TIMEOUT_S: Final = 20.0
 AWAKE_POLL_S: Final = 30.0
+# The setup page finishes its welcome and fades out first. The app opens after this long anyway.
+LEAVE_PAGE_TIMEOUT_S: Final = 40.0
 
 # uv retries a dropped connection for about half a minute itself, then setup runs it once more.
 RETRY_DELAY_S: Final = 5.0
@@ -87,6 +91,9 @@ TWITCH_CLIENT_SECRET=
 # Settings for the user's own Python, uv, Node.js or libraries that would confuse the app's.
 _USER_TOOL_VARIABLES: Final = frozenset({"VIRTUAL_ENV", "CONDA_PREFIX", "NODE_OPTIONS"})
 _USER_TOOL_PREFIXES: Final = ("PYTHON", "UV_", "DYLD_")
+
+# How the first setup's welcome ended, by the setup page's word for it. The web app reads the same.
+INTRO_WORDS: Final = {"seen": "intro", "skip": "skipped"}
 
 type Failure = Literal["disk", "blocked", "certificate", "network", "other"]
 type Stage = Literal["setup", "server", "window", "open"]
@@ -270,6 +277,16 @@ class Paths:
     def stamp(self) -> Path:
         """Written last by setup: says which build it finished for."""
         return self.runtime / "setup.json"
+
+    @property
+    def intro(self) -> Path:
+        """How the welcome ended (`INTRO_WORDS`), so that nobody is greeted twice."""
+        return self.data / "app-window" / "intro.txt"
+
+    @property
+    def opened(self) -> Path:
+        """There once the window has shown the app. From then on a setup is an update."""
+        return self.data / "app-window" / "opened"
 
     @property
     def env_file(self) -> Path:
@@ -621,6 +638,15 @@ def read_stamp(paths: Paths) -> dict[str, Any]:
     return stamp if isinstance(stamp, dict) else {}
 
 
+def read_intro(paths: Paths) -> str | None:
+    """How the welcome ended, or None when it isn't over yet."""
+    try:
+        saved = paths.intro.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return saved if saved in INTRO_WORDS.values() else None
+
+
 def space_message(needed: float, free: int | None) -> str | None:
     """The sentence to show when setup doesn't fit, or None when it does."""
     if free is None or free >= needed:
@@ -730,6 +756,10 @@ class Launcher:
         self._step = "opening AutoClipper"
         self._percent = 0
         self._details = ""
+        # The setup page is showing; it has faded out; it greets someone new.
+        self._page_open = False
+        self._page_left = threading.Event()
+        self._greets = False
 
     # Commands from the window.
 
@@ -752,6 +782,27 @@ class Launcher:
     def copy_details(self) -> None:
         """Put the last error's details on the clipboard."""
         subprocess.run(["/usr/bin/pbcopy"], input=self._details.encode(), check=False)
+        self._send({"event": "copied"})
+
+    def intro_over(self, word: str) -> None:
+        """Remember that the welcome was seen or skipped."""
+        self._note(self._paths.intro, INTRO_WORDS[word])
+
+    def page_left(self) -> None:
+        """The setup page has faded out."""
+        self._page_left.set()
+
+    def app_opened(self) -> None:
+        """The window shows the app."""
+        if not self._paths.opened.exists():
+            self._note(self._paths.opened, "")
+
+    def _note(self, file: Path, text: str) -> None:
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+        except OSError as error:
+            self.log(f"Couldn't write {file.name}: {error}")
 
     def open_logs(self) -> None:
         """Show the logs folder in Finder."""
@@ -777,24 +828,24 @@ class Launcher:
 
     def _start_app(self, repair: bool) -> None:
         self._step = "creating the settings file"
-        self._progress("Starting AutoClipper...", "", 5)
         self._paths.data.mkdir(parents=True, exist_ok=True)
         ensure_env_file(self._paths.env_file)
 
         stamp = read_stamp(self._paths)
+        self._greets = not (stamp or self._paths.opened.exists())
         ready = not repair and stamp.get("environment") == environment_id(self._paths)
         if ready:
             self._step = "setup: updating AutoClipper"
             self._update_app(stamp)
             self._step = "checking the components"
-            self._progress("Starting AutoClipper...", "Checking AutoClipper...", 20)
+            if self._page_open:
+                self._progress("Checking AutoClipper...", 20)
             problem = self._check(QUICK_CHECK)
             if problem is not None:
                 self.log(f"The components failed their check; repairing them. {problem}")
                 ready = False
         if not ready:
-            heading = "Repairing AutoClipper..." if repair or stamp else "Setting up AutoClipper..."
-            self._set_up(heading)
+            self._set_up()
         self._serve()
 
     def _update_app(self, stamp: dict[str, Any]) -> None:
@@ -806,7 +857,7 @@ class Launcher:
     def _write_stamp(self, stamp: dict[str, Any]) -> None:
         write_private(self._paths.stamp, json.dumps(stamp))
 
-    def _set_up(self, heading: str) -> None:
+    def _set_up(self) -> None:
         """Install the packages, always from an empty folder.
 
         uv takes an interrupted or damaged folder for a finished one. What it downloaded before
@@ -814,7 +865,7 @@ class Launcher:
         """
         paths = self._paths
         self._step = "setup: checking free space"
-        self._progress(heading, "Preparing setup...", 8)
+        self._progress("Preparing setup...", 0)
         download = read_sizes(paths.resources / "app")
         needed = max(
             MINIMUM_FREE_BYTES,
@@ -836,7 +887,7 @@ class Launcher:
                 replace_folder(paths.resources / "app", paths.app)
                 replace_folder(paths.resources / "python", paths.python_home)
                 try:
-                    captions = self._install(heading, download, log, last_try=last_try)
+                    captions = self._install(download, log, last_try=last_try)
                     break
                 except LaunchError as error:
                     self._raise_if_cancelled()
@@ -852,26 +903,26 @@ class Launcher:
         )
         self.log(f"Setup finished (captions: {captions}).")
 
-    def _install(self, heading: str, download: int, log: IO[str], *, last_try: bool) -> bool:
+    def _install(self, download: int, log: IO[str], *, last_try: bool) -> bool:
         """Install and check the packages. Returns whether captions work.
 
         Captions are the one part AutoClipper opens without, but only once a second try failed.
         """
         self._step = "setup: downloading the components"
         captions = True
-        problem = self._uv_sync(heading, download, log, captions=True)
+        problem = self._uv_sync(download, log, captions=True)
         if problem is not None:
             if not last_try or classify_failure(problem) != "other":
                 raise LaunchError("setup", f"uv sync failed: {problem}")
             self.log(f"Installing without captions. {problem}")
             captions = False
-            problem = self._uv_sync(heading, download, log, captions=False)
+            problem = self._uv_sync(download, log, captions=False)
             if problem is not None:
                 raise LaunchError("setup", f"uv sync failed: {problem}")
         share_openmp(self._paths.venv)
 
         self._step = "setup: checking the components"
-        self._progress(heading, "Checking the components. This can take a few minutes...", 87)
+        self._progress("Checking the components. This can take a few minutes...", 87)
         problem = self._check(FULL_CHECK, log)
         if problem is not None:
             raise LaunchError("setup", f"The components didn't load: {problem}")
@@ -884,7 +935,7 @@ class Launcher:
                 captions = False
         return captions
 
-    def _uv_sync(self, heading: str, download: int, log: IO[str], *, captions: bool) -> str | None:
+    def _uv_sync(self, download: int, log: IO[str], *, captions: bool) -> str | None:
         """Run ``uv sync``, once more after a dropped connection. Returns the error, or None."""
         cache = self._paths.uv_cache
         cache.mkdir(parents=True, exist_ok=True)
@@ -900,15 +951,15 @@ class Launcher:
         def show_download() -> None:
             nonlocal most
             if installing.is_set():
-                self._progress(heading, "Installing AutoClipper's components...", 80)
+                self._progress("Installing AutoClipper...", 80)
                 return
             grown = (folder_bytes(cache) - before) / UNPACKED_BYTES_PER_DOWNLOADED_BYTE
             # Hold the last 1% back until uv says the downloads finished.
             # uv drops half a file when the connection does; what's shown never goes back.
             most = share = min(0.99, max(most, grown / download))
             total = round(download / 1024**2)
-            status = f"Downloading AutoClipper's components: {int(share * total)} of {total} MB"
-            self._progress(heading, status, 10 + int(share * 65))
+            status = f"Downloading AutoClipper: {int(share * total)} of {total} MB"
+            self._progress(status, 1 + int(share * 75))
 
         command = uv_command(self._paths, captions=captions)
         for attempt in (1, 2):
@@ -927,7 +978,7 @@ class Launcher:
             if attempt == 2 or classify_failure(problem) != "network" or silent:
                 return problem or f"exit code {uv.exit_code}"
             self.log("The download failed; trying it once more.")
-            self._progress(heading, "The connection dropped. Trying again...", self._percent)
+            self._progress("The connection dropped. Trying again...", self._percent)
             self._wait(RETRY_DELAY_S)
         raise AssertionError("unreachable")
 
@@ -969,7 +1020,8 @@ class Launcher:
     def _serve(self) -> None:
         """Start both servers, sign the window in, and stay until one stops."""
         self._step = "starting AutoClipper"
-        self._progress("Starting AutoClipper...", "", 90)
+        if self._page_open:
+            self._progress("Starting AutoClipper...", 90)
         used: list[int] = []
         with self._open_log("backend.log") as api_log, self._open_log("web.log") as web_log:
             while True:
@@ -989,14 +1041,32 @@ class Launcher:
                         raise LaunchError("open", str(error)) from None
             self._step = "running"
             self.log("Ready.")
+            if self._page_open:
+                self._leave_page()
             self._send(
                 {
-                    "event": "ready",
+                    "event": "open",
+                    # Made last: its ticket is only good for 90 seconds.
                     "page": session.sign_in_page(),
                     "origins": [session.web_origin, session.api_origin],
+                    # The app knows by itself once it has opened.
+                    "intro": None if self._paths.opened.exists() else read_intro(self._paths),
                 }
             )
             self._watch(session, backend, web)
+
+    def _leave_page(self) -> None:
+        """Let the setup page finish its welcome and fade out."""
+        self._progress("Ready.", 100)
+        self._page_left.clear()
+        self._send({"event": "ready"})
+        deadline = time.monotonic() + LEAVE_PAGE_TIMEOUT_S
+        while not self._page_left.wait(0.05):
+            self._raise_if_cancelled()
+            if time.monotonic() > deadline:
+                self.log("The setup page didn't finish; opening the app anyway.")
+                break
+        self._page_open = False
 
     def _start_servers(
         self, web_port: int, api_port: int, api_log: IO[str], web_log: IO[str]
@@ -1109,14 +1179,16 @@ class Launcher:
         if self._cancel.is_set():
             raise CancelledError
 
-    def _progress(self, heading: str, status: str, percent: int) -> None:
-        self._percent = max(self._percent, percent)  # A retry never pulls the bar back.
+    def _progress(self, status: str, percent: int) -> None:
+        self._percent = max(self._percent, percent)  # A second download never pulls the bar back.
+        self._page_open = True
         self._send(
             {
                 "event": "progress",
-                "heading": heading,
+                "heading": "Getting things ready" if self._greets else "Updating AutoClipper",
                 "status": status,
                 "percent": self._percent,
+                "intro": self._greets and read_intro(self._paths) is None,
             }
         )
 
@@ -1134,12 +1206,15 @@ class Launcher:
             "setup": "Couldn't set up AutoClipper",
             "server": "AutoClipper stopped",
         }
+        self._page_open = True
         self._send(
             {
                 "event": "error",
                 "heading": headings.get(error.stage, "Couldn't start AutoClipper"),
                 "message": error.friendly,
                 "action": "repair" if error.stage == "server" else "retry",
+                "details": True,
+                "logs": True,
             }
         )
 
@@ -1233,6 +1308,10 @@ def run(launcher: Launcher, data: Path, commands: Iterable[str]) -> None:
         "repair": lambda: launcher.start(repair=True),
         "copy": launcher.copy_details,
         "logs": launcher.open_logs,
+        "seen": lambda: launcher.intro_over("seen"),
+        "skip": lambda: launcher.intro_over("skip"),
+        "continue": launcher.page_left,
+        "opened": launcher.app_opened,
     }
     lines = iter(commands)
     while True:

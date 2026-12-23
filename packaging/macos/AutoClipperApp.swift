@@ -1,6 +1,8 @@
-// AutoClipper.app's window: one web view that shows launcher.html while AutoClipper starts, then
-// AutoClipper itself. Everything else (setup, servers, errors) is in mac_launcher.py, which this
-// starts and talks to over pipes, because that part can be tested without a Mac.
+// AutoClipper.app: one window with one web view, which shows setup.html while the first launch
+// downloads, then AutoClipper itself. Everything else (setup, servers, errors) is in
+// mac_launcher.py, which this starts and talks to over pipes, because that part can be tested
+// without a Mac. This file has the start, the menus and the end; AppWindow.swift has the window
+// and WebPage.swift what a page may ask for.
 //
 // Built by scripts/package_macos.py with the Xcode Command Line Tools, for macOS 14 and newer.
 // Delegate methods use their async forms: the closure forms changed between Xcode versions.
@@ -84,17 +86,24 @@ final class LauncherProcess {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let launcher = LauncherProcess()
-    private var window: NSWindow!
-    private var webView: WKWebView!
+    let launcher = LauncherProcess()
+    var window: NSWindow!
+    var webView: PageView!
+    var notice: NoticeView!
     /// The web app's and the API's addresses, once the servers run.
-    private var origins: [String] = []
-    /// The launcher.html event to show, kept until that page has loaded.
-    private var pageEvent: [String: Any]?
-    private var showsLauncherPage = false
-    private var launcherPageLoaded = false
+    var origins: [String] = []
+    /// The event the setup page shows, kept until that page has loaded, or for a new one.
+    var setupEvent: [String: Any]?
+    var showsSetupPage = false
+    var setupPageLoaded = false
+    var recovery = PageRecovery()
+    /// The cookie that signs the window in, in memory only. See `recover`.
+    var session: HTTPCookie?
+    var sessionTimer: Timer?
+    /// Downloads on their way, and the files the page has said were saved.
+    var savingFiles: [ObjectIdentifier: URL] = [:]
+    var savedFiles: [URL] = []
     private var isQuitting = false
-    private var savedFiles: [ObjectIdentifier: URL] = [:]
     private var activity: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -128,33 +137,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Events from the launcher
 
     private func handle(_ event: [String: Any]) {
-        if event["event"] as? String == "ready" {
+        switch event["event"] as? String {
+        case "open":
             guard let page = event["page"] as? String else { return }
             origins = event["origins"] as? [String] ?? []
-            showsLauncherPage = false
-            // No address of its own: the page signs in by sending the backend a one-time ticket.
-            webView.loadHTMLString(page, baseURL: nil)
-            return
-        }
-        pageEvent = event
-        if !showsLauncherPage {
-            loadLauncherPage()
-        } else if launcherPageLoaded {
-            showPageEvent()
+            openApp(signInPage: page, intro: event["intro"] as? String)
+        case "copied":
+            // Not kept: a page that has to start again shows its error instead.
+            show(event)
+        default:
+            setupEvent = event
+            if !showsSetupPage {
+                loadSetupPage()
+            } else if setupPageLoaded {
+                show(event)
+            }
         }
     }
 
-    private func loadLauncherPage() {
-        showsLauncherPage = true
-        launcherPageLoaded = false
-        let file = Bundle.main.resourceURL!.appendingPathComponent("launcher.html")
-        let page = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-        webView.loadHTMLString(page, baseURL: nil)
-    }
-
-    private func showPageEvent() {
-        guard let pageEvent,
-            let json = try? JSONSerialization.data(withJSONObject: pageEvent),
+    /// Have the setup page show an event. packaging/setup.html lists them.
+    func show(_ event: [String: Any]) {
+        guard showsSetupPage, let json = try? JSONSerialization.data(withJSONObject: event),
             let text = String(data: json, encoding: .utf8)
         else { return }
         webView.evaluateJavaScript("show(\(text))", completionHandler: nil)
@@ -207,50 +210,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
-    // MARK: Window and menu
-
-    private func makeWindow() {
-        let configuration = WKWebViewConfiguration()
-        configuration.mediaTypesRequiringUserActionForPlayback = []
-        configuration.preferences.isElementFullscreenEnabled = true
-        // Tab stops at buttons and links too, not only at text boxes.
-        configuration.preferences.tabFocusesLinks = true
-        configuration.userContentController.add(self, name: "launcher")
-
-        let canvas = NSColor(srgbRed: 14 / 255, green: 14 / 255, blue: 16 / 255, alpha: 1)
-        webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        webView.underPageBackgroundColor = canvas
-        webView.allowsMagnification = true
-        // For Safari's Develop menu, when started from Terminal with this set.
-        webView.isInspectable =
-            ProcessInfo.processInfo.environment["AUTOCLIPPER_WINDOW"] == "devtools"
-
-        window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false)
-        window.isReleasedWhenClosed = false
-        window.title = "AutoClipper"
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = canvas
-        window.titlebarAppearsTransparent = true
-        window.tabbingMode = .disallowed
-        window.contentMinSize = NSSize(width: 480, height: 480)
-        window.contentView = webView
-        window.center()
-        window.setFrameAutosaveName("AutoClipper")
-
-        loadLauncherPage()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
+    // MARK: Menus
 
     private func makeMenu() -> NSMenu {
         let bar = NSMenu()
-        func addMenu(_ title: String, _ items: [NSMenuItem]) {
+        @discardableResult
+        func addMenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
             let menu = NSMenu(title: title)
             for item in items {
                 menu.addItem(item)
@@ -258,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let holder = NSMenuItem()
             holder.submenu = menu
             bar.addItem(holder)
+            return menu
         }
         func item(_ title: String, _ action: Selector, _ key: String = "") -> NSMenuItem {
             NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -274,6 +240,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item(
                 "About AutoClipper",
                 #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Settings...", #selector(openSettings(_:)), ","),
             .separator(),
             item("Repair AutoClipper...", #selector(repair(_:))),
             item("Open Logs", #selector(openLogs(_:))),
@@ -298,20 +266,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Reload", #selector(reloadPage(_:)), "r"),
             fullScreen,
         ])
-        addMenu("Window", [
+        NSApp.windowsMenu = addMenu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:))),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+        NSApp.helpMenu = addMenu("Help", [
+            item("How AutoClipper Works", #selector(openHelp(_:)), "?"),
+            item("Report a Problem...", #selector(reportProblem(_:))),
         ])
         return bar
     }
 
     // Not named reload(_:), which the web view has too and would answer first.
     @objc private func reloadPage(_ sender: Any?) {
-        // launcher.html and the sign-in page have no address to load again.
-        if isAppPage(webView.url) {
-            webView.reload()
-        }
+        webView.reload()
+    }
+
+    @objc private func openSettings(_ sender: Any?) {
+        tellPage(["type": "open", "path": "/settings"])
+    }
+
+    @objc private func openHelp(_ sender: Any?) {
+        tellPage(["type": "open", "path": "/how-it-works"])
+    }
+
+    @objc private func reportProblem(_ sender: Any?) {
+        NSWorkspace.shared.open(URL(string: "https://github.com/adillpickles/AutoClipper/issues")!)
     }
 
     @objc private func openLogs(_ sender: Any?) {
@@ -330,196 +311,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             launcher.send("repair")
         }
     }
-
-    // MARK: Addresses
-
-    private func isAppPage(_ url: URL?) -> Bool {
-        guard let url, url.scheme == "http", let host = url.host, let port = url.port else {
-            return false
-        }
-        return origins.contains("http://\(host):\(port)")
-    }
-
-    private func openInBrowser(_ url: URL) {
-        if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
-            NSWorkspace.shared.open(url)
-        }
-    }
 }
 
-// MARK: Buttons in launcher.html
-
-extension AppDelegate: WKScriptMessageHandler {
-    func userContentController(
-        _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
-    ) {
-        if showsLauncherPage, message.frameInfo.isMainFrame, let command = message.body as? String {
-            launcher.send(command)
-        }
-    }
-}
-
-// MARK: Pages and links
-
-extension AppDelegate: WKNavigationDelegate {
-    func webView(
-        _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
-    ) async -> WKNavigationActionPolicy {
-        guard let url = navigationAction.request.url else { return .cancel }
-        if navigationAction.shouldPerformDownload {
-            return .download
-        }
-        // The Twitch and YouTube players are pages inside the page. New windows, which have no
-        // frame yet, go to createWebViewWith below.
-        guard let frame = navigationAction.targetFrame, frame.isMainFrame else { return .allow }
-        if isAppPage(url) || url.absoluteString == "about:blank" {
-            return .allow
-        }
-        if navigationAction.navigationType == .linkActivated {
-            openInBrowser(url)
-        }
-        return .cancel
-    }
-
-    func webView(
-        _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse
-    ) async -> WKNavigationResponsePolicy {
-        let response = navigationResponse.response as? HTTPURLResponse
-        let disposition = response?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
-        if disposition.lowercased().hasPrefix("attachment") || !navigationResponse.canShowMIMEType {
-            return .download
-        }
-        // An error answer to a download link. Stay on the page instead of showing it.
-        if navigationResponse.isForMainFrame, let url = response?.url,
-            url.absoluteString.hasPrefix("\(origins.last ?? "none")/api/")
-        {
-            return .cancel
-        }
-        return .allow
-    }
-
-    func webView(
-        _ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload
-    ) {
-        download.delegate = self
-    }
-
-    func webView(
-        _ webView: WKWebView, navigationResponse: WKNavigationResponse,
-        didBecome download: WKDownload
-    ) {
-        download.delegate = self
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if showsLauncherPage {
-            launcherPageLoaded = true
-            showPageEvent()
-        }
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if showsLauncherPage {
-            loadLauncherPage()
-        } else {
-            webView.reload()
-        }
-    }
-}
-
-// MARK: Dialogs, file pickers and new windows
-
-extension AppDelegate: WKUIDelegate {
-    func webView(
-        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-        for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        if let url = navigationAction.request.url {
-            if isAppPage(url) {
-                webView.load(navigationAction.request)
-            } else {
-                openInBrowser(url)
-            }
-        }
-        return nil
-    }
-
-    func webView(
-        _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
-        initiatedByFrame frame: WKFrameInfo
-    ) async -> [URL]? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = parameters.allowsDirectories
-        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        let answer = await panel.beginSheetModal(for: window)
-        return answer == .OK ? panel.urls : nil
-    }
-
-    func webView(
-        _ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo
-    ) async {
-        let alert = NSAlert()
-        alert.messageText = message
-        _ = await alert.beginSheetModal(for: window)
-    }
-
-    func webView(
-        _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo
-    ) async -> Bool {
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "Cancel")
-        return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
-    }
-}
-
-// MARK: Saving clips
-
-extension AppDelegate: WKDownloadDelegate {
-    func download(
-        _ download: WKDownload, decideDestinationUsing response: URLResponse,
-        suggestedFilename: String
-    ) async -> URL? {
-        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-        let name = suggestedFilename.replacingOccurrences(of: "/", with: "-") as NSString
-        // WebKit wants a name that isn't taken: "clip.mp4", then "clip 2.mp4".
-        var file = folder.appendingPathComponent(name as String)
-        var number = 2
-        while FileManager.default.fileExists(atPath: file.path) {
-            let numbered = "\(name.deletingPathExtension) \(number)"
-            file = folder.appendingPathComponent(
-                name.pathExtension.isEmpty ? numbered : "\(numbered).\(name.pathExtension)")
-            number += 1
-        }
-        savedFiles[ObjectIdentifier(download)] = file
-        showStatus("Saving \(file.lastPathComponent) to Downloads...")
-        return file
-    }
-
-    func downloadDidFinish(_ download: WKDownload) {
-        guard let file = savedFiles.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        showStatus("Saved \(file.lastPathComponent) to Downloads")
-    }
-
-    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        let file = savedFiles.removeValue(forKey: ObjectIdentifier(download))
-        showStatus("")
-        let alert = NSAlert()
-        alert.messageText = "Couldn't save \(file?.lastPathComponent ?? "the file")"
-        alert.informativeText = error.localizedDescription
-        alert.beginSheetModal(for: window, completionHandler: nil)
-    }
-
-    /// Show `text` under the window's title for a few seconds.
-    private func showStatus(_ text: String) {
-        window.subtitle = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, self.window.subtitle == text else { return }
-            self.window.subtitle = ""
+extension AppDelegate: NSMenuItemValidation {
+    /// These need the app's page: the setup and sign-in pages have no address to load again.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(reloadPage(_:)), #selector(openSettings(_:)), #selector(openHelp(_:)):
+            return !showsSetupPage && isAppPage(webView.url)
+        default:
+            return true
         }
     }
 }

@@ -16,7 +16,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -47,9 +47,17 @@ PYTHON_LEFT_OUT = (
     "python/lib/python3.12/test",
 )
 
-SOURCES = "packaging/macos"
-RESOURCE_FILES = ("AutoClipper.icns", "launcher.html", "mac_launcher.py")
-WINDOW_SOURCE = "AutoClipperApp.swift"
+# Copied into the app. The setup page is the Windows app's too.
+RESOURCE_FILES = (
+    "packaging/macos/AutoClipper.icns",
+    "packaging/macos/mac_launcher.py",
+    "packaging/setup.html",
+)
+WINDOW_SOURCES = (
+    "packaging/macos/AppWindow.swift",
+    "packaging/macos/AutoClipperApp.swift",
+    "packaging/macos/WebPage.swift",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,17 +215,16 @@ def folder_id(folder: Path) -> str:
     return digest.hexdigest()
 
 
-def export_sources(repo: Path, dest: Path) -> Path:
-    """Export the committed ``packaging/macos`` files. Returns their folder."""
+def export_sources(repo: Path, dest: Path) -> None:
+    """Export the committed files the window and the launcher are made of."""
     archive = dest / "macos.tar"
     dest.mkdir(parents=True)
-    command = ["git", "archive", "--format=tar", f"--output={archive}", "HEAD", "--", SOURCES]
-    subprocess.run(command, cwd=repo, check=True)
+    command = ["git", "archive", "--format=tar", f"--output={archive}", "HEAD", "--"]
+    subprocess.run([*command, *RESOURCE_FILES, *WINDOW_SOURCES], cwd=repo, check=True)
     extract_archive(archive, dest)
-    return dest / SOURCES
 
 
-def swift_command(chip: MacChip, source: Path, output: Path) -> list[str]:
+def swift_command(chip: MacChip, sources: Sequence[Path], output: Path) -> list[str]:
     """Compile the window with the Command Line Tools."""
     return [
         "xcrun",
@@ -230,7 +237,7 @@ def swift_command(chip: MacChip, source: Path, output: Path) -> list[str]:
         "-O",
         "-target",
         f"{chip.machine}-apple-macosx{MINIMUM_MACOS}",
-        str(source),
+        *map(str, sources),
         "-o",
         str(output),
     ]
@@ -263,9 +270,10 @@ def build_app(repo: Path, version: str, chip: MacChip, work_dir: Path, cache_dir
     stage_app_sources(
         repo, version, resources, root_files={"LICENSE": "LICENSE"}, target=chip.target
     )
-    sources = export_sources(repo, work_dir / "sources")
+    sources = work_dir / "sources"
+    export_sources(repo, sources)
     for name in RESOURCE_FILES:
-        shutil.copy2(sources / name, resources / name)
+        shutil.copy2(sources / name, resources)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(version)))
 
     step("Downloading uv, Node.js and Python")
@@ -278,7 +286,8 @@ def build_app(repo: Path, version: str, chip: MacChip, work_dir: Path, cache_dir
 
     step("Compiling the window")
     executable = contents / "MacOS" / APP_NAME
-    subprocess.run(swift_command(chip, sources / WINDOW_SOURCE, executable), check=True)
+    window = [sources / name for name in WINDOW_SOURCES]
+    subprocess.run(swift_command(chip, window, executable), check=True)
 
     step("Signing")
     app = contents.parent

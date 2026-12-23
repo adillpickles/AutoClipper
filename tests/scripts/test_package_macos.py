@@ -67,17 +67,21 @@ def test_the_window_may_open_autoclippers_own_servers() -> None:
     assert transport["NSExceptionDomains"]["127.0.0.1"]["NSExceptionAllowsInsecureHTTPLoads"]
     assert "NSAllowsArbitraryLoads" not in transport
     for file in package_macos.RESOURCE_FILES:
-        assert (REPO / package_macos.SOURCES / file).is_file()
-    assert f"{plist['CFBundleIconFile']}.icns" in package_macos.RESOURCE_FILES
+        assert (REPO / file).is_file()
+    icon = f"packaging/macos/{plist['CFBundleIconFile']}.icns"
+    assert icon in package_macos.RESOURCE_FILES
 
 
 @CHIP
 def test_the_mac_steps_target_the_chip_and_sign_without_an_account(chip: MacChip) -> None:
-    compile_command = package_macos.swift_command(chip, Path("a.swift"), Path("out"))
+    compile_command = package_macos.swift_command(
+        chip, [Path("a.swift"), Path("b.swift")], Path("out")
+    )
     assert f"{chip.machine}-apple-macosx{MINIMUM_MACOS}" in compile_command
     # Newer language modes turn warnings into errors on some Xcode versions.
     assert compile_command[compile_command.index("-swift-version") + 1] == "5"
     assert "-parse-as-library" in compile_command
+    assert {"a.swift", "b.swift"} <= set(compile_command)
     assert package_macos.sign_command(Path("A.app"))[2:4] == ["--sign", "-"]
     assert "UDZO" in package_macos.dmg_command(Path("image"), Path("A.dmg"))
 
@@ -110,11 +114,13 @@ def test_a_changed_file_changes_the_build_id(tmp_path: Path) -> None:
 
 
 def test_the_app_gets_the_committed_sources_the_launcher_needs(tmp_path: Path) -> None:
-    committed = package_macos.export_sources(REPO, tmp_path / "sources")
-    assert {path.name for path in committed.iterdir()} >= {
-        *package_macos.RESOURCE_FILES,
-        package_macos.WINDOW_SOURCE,
-    }
+    sources = tmp_path / "sources"
+    package_macos.export_sources(REPO, sources)
+    for name in (*package_macos.RESOURCE_FILES, *package_macos.WINDOW_SOURCES):
+        assert (sources / name).is_file()
+    # No Swift file is left out of the build.
+    window = {path.name for path in (REPO / "packaging" / "macos").glob("*.swift")}
+    assert window == {Path(name).name for name in package_macos.WINDOW_SOURCES}
 
     resources = tmp_path / "Resources"
     resources.mkdir()
