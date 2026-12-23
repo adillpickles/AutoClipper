@@ -56,7 +56,7 @@ const UNSUPPORTED_FILE_MESSAGE =
   "That isn't a video file. Use .mp4, .mkv, .ts, .mov, .webm, .flv or .avi.";
 const EMPTY_FILE_MESSAGE = "That file is empty. Choose a complete video file.";
 const PATH_MESSAGE =
-  "Use the file's full path, like C:\\Videos\\vod.mp4 or /Users/you/Videos/vod.mp4.";
+  "Use the file's full path, like C:\\Videos\\vod.mp4 or /Users/you/Movies/vod.mp4.";
 
 function hasFiles(event: DragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");

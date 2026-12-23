@@ -35,7 +35,7 @@ TwitchDownloaderCLI --version
 
 Only Git and uv are needed for these steps. FFmpeg and TwitchDownloaderCLI are needed once you run media or chat tasks.
 
-For the Windows app, see the [user guide](../user/windows-app.md); to build or release `AutoClipper-Setup.exe`, see [Windows installer: build and release](windows-download.md).
+For the Windows app, see the [user guide](../user/windows-app.md); to build or release `AutoClipper-Setup.exe`, see [Windows installer: build and release](windows-download.md). For the Mac app, see [Mac app: build and test](mac-app.md).
 
 **Just want to run the app from a clone?** With uv and Node.js 24 installed, on Windows double-click `scripts/demo.cmd` (close the two AutoClipper windows to stop it). Or from a terminal:
 

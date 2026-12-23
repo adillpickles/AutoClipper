@@ -20,7 +20,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.3",
     "scikit-learn>=1.9.1",
-    "truststore>=0.10.5 ; sys_platform == 'win32'",
+    "truststore>=0.10.5 ; sys_platform == 'win32' or sys_platform == 'darwin'",
     "typer>=0.27.3",
     "tzdata>=2026.5 ; sys_platform == 'win32'",
     "uvicorn>=0.54.0",
@@ -61,6 +61,12 @@ notebooks = [
     "ipykernel>=7.4.0",
     "matplotlib>=3.11.2",
     "nbclient>=0.11.0",
+]
+
+[tool.uv]
+# Captions need ONNX Runtime, whose last wheel for Intel Macs is 1.23.
+constraint-dependencies = [
+    "onnxruntime<1.24 ; sys_platform == 'darwin' and platform_machine == 'x86_64'",
 ]
 
 # --- Ruff (lint + format) ----------------------------------------------------
@@ -114,9 +120,9 @@ ban-relative-imports = "all"
 
 # --- Pyright (types) ---------------------------------------------------------
 [tool.pyright]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "scripts", "packaging/macos"]
 # Tests import the helper scripts as modules (tests/scripts/).
-extraPaths = ["scripts"]
+extraPaths = ["scripts", "packaging/macos"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 
@@ -135,8 +141,8 @@ tmp_path_retention_count = "2"
 # Tests are never retried: renames that Windows briefly refuses retry in autoclipper.fsutil
 # (#246), so a WinError 5/32 failure is a real bug in the code under test.
 addopts = ["-ra", "--import-mode=importlib", "-n", "auto"]
-# Lets tests/scripts/ import the helper scripts in scripts/ by module name.
-pythonpath = ["scripts"]
+# Lets tests/scripts/ import the helper scripts in scripts/ and packaging/macos/ by module name.
+pythonpath = ["scripts", "packaging/macos"]
 # Unknown markers, config keys and duplicate parametrize ids are errors; xfail is strict.
 strict = true
 markers = [

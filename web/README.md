@@ -129,6 +129,7 @@ Both shells also run the channels' auto-process checker (`AutoProcessor`, `compo
 
 - `WindowControls` (`components/window/window-controls.tsx`, in the root layout and `global-error.tsx`) draws minimize, maximize and close above everything, dialogs too. An inline script in the root layout (`lib/app-window.ts`) passes presses on, so they work before React does.
 - A row at the top of a page gets the class `window-drag` and pads its right side by `--window-right`. Links, buttons and fields in it keep working; anything else that can be pressed needs `window-no-drag`. Something fixed or sticky at the top starts at `--window-top`.
+- `WindowMessages` (`components/window/window-messages.tsx`) shows what the Mac window reports, such as a saved file with **Show in Finder**. The messages both ways are in `lib/app-window.ts`.
 - To see it in a browser, run `document.documentElement.dataset.window = "windows"` in the console.
 
 **Scroll bars** are the app's own: thin, rounded, no arrows or track, brighter under the mouse (`[data-scrollbars="own"]` in `globals.css`). A Mac and phones keep theirs. In the Windows window the page's own bar is `PageScrollbar`, which floats below the window's buttons. Don't style them per component; use `[scrollbar-width:none]` only for a row that fades at its edges.

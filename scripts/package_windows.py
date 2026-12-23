@@ -160,15 +160,27 @@ WIZARD_SIDE_PANELS = ((164, 314), (205, 393), (246, 471), (287, 550), (328, 628)
 WIZARD_SIDE_LOGO_SHARE = 0.55
 WIZARD_HEADER_SIZES = (55, 69, 83, 96, 110)
 WIZARD_HEADER_LOGO_SHARE = 0.72
-# The environment `uv sync` resolves markers against in the installed app.
-WINDOWS_MARKER_ENV = {
-    "sys_platform": "win32",
-    "platform_system": "Windows",
-    "platform_machine": "AMD64",
-    "os_name": "nt",
-    "implementation_name": "cpython",
-    "platform_python_implementation": "CPython",
-}
+
+
+@dataclass(frozen=True, slots=True)
+class WheelTarget:
+    """The computer an app is installed on: what ``uv sync`` picks its packages for."""
+
+    markers: dict[str, str]
+    platform_tag: re.Pattern[str]
+
+
+WINDOWS_TARGET = WheelTarget(
+    markers={
+        "sys_platform": "win32",
+        "platform_system": "Windows",
+        "platform_machine": "AMD64",
+        "os_name": "nt",
+        "implementation_name": "cpython",
+        "platform_python_implementation": "CPython",
+    },
+    platform_tag=re.compile(r"win_amd64"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,8 +222,8 @@ def _matches_tree(name: str, trees: dict[str, set[str]]) -> bool:
     return False
 
 
-def _marker_applies(marker: str | None) -> bool:
-    """Evaluate a ``uv.lock`` dependency marker for 64-bit Windows CPython 3.12.
+def _marker_applies(marker: str | None, target: WheelTarget) -> bool:
+    """Evaluate a ``uv.lock`` dependency marker for CPython 3.12 on ``target``.
 
     Handles the ``==``/``!=`` comparisons joined by ``and``/``or`` that the lock uses; anything
     else counts as true, so an unusual marker can only overestimate the download.
@@ -219,16 +231,16 @@ def _marker_applies(marker: str | None) -> bool:
     if not marker or "(" in marker:
         return True
     for alternative in marker.split(" or "):
-        if all(_marker_clause(clause.strip()) for clause in alternative.split(" and ")):
+        if all(_marker_clause(clause.strip(), target) for clause in alternative.split(" and ")):
             return True
     return False
 
 
-def _marker_clause(clause: str) -> bool:
+def _marker_clause(clause: str, target: WheelTarget) -> bool:
     for op in ("==", "!="):
         name, sep, value = clause.partition(f" {op} ")
         if sep:
-            actual = WINDOWS_MARKER_ENV.get(name.strip())
+            actual = target.markers.get(name.strip())
             if actual is None:
                 return True
             matches = value.strip().strip("'\"") == actual
@@ -236,13 +248,13 @@ def _marker_clause(clause: str) -> bool:
     return True
 
 
-def _wheel_rank(filename: str) -> int | None:
-    """How well a wheel fits 64-bit Windows CPython 3.12 (lower is better), or None."""
+def _wheel_rank(filename: str, target: WheelTarget) -> int | None:
+    """How well a wheel fits CPython 3.12 on ``target`` (lower is better), or None."""
     parts = filename.removesuffix(".whl").split("-")
     if len(parts) < 5:
         return None
     python_tags, abi_tags, platform_tags = (set(tag.split(".")) for tag in parts[-3:])
-    if "win_amd64" in platform_tags:
+    if any(target.platform_tag.fullmatch(tag) for tag in platform_tags):
         platform_rank = 0
     elif "any" in platform_tags:
         platform_rank = 1
@@ -259,11 +271,16 @@ def _wheel_rank(filename: str) -> int | None:
     return None
 
 
-def expected_download_bytes(lock_text: str, extras: tuple[str, ...] = ("captions",)) -> int:
-    """Sum the archive sizes ``uv sync --no-dev`` downloads on 64-bit Windows, from ``uv.lock``.
+def expected_download_bytes(
+    lock_text: str,
+    extras: tuple[str, ...] = ("captions",),
+    *,
+    target: WheelTarget = WINDOWS_TARGET,
+) -> int:
+    """Sum the archive sizes ``uv sync --no-dev`` downloads on ``target``, from ``uv.lock``.
 
     The launcher shows first-launch progress against this total. It follows the root project's
-    dependencies plus ``extras``, picks the best-matching Windows wheel (or the sdist) for each
+    dependencies plus ``extras``, picks the best-matching wheel (or the sdist) for each
     package and skips the root project itself.
     """
     lock = tomllib.loads(lock_text)
@@ -280,12 +297,13 @@ def expected_download_bytes(lock_text: str, extras: tuple[str, ...] = ("captions
         raise ValueError("uv.lock has no editable or virtual root project.")
     root = roots[0]
 
-    pending: list[tuple[str, tuple[str, ...]]] = []
+    # A dependency names its version when the lock has several, one per platform.
+    pending: list[tuple[str, str | None, tuple[str, ...]]] = []
 
     def _queue(deps: list[dict[str, Any]]) -> None:
         for dep in deps:
-            if _marker_applies(dep.get("marker")):
-                pending.append((dep["name"], tuple(dep.get("extra", ()))))
+            if _marker_applies(dep.get("marker"), target):
+                pending.append((dep["name"], dep.get("version"), tuple(dep.get("extra", ()))))
 
     _queue(root.get("dependencies", []))
     for extra in extras:
@@ -294,15 +312,18 @@ def expected_download_bytes(lock_text: str, extras: tuple[str, ...] = ("captions
     seen: set[tuple[str, str]] = set()
     total = 0
     while pending:
-        name, dep_extras = pending.pop()
+        name, version, dep_extras = pending.pop()
         for package in packages.get(name, []):
+            if version is not None and package.get("version") != version:
+                continue
             key = (name, package.get("version", ""))
             if key not in seen:
                 seen.add(key)
                 ranked = [
                     (rank, int(wheel.get("size", 0)))
                     for wheel in package.get("wheels", [])
-                    if (rank := _wheel_rank(PurePosixPath(wheel.get("url", "")).name)) is not None
+                    if (rank := _wheel_rank(PurePosixPath(wheel.get("url", "")).name, target))
+                    is not None
                 ]
                 if ranked:
                     total += min(ranked)[1]
@@ -314,15 +335,15 @@ def expected_download_bytes(lock_text: str, extras: tuple[str, ...] = ("captions
     return total
 
 
-def write_setup_sizes(app_dir: Path) -> None:
+def write_setup_sizes(app_dir: Path, target: WheelTarget = WINDOWS_TARGET) -> None:
     """Write ``setup-size.txt``: the bytes the first launch downloads, for its progress bar.
 
     ``captions_download_bytes`` is what the optional captions extra adds; the launcher counts
     against it when someone retries captions on their own.
     """
     lock_text = (app_dir / "uv.lock").read_text(encoding="utf-8")
-    total = expected_download_bytes(lock_text)
-    captions = total - expected_download_bytes(lock_text, extras=())
+    total = expected_download_bytes(lock_text, target=target)
+    captions = total - expected_download_bytes(lock_text, extras=(), target=target)
     (app_dir / "setup-size.txt").write_text(
         f"download_bytes={total}\ncaptions_download_bytes={captions}\n",
         encoding="utf-8",
@@ -450,10 +471,17 @@ def _git_archive_bytes(repo: Path, paths: tuple[str, ...]) -> bytes:
     return result.stdout
 
 
-def stage_app_sources(repo: Path, version: str, staging_dir: Path) -> None:
+def stage_app_sources(
+    repo: Path,
+    version: str,
+    staging_dir: Path,
+    *,
+    root_files: dict[str, str] = ROOT_FILES,
+    target: WheelTarget = WINDOWS_TARGET,
+) -> None:
     """Export committed Python/config/root packaging files at ``HEAD`` into ``staging_dir``."""
     normalized = parse_version(version)
-    archive_paths = tuple(dict.fromkeys((*APP_FILES, *ROOT_FILES, *PYTHON_TREES)))
+    archive_paths = tuple(dict.fromkeys((*APP_FILES, *root_files, *PYTHON_TREES)))
     raw_zip = _git_archive_bytes(repo, archive_paths)
 
     app_dir = staging_dir / "app"
@@ -470,12 +498,12 @@ def stage_app_sources(repo: Path, version: str, staging_dir: Path) -> None:
                 validate_env_template(contents)
 
             if name in APP_FILES or _matches_tree(name, PYTHON_TREES):
-                target = app_dir / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(contents)
+                app_target = app_dir / name
+                app_target.parent.mkdir(parents=True, exist_ok=True)
+                app_target.write_bytes(contents)
 
-            if name in ROOT_FILES:
-                root_rel = ROOT_FILES[name]
+            if name in root_files:
+                root_rel = root_files[name]
                 root_target = staging_dir / root_rel
                 root_target.parent.mkdir(parents=True, exist_ok=True)
                 out_bytes = contents
@@ -484,7 +512,7 @@ def stage_app_sources(repo: Path, version: str, staging_dir: Path) -> None:
                 root_target.write_bytes(out_bytes)
 
     (app_dir / "version.txt").write_text(f"{normalized}\n", encoding="utf-8", newline="\n")
-    write_setup_sizes(app_dir)
+    write_setup_sizes(app_dir, target)
 
 
 def export_web_sources(repo: Path, dest_dir: Path) -> Path:

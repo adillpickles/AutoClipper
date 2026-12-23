@@ -127,8 +127,8 @@ def root(
     ] = False,
 ) -> None:
     """Find, rank and export the highlights of a long Twitch VOD."""
-    if sys.platform == "win32":
-        # Trust what Windows trusts: school and work networks that inspect traffic install their
+    if sys.platform in ("win32", "darwin"):
+        # Trust what the PC trusts: school and work networks that inspect traffic install their
         # own certificate there, and httpx and yt-dlp only know a fixed public list.
         import truststore
 
@@ -1617,7 +1617,7 @@ def serve(
         bool,
         typer.Option(
             "--desktop",
-            help="Started by the Windows app: setup help names the app's settings file and "
+            help="Started by the installed app: setup help names the app's settings file and "
             "buttons instead of developer commands.",
         ),
     ] = False,

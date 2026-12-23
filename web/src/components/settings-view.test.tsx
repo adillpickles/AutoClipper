@@ -1065,6 +1065,48 @@ describe("SettingsView: output folder", () => {
     expect(folderInput().value).toBe(FOLDER);
   });
 
+  it("has a folder picker in AutoClipper's Mac window, which saves what's chosen", async () => {
+    const postMessage = vi.fn().mockResolvedValueOnce(null);
+    vi.stubGlobal("webkit", {
+      messageHandlers: { chooseFolder: { postMessage } },
+    });
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
+    );
+    try {
+      state.updateSettings.mockResolvedValue(
+        settings({ output_folder: "/Users/me/Movies/Clips" }),
+      );
+      render(<SettingsView />);
+      const button = await screen.findByRole("button", { name: "Choose…" });
+      expect(folderInput().placeholder).toContain("~/Movies");
+
+      // Cancel changes nothing.
+      fireEvent.click(button);
+      await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(""));
+      expect(state.updateSettings).not.toHaveBeenCalled();
+
+      postMessage.mockResolvedValueOnce("/Users/me/Movies/Clips");
+      fireEvent.click(button);
+      expect(
+        await screen.findByDisplayValue("/Users/me/Movies/Clips"),
+      ).toBeTruthy();
+      expect(state.updateSettings).toHaveBeenCalledWith({
+        output_folder: "/Users/me/Movies/Clips",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("has only the text field anywhere else", async () => {
+    render(<SettingsView />);
+    await screen.findByRole("textbox", { name: "Output folder" });
+    expect(screen.queryByRole("button", { name: "Choose…" })).toBeNull();
+    expect(folderInput().placeholder).toContain("~/Videos");
+  });
+
   it("turns the folder off in browser mock mode", async () => {
     state.mock = true;
     state.sample = false;

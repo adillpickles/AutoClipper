@@ -29,3 +29,51 @@ export function restoreAppWindow(): void {
   if (autoclipperWindow) html.dataset.window = autoclipperWindow;
   html.toggleAttribute("data-maximized", autoclipperMaximized === true);
 }
+
+// The Mac window (packaging/macos) also has a menu bar, a folder picker and says where a download
+// went. It tells the page with an `autoclipper:window` event and hears back through
+// `webkit.messageHandlers`. A browser and the Windows window have none of this.
+
+/** Fired on `window` by the Mac window, with a `WindowMessage` as its `detail`. */
+export const WINDOW_MESSAGE_EVENT = "autoclipper:window";
+
+export type WindowMessage =
+  /** A menu item: show this page of the app. */
+  | { type: "open"; path: string }
+  /** A download is finished. `id` is what `showInFinder` takes. */
+  | { type: "saved"; name: string; folder: string; id: number };
+
+interface MacWindow {
+  window?: { postMessage: (message: { reveal: number }) => void };
+  chooseFolder?: {
+    postMessage: (startIn: string) => Promise<string | null>;
+  };
+}
+
+function macWindow(): MacWindow | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as { webkit?: { messageHandlers?: MacWindow } }).webkit
+    ?.messageHandlers;
+}
+
+/** Open the folder a saved file is in, with the file selected. */
+export function showInFinder(id: number): void {
+  macWindow()?.window?.postMessage({ reveal: id });
+}
+
+/** Whether `chooseFolder` can ask: only AutoClipper's own Mac window has a folder picker. */
+export function canChooseFolder(): boolean {
+  return macWindow()?.chooseFolder !== undefined;
+}
+
+/** Let the user pick a folder, starting at `startIn`. `null` when they choose Cancel. */
+export async function chooseFolder(startIn: string): Promise<string | null> {
+  return (await macWindow()?.chooseFolder?.postMessage(startIn)) ?? null;
+}
+
+/** Whether this is a Mac, for examples of paths. */
+export function onMac(): boolean {
+  return (
+    typeof navigator !== "undefined" && /Macintosh/.test(navigator.userAgent)
+  );
+}

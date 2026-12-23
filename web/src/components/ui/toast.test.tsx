@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ACTION_TOAST_MS,
   FAILED_TOAST_MS,
   MAX_TOASTS,
   TOAST_MS,
@@ -126,5 +127,45 @@ describe("toasts", () => {
       fireEvent.click(screen.getByRole("button", { name: "Nowhere" })),
     ).not.toThrow();
     expect(screen.queryByTestId("toasts")).toBeNull();
+  });
+
+  it("with a button stays long enough to reach it, and closes when it's pressed", () => {
+    const onClick = vi.fn();
+    function Save() {
+      const toast = useToast();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            toast.show("Saved clip.mp4.", {
+              action: { label: "Show", onClick },
+            })
+          }
+        >
+          Save
+        </button>
+      );
+    }
+    render(
+      <ToastProvider>
+        <Save />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    act(() => {
+      vi.advanceTimersByTime(ACTION_TOAST_MS - 1);
+    });
+    const button = screen.getByRole("button", { name: "Show" });
+
+    // With the keyboard on it, it doesn't go away.
+    fireEvent.focus(button);
+    act(() => {
+      vi.advanceTimersByTime(ACTION_TOAST_MS * 2);
+    });
+    expect(region().textContent).toContain("Saved clip.mp4.");
+
+    fireEvent.click(button);
+    expect(onClick).toHaveBeenCalledOnce();
+    expect(region().textContent).toBe("");
   });
 });

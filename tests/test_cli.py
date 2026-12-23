@@ -7,6 +7,7 @@ import subprocess
 import sys
 import sysconfig
 from importlib.metadata import version
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -175,6 +176,18 @@ def test_commands_trust_the_certificates_windows_trusts() -> None:
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
+
+
+def test_commands_trust_the_certificates_a_mac_trusts(monkeypatch: pytest.MonkeyPatch) -> None:
+    trusted: list[bool] = []
+    fake = SimpleNamespace(inject_into_ssl=lambda: trusted.append(True))
+    monkeypatch.setitem(sys.modules, "truststore", fake)
+    monkeypatch.setattr("autoclipper.cli.sys.platform", "darwin")
+
+    result = runner.invoke(app, ["synth", "--help"])
+
+    assert result.exit_code == 0
+    assert trusted == [True]
 
 
 def test_starting_the_cli_loads_none_of_the_libraries_only_some_commands_need() -> None:

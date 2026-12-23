@@ -3,6 +3,7 @@
 import importlib
 import json
 import shutil
+import sys
 import types
 from pathlib import Path
 
@@ -494,7 +495,8 @@ def test_run_preflight_desktop_gives_app_steps_not_developer_commands(
     assert keys.label == "Twitch links need keys"
     assert keys.fix == "Add your Twitch keys in Settings > Twitch keys."
     assert by_name["ffmpeg"].fix == "Use the download button above."
-    assert "Modify" in (by_name["captions"].fix or "")
+    if sys.platform != "darwin":
+        assert "Modify" in (by_name["captions"].fix or "")
     for check in report.checks:
         text = f"{check.message} {check.fix or ''}"
         assert len(check.message.split()) <= 15, check.name  # one short line per item
@@ -509,6 +511,12 @@ def test_run_preflight_desktop_gives_app_steps_not_developer_commands(
             "python -c",
         ):
             assert developer_hint not in text, (check.name, developer_hint)
+
+    # The Mac app has its own way to repair itself.
+    monkeypatch.setattr("autoclipper.preflight.sys.platform", "darwin")
+    on_mac = {c.name: c.fix for c in run_preflight(get_settings(), desktop=True).checks}
+    assert "AutoClipper > Repair AutoClipper" in (on_mac["captions"] or "")
+    assert on_mac["twitch_credentials"] == keys.fix
 
     # Without the flag, developers keep the commands.
     developer = {c.name: c for c in run_preflight(get_settings(), job_runner="pipeline").checks}

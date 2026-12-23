@@ -145,7 +145,7 @@ scripts/           one-command demo, experiment and helper scripts
 configs/           channels, ranking rules, training configs
 experiments/       experiment write-ups and results
 notebooks/         data exploration
-packaging/         Windows installer build
+packaging/         Windows installer and Mac app build
 tests/             pytest suite
 docs/              product, architecture, data, ML and development docs
 ```
